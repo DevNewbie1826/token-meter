@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { syntheticUsageProvider } from "#upstream/usage/synthetic";
+import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { UpstreamAmount, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { fetchUpstreamUsage } from "../src/connectors/upstream";
 import { BridgeError } from "../src/protocol";
@@ -17,6 +18,7 @@ function read(options: {
   credential?: BridgeCredential;
   providerId?: string;
   deadlineAtMs?: number;
+  carriesLimits?: (url: string) => boolean;
 } = {}) {
   const providerId = options.providerId ?? "synthetic";
   return fetchUpstreamUsage({
@@ -32,6 +34,7 @@ function read(options: {
     connectorVersion: "synthetic-2",
     sourceKind: "firstPartyApi",
     endpointLabel: "Synthetic quotas",
+    ...(options.carriesLimits === undefined ? {} : { carriesLimits: options.carriesLimits }),
   });
 }
 
@@ -181,6 +184,80 @@ describe("upstream connection: why there is no report", () => {
       fetcher: async () => new Response("{}", { status: (calls += 1) === 1 ? 503 : 200 }),
     }));
     expect(error.kind).toBe("malformedPayload");
+  });
+});
+
+describe("upstream connection: one of several calls fails", () => {
+  const BILLING = "https://cli-chat-proxy.grok.com/v1/billing";
+  const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  const token = ["{}", JSON.stringify({ sub: "invented" }), "sig"].map((part) => Buffer.from(part).toString("base64url")).join(".");
+  const answers: Record<string, unknown> = {
+    "https://auth.x.ai/oauth2/userinfo": { sub: "invented", email: "user@example.com" },
+    [`${BILLING}?format=credits`]: { config: {
+      isUnifiedBillingUser: true,
+      creditUsagePercent: 18,
+      currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: day(-5), end: day(2) },
+    } },
+    [BILLING]: { config: {
+      monthlyLimit: { val: 1000 }, used: { val: 250 }, billingPeriodStart: day(-10), billingPeriodEnd: day(20),
+    } },
+  };
+  const readXai = (failing?: string, bad: () => Response = () => new Response("", { status: 503 })) => read({
+    providerId: "xai-oauth",
+    reader: xaiOauthUsageProvider,
+    credential: { kind: "oauth", secret: token, oauth: { access: token } },
+    carriesLimits: (url) => url.startsWith(BILLING),
+    fetcher: async (url) => url === failing ? bad() : Response.json(answers[url]),
+  });
+  const ids = async (run: ReturnType<typeof readXai>) => (await run).report.windows.map((window) => window.id);
+  // No amount at all: UsageResponseDecoder counts such a row in skippedLimits.
+  const unread = { id: "unread:1", unit: "unknown", severity: "unknown" } as const;
+
+  test("a lost limit is reported as one that could not be read", async () => {
+    expect(await ids(readXai())).toEqual(["xai-oauth:credits:1w", "xai-oauth:included:1mo"]);
+    expect(await ids(readXai(BILLING))).toEqual(["xai-oauth:credits:1w", "unread:1"]);
+    expect(await ids(readXai(`${BILLING}?format=credits`))).toEqual(["xai-oauth:included:1mo", "unread:1"]);
+    expect((await readXai(BILLING)).report.windows.at(-1)).toEqual(unread);
+  });
+
+  test("an unreadable answer loses its limits too", async () => {
+    expect(await ids(readXai(BILLING, () => new Response("<html>")))).toEqual(["xai-oauth:credits:1w", "unread:1"]);
+  });
+
+  test("a failed call without limits stays silent", async () => {
+    expect(await ids(readXai("https://auth.x.ai/oauth2/userinfo"))).toEqual(["xai-oauth:credits:1w", "xai-oauth:included:1mo"]);
+  });
+
+  test("an address that answered on a second try does not count", async () => {
+    let calls = 0;
+    const response = await read({
+      reader: {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await fetch("https://example.com/usage");
+          await fetch("https://example.com/usage");
+          return { limits: [{ id: "row", label: "Row", amount: { usedFraction: 0.5, unit: "percent" } }] };
+        },
+      },
+      fetcher: async () => new Response("{}", { status: (calls += 1) === 1 ? 503 : 200 }),
+    });
+    expect(response.report.windows.map((window) => window.id)).toEqual(["row"]);
+  });
+
+  test("without any limit the reason comes from the call that carries limits", async () => {
+    const error = await failure(read({
+      carriesLimits: (url) => url.endsWith("/usage"),
+      reader: {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await fetch("https://example.com/usage");
+          await fetch("https://example.com/name");
+          return null;
+        },
+      },
+      fetcher: async (url) => new Response("", { status: url.endsWith("/usage") ? 429 : 403 }),
+    }));
+    expect(error.kind).toBe("rateLimited");
   });
 });
 

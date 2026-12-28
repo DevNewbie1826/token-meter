@@ -28,6 +28,13 @@ export async function fetchUpstreamUsage(input: {
   /** Fields the reader needs beyond the token, such as an account id. */
   readonly credentialFields?: Partial<UpstreamCredential>;
   readonly baseUrl?: string;
+  /**
+   * For a reader that makes several calls: which addresses the limits depend
+   * on. When one of them fails and other limits came, the app is told that
+   * limits are missing. A name or a plan is not among them. Without it every
+   * failed call counts.
+   */
+  readonly carriesLimits?: (url: string) => boolean;
 }): Promise<BridgeSuccessResponse> {
   const { reader, request, endpointLabel } = input;
   if (request.providerId !== reader.id) {
@@ -42,20 +49,29 @@ export async function fetchUpstreamUsage(input: {
   const secrets = credentialSecrets(credential);
   // Last failure of each address; a later good answer from it clears it.
   const failures = new Map<string, BridgeError>();
+  const { carriesLimits = () => true } = input;
   let calls = 0;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = target instanceof Request ? target.url : String(target);
-    const address = url.split("?", 1)[0] ?? url;
     calls += 1;
-    failures.delete(address);
+    failures.delete(url);
     let response: Response;
     try {
       response = await input.fetcher(url, { ...init, signal: init.signal ?? signal });
     } catch (error) {
-      failures.set(address, networkError(error, endpointLabel, secrets));
+      failures.set(url, networkError(error, endpointLabel, secrets));
       throw error;
     }
-    if (!response.ok) failures.set(address, statusError(response, endpointLabel));
+    if (!response.ok) {
+      failures.set(url, statusError(response, endpointLabel));
+    } else if (input.carriesLimits?.(url)) {
+      // The reader would drop the limits of an unreadable answer without a word.
+      await response.clone().json().catch((error: unknown) => {
+        failures.set(url, error instanceof SyntaxError
+          ? new BridgeError("malformedPayload", `${endpointLabel} returned a non-JSON body`)
+          : networkError(error, endpointLabel, secrets));
+      });
+    }
     return response;
   };
 
@@ -73,8 +89,9 @@ export async function fetchUpstreamUsage(input: {
     )
     .catch(() => null);
 
+  const lost = [...failures].filter(([url]) => carriesLimits(url)).map(([, error]) => error);
   if (report === null || report.limits.length === 0) {
-    const failure = [...failures.values()].at(-1);
+    const failure = lost.at(-1) ?? [...failures.values()].at(-1);
     if (failure !== undefined) throw failure;
   }
   if (report === null) {
@@ -99,7 +116,7 @@ export async function fetchUpstreamUsage(input: {
       sourceKind: input.sourceKind,
       fetchedAtMs: input.nowMs,
       connectorVersion: input.connectorVersion,
-      windows: report.limits.map(usageWindow),
+      windows: [...report.limits.map(usageWindow), ...lost.map(lostWindow)],
     },
   };
 }
@@ -108,6 +125,14 @@ function upstreamCredential(credential: Exclude<BridgeCredential, { kind: "none"
   if (credential.kind !== "oauth") return { type: "api_key", apiKey: credential.secret };
   const { access, expiresAtMs } = credential.oauth;
   return { type: "oauth", accessToken: access, ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }) };
+}
+
+/**
+ * Stands for the limits of a failed call. It has no amount, so the app counts
+ * it as a limit that could not be read.
+ */
+function lostWindow(_error: BridgeError, index: number): UsageWindow {
+  return { id: `unread:${index + 1}`, unit: "unknown", severity: "unknown" };
 }
 
 /**
