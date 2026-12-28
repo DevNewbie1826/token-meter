@@ -574,7 +574,6 @@ async function renewCodexToken(
     fetcher,
     signal,
     endpointLabel: "OpenAI Codex token refresh",
-    extraSecrets: [credential.secret, oauth.access, refreshToken],
   });
 
   const data = await response.json();
@@ -689,7 +688,6 @@ export async function fetchOpenAICodexUsage(input: OpenAICodexUsageInput): Promi
       fetcher,
       signal,
       endpointLabel: "OpenAI Codex usage endpoint",
-      extraSecrets: [access],
     });
     return await response.json();
   };
@@ -735,7 +733,6 @@ export async function fetchOpenAICodexUsage(input: OpenAICodexUsageInput): Promi
         fetcher,
         signal,
         endpointLabel: "OpenAI Codex reset-credits endpoint",
-        extraSecrets: [current.oauth.access],
       });
       const listCount = parseResetCreditList(await detail.json());
       if (listCount !== null) {
@@ -864,7 +861,6 @@ async function exchangeCodexToken(
     fetcher,
     signal: AbortSignal.any([signal, AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS)]),
     endpointLabel: "OpenAI Codex token exchange endpoint",
-    extraSecrets: [code, verifier],
   });
 
   const data = await response.json();

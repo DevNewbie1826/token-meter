@@ -1,4 +1,4 @@
-import { BridgeError, redactSecrets } from "../protocol-core";
+import { BridgeError } from "../protocol-core";
 import type { BridgeErrorKind } from "../protocol-core";
 
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -18,7 +18,6 @@ export async function callProviderHttp(input: {
   endpointLabel: string;
   acceptedStatuses?: readonly number[];
   statusMap?: Partial<Record<number, BridgeErrorKind>>;
-  extraSecrets?: readonly string[];
 }): Promise<{ status: number; headers: Headers; json: () => Promise<unknown> }> {
   let response: Response;
   try {
@@ -30,12 +29,11 @@ export async function callProviderHttp(input: {
       signal: input.signal,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const safe = redactSecrets(message, input.extraSecrets ?? []);
+    // Without the text of the error, which may quote the address.
     if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
-      throw new BridgeError("timeout", `${input.endpointLabel} request timed out${safe ? `: ${safe}` : ""}`);
+      throw new BridgeError("timeout", `${input.endpointLabel} request timed out`);
     }
-    throw new BridgeError("transport", `network failure contacting ${input.endpointLabel}${safe ? `: ${safe}` : ""}`);
+    throw new BridgeError("transport", `network failure contacting ${input.endpointLabel}`);
   }
 
   if (!response.ok && !input.acceptedStatuses?.includes(response.status)) {
@@ -56,6 +54,13 @@ export async function callProviderHttp(input: {
       }
     },
   };
+}
+
+/** Why a call failed, without the text of the error, which may quote the address. */
+export function failureText(error: unknown): string {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "AbortError" || name === "TimeoutError") return "the request timed out";
+  return name === "SyntaxError" ? "the answer is not JSON" : "network failure";
 }
 
 /** The error for an answer with a refusing HTTP status. */
