@@ -1,9 +1,9 @@
 /**
- * OpenCode Go usage, hand-ported from packages/ai/src/usage/opencode-go.ts
- * @ d720e81fb747132f0b6c6c0f44eafc887552ec7f.
- * Auth is retained from packages/ai/src/registry/oauth/opencode.ts and
- * packages/ai/src/registry/opencode-go.ts @ 8500092296621a6826b7136e840f8a59ea338958;
- * those provider-specific registry files no longer exist at the usage pin.
+ * OpenCode Go usage is read by the unchanged upstream copy
+ * packages/ai/src/usage/opencode-go.ts (pin v19.8.15) through the shared
+ * upstream adapter. Auth is kept from packages/ai/src/registry/oauth/opencode.ts
+ * and packages/ai/src/registry/opencode-go.ts @
+ * 8500092296621a6826b7136e840f8a59ea338958.
  *
  * Auth is explicitly not OAuth: open https://opencode.ai/auth and paste the
  * API key. Usage is GET https://opencode.ai/zen/go/v1/usage with Bearer auth.
@@ -14,16 +14,15 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { callProviderHttp } from "../connectors/provider-http";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type { BridgeSuccessResponse, UsageWindow } from "../protocol";
+import { fetchUpstreamUsage } from "../connectors/upstream";
+import { BridgeError } from "../protocol";
+import type { BridgeSuccessResponse } from "../protocol";
+import { opencodeGoUsageProvider } from "#upstream/usage/opencode-go";
+import { withInstallId } from "../../upstream/shim";
 
 const PROVIDER_ID = "opencode-go";
 const CONNECTOR_VERSION = "opencode-go-1";
 const AUTH_URL = "https://opencode.ai/auth";
-const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
-// Current upstream packages/utils/src/dirs.ts + package.json at the pin above.
-const USER_AGENT = "omp/18.1.14";
 
 /** Non-secret installation metadata, separate from auth.json and ProviderAccounts. */
 function installationId(path: string): string {
@@ -63,52 +62,6 @@ function installationId(path: string): string {
   }
 }
 
-/**
- * OMP `OPENCODE_GO_WINDOWS` limit ids / labels. Monthly is the subscription
- * anniversary — resetsAtMs is reported, with no duration semantics.
- */
-const OPENCODE_GO_WINDOWS = [
-  { key: "rolling", id: "rolling-5h", label: "5 Hour limit" },
-  { key: "weekly", id: "weekly", label: "Weekly limit" },
-  { key: "monthly", id: "monthly", label: "Monthly limit" },
-] as const;
-
-function decodeWindow(
-  descriptor: (typeof OPENCODE_GO_WINDOWS)[number],
-  payload: unknown,
-): UsageWindow | undefined {
-  if (!isRecord(payload)) {
-    return undefined;
-  }
-  const percent = payload["percent"];
-  const status = payload["status"];
-  if (
-    typeof percent !== "number" ||
-    !Number.isFinite(percent) ||
-    percent < 0 ||
-    percent > 100 ||
-    (status !== "ok" && status !== "rate-limited")
-  ) {
-    return undefined;
-  }
-  const resetsAtMs = typeof payload["resetsAt"] === "string" ? Date.parse(payload["resetsAt"]) : Number.NaN;
-  if (!Number.isFinite(resetsAtMs)) {
-    return undefined;
-  }
-  // Availability is separate from measured utilization. Preserve the upstream
-  // percent and show rate limiting only in the existing optional display label.
-  const usedFraction = percent / 100;
-  return {
-    id: descriptor.id,
-    label: status === "rate-limited" ? `${descriptor.label} (rate-limited)` : descriptor.label,
-    unit: "percent",
-    resolvedFraction: usedFraction,
-    severity: severityForFraction(usedFraction),
-    used: percent,
-    resetsAtMs,
-  };
-}
-
 export const opencodeGoConnector = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
@@ -118,61 +71,19 @@ export const opencodeGoConnector = {
     if (request.providerId !== PROVIDER_ID) {
       throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
     }
-    if (request.credential === undefined) {
+    if (request.credential === undefined || request.credential.kind === "none") {
       throw new BridgeError("missingCredential", "opencode-go usage requires a credential");
     }
-    const secret = request.credential.secret;
-    const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
-    const response = await callProviderHttp({
-      call: {
-        url: USAGE_URL,
-        method: "GET",
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${secret}`,
-          "User-Agent": USER_AGENT,
-          "x-opencode-session": installationId(installationIdPath),
-        },
-      },
+    const installId = installationId(installationIdPath);
+    return await withInstallId(installId, () => fetchUpstreamUsage({
+      reader: opencodeGoUsageProvider,
+      request,
       fetcher,
-      signal,
+      nowMs,
+      connectorVersion: CONNECTOR_VERSION,
+      sourceKind: "firstPartyApi",
       endpointLabel: "OpenCode Go usage",
-      extraSecrets: [secret],
-    });
-    const payload = await response.json();
-    if (!isRecord(payload) || !isRecord(payload["usage"])) {
-      throw new BridgeError("noData", "OpenCode Go usage response had no usage object");
-    }
-    const usage = payload["usage"];
-    const windows: UsageWindow[] = [];
-    for (const descriptor of OPENCODE_GO_WINDOWS) {
-      const window = decodeWindow(descriptor, usage[descriptor.key]);
-      if (window !== undefined) {
-        windows.push(window);
-      }
-    }
-    if (windows.length === 0) {
-      throw new BridgeError("noData", "OpenCode Go usage response contained no usable windows");
-    }
-    if (windows.length !== OPENCODE_GO_WINDOWS.length) {
-      throw new BridgeError("partialPayload", "OpenCode Go usage response was missing or malformed windows");
-    }
-    return {
-      schemaVersion: PROTOCOL_VERSION,
-      requestId: request.requestId,
-      providerId: request.providerId,
-      connectorId: request.connectorId,
-      accountRef: request.accountRef,
-      status: "ok",
-      completedAtMs: nowMs,
-      report: {
-        productKind: "quota",
-        sourceKind: "firstPartyApi",
-        fetchedAtMs: nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        windows,
-      },
-    };
+    }));
   },
 } satisfies ConnectorModule;
 
