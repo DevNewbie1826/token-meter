@@ -266,12 +266,12 @@ describe("upstream connection: one of several calls fails", () => {
   const readXai = (
     failing?: string,
     bad: () => Response = () => new Response("", { status: 503 }),
-    limitCall = billing,
+    limitCall: typeof billing | null = billing,
   ) => read({
     providerId: "xai-oauth",
     reader: xaiOauthUsageProvider,
     credential: { kind: "oauth", secret: token, oauth: { access: token } },
-    limitCall,
+    ...(limitCall === null ? {} : { limitCall }),
     fetcher: async (url) => url === failing ? bad() : Response.json(answers[url]),
   });
   const ids = async (run: ReturnType<typeof readXai>) => (await run).report.windows.map((window) => window.id);
@@ -301,36 +301,51 @@ describe("upstream connection: one of several calls fails", () => {
   });
 
   test("without a description every address counts", async () => {
-    expect(await ids(readXai(BILLING, () => new Response("<html>"), (url) => ({ limit: url }))))
+    expect(await ids(readXai(BILLING, () => new Response("<html>"), null)))
       .toEqual(["xai-oauth:credits:1w", "unread:1"]);
   });
 
-  test("a fallback that worked clears the address before it", async () => {
+  test("of two addresses for the same limit the last one counts", async () => {
     const usage = { five_hour: { utilization: 20, resets_at: day(1) }, seven_day: { utilization: 75, resets_at: day(3) } };
-    const response = await read({
+    const readClaude = (canonical: (signal: AbortSignal | null | undefined) => Promise<Response>, gateway = () => new Response("", { status: 404 })) => read({
       providerId: "anthropic",
       reader: claudeUsageProvider,
+      deadlineAtMs: NOW_MS + 200,
       credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
       baseUrl: "https://gateway.example.com/v1",
       limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
-      fetcher: async (url) => url === "https://api.anthropic.com/api/oauth/usage"
-        ? Response.json(usage) : new Response("", { status: 404 }),
+      fetcher: async (url, init) => url === "https://api.anthropic.com/api/oauth/usage"
+        ? canonical(init.signal) : url.startsWith("https://gateway.") ? gateway() : new Response("", { status: 404 }),
     });
-    expect(response.report.windows.map((window) => window.id)).toEqual(["anthropic:5h", "anthropic:7d"]);
+    const good = await readClaude(async () => Response.json(usage));
+    expect(good.report.windows.map((window) => window.id)).toEqual(["anthropic:5h", "anthropic:7d"]);
+    const silent = (signal: AbortSignal | null | undefined) => new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+    for (const gateway of [() => new Response("", { status: 404 }), () => new Response("", { status: 501 }), () => new Response("<html>", { headers: { "content-type": "text/html" } })]) {
+      expect((await failure(readClaude(async () => new Response("", { status: 401 }), gateway))).kind).toBe("authRequired");
+      expect((await failure(readClaude(silent, gateway))).kind).toBe("timeout");
+    }
   });
 
   test("a waiting time survives the fallback, and a login is refused only by all of them", async () => {
-    const copilot = (statuses: Record<string, number>) => failure(read({
+    const readCopilot = (statuses: Record<string, number>, waiting = ["billing", "copilot_internal"]) => read({
       providerId: "github-copilot",
       reader: githubCopilotUsageProvider,
-      limitCall: (url) => url.endsWith("/user") && !url.endsWith("/copilot_internal/user") ? undefined : { limit: "premium" },
+      limitCall: (url) => url.endsWith("/user") && !url.endsWith("/copilot_internal/user") ? undefined
+        : url.endsWith("/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
       fetcher: async (url) => {
-        const status = Object.entries(statuses).find(([part]) => url.includes(part))?.[1];
+        const [part, status] = Object.entries(statuses).find(([name]) => url.includes(name)) ?? ["", undefined];
         return status === undefined
-          ? Response.json({ login: "invented" })
-          : new Response("", { status, headers: { "retry-after": "120" } });
+          ? Response.json({ login: "invented", quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 200, percent_remaining: 66.6, unlimited: false } } })
+          : new Response("", { status, headers: waiting.includes(part) ? { "retry-after": "120" } : {} });
       },
-    }));
+    });
+    const copilot = (...args: Parameters<typeof readCopilot>) => failure(readCopilot(...args));
+    expect((await readCopilot({ billing: 503 })).report.windows.map((window) => window.id)).toEqual(["copilot:premium"]);
+    for (const waiting of ["billing", "copilot_internal"]) {
+      expect(await copilot({ billing: 429, copilot_internal: 429 }, [waiting])).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    }
     expect(await copilot({ billing: 429, copilot_internal: 401 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
     expect(await copilot({ billing: 401, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
     expect((await copilot({ billing: 404, copilot_internal: 401 })).kind).toBe("upstreamError");
@@ -349,6 +364,24 @@ describe("upstream connection: one of several calls fails", () => {
     const kind = (await codex(Response.json({}))).kind;
     expect((await codex(new Response("", { status: 401 }))).kind).toBe(kind);
     expect(kind).not.toBe("authRequired");
+  });
+
+  test("a slow extra call does not turn the reason into a timeout", async () => {
+    const error = await failure(read({
+      deadlineAtMs: NOW_MS + 20,
+      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage" } : undefined,
+      reader: {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await Promise.all([fetch("https://example.com/usage"), fetch("https://example.com/name").catch(() => undefined)]);
+          return null;
+        },
+      },
+      fetcher: async (url, init) => url.endsWith("/usage") ? Response.json({}) : new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      }),
+    }));
+    expect(error.kind).toBe("malformedPayload");
   });
 
   test("a failed call without limits stays silent", async () => {
