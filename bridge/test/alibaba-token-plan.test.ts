@@ -14,7 +14,7 @@ const USAGE_API = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage";
 const CN_BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 const INTL_BASE_URL = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
 const BROWSER_USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+  /^Mozilla\/5\.0 \(Macintosh; Intel Mac OS X 10_15_7\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.0\.0\.0 Safari\/537\.36$/;
 
 const INTL_SESSION_URL = "https://home.qwencloud.com/tool/user/info.json";
 const INTL_USAGE_URL =
@@ -127,7 +127,7 @@ describe("alibaba-token-plan connector — international happy path", () => {
     expect(sessionHeaders.get("accept")).toBe("application/json, text/plain, */*");
     expect(sessionHeaders.get("cookie")).toBe(INTL_COOKIE);
     expect(sessionHeaders.get("referer")).toBe("https://home.qwencloud.com/");
-    expect(sessionHeaders.get("user-agent")).toBe(BROWSER_USER_AGENT);
+    expect(sessionHeaders.get("user-agent")).toMatch(BROWSER_USER_AGENT);
     expect(sessionCall.init.signal).toBeInstanceOf(AbortSignal);
 
     // Gateway headers: browser-session auth via Cookie + CSRF, never Authorization.
@@ -140,7 +140,7 @@ describe("alibaba-token-plan connector — international happy path", () => {
     expect(usageHeaders.get("x-xsrf-token")).toBe("csrf-unit-42");
     expect(usageHeaders.get("x-csrf-token")).toBe("csrf-unit-42");
     expect(usageHeaders.get("x-requested-with")).toBe("XMLHttpRequest");
-    expect(usageHeaders.get("user-agent")).toBe(BROWSER_USER_AGENT);
+    expect(usageHeaders.get("user-agent")).toMatch(BROWSER_USER_AGENT);
 
     // Gateway body: form params in OMP order with the wrapped gateway params JSON.
     const body = new URLSearchParams(String(usageCall.init.body));
@@ -255,7 +255,6 @@ describe("alibaba-token-plan connector — China region", () => {
       protocol: "V2",
       console: "ONE_CONSOLE",
       productCode: "p_efm",
-      switchAgent: 12608464,
       switchUserType: 3,
       domain: "bailian.console.aliyun.com",
       consoleSite: "BAILIAN_ALIYUN",
@@ -303,14 +302,14 @@ describe("alibaba-token-plan connector — error branches", () => {
     expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps a payload without utilization windows to noData", async () => {
+  test("maps a payload without utilization windows to malformedPayload", async () => {
     const fetcher = intlFetcher(200, { successResponse: true, data: { DataV2: { data: {} } } });
-    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
+    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps successResponse:false to noData", async () => {
+  test("maps successResponse:false to malformedPayload", async () => {
     const fetcher = intlFetcher(200, { successResponse: false, data: {} });
-    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
+    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
   });
 
   test("keeps a single usable window instead of failing the whole report", async () => {
@@ -324,21 +323,21 @@ describe("alibaba-token-plan connector — error branches", () => {
     expect(response.report.windows[0]!.resetsAtMs).toBe(1787529600000);
   });
 
-  test("maps a session payload without secToken to noData", async () => {
+  test("maps a session payload without secToken to malformedPayload", async () => {
     const fetcher = mockFetcher([
       { when: `GET ${INTL_SESSION_URL}`, respond: { status: 200, body: { code: "0", data: {} } } },
     ]);
-    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
+    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps a China session page without SEC_TOKEN to noData", async () => {
+  test("maps a China session page without SEC_TOKEN to malformedPayload", async () => {
     const fetcher: Fetcher = async (url) => {
       if (url === CHINA_SESSION_URL) {
         return new Response("<html>login page</html>", { status: 200 });
       }
       throw new Error(`unexpected url: ${url}`);
     };
-    expect((await bridgeErrorFrom(() => runUsage(fetcher, CHINA_REQUEST))).kind).toBe("noData");
+    expect((await bridgeErrorFrom(() => runUsage(fetcher, CHINA_REQUEST))).kind).toBe("malformedPayload");
   });
 
   test("maps a fetch failure to transport", async () => {

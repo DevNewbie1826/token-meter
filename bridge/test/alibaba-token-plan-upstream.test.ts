@@ -375,7 +375,7 @@ describe("alibaba-token-plan upstream answer conformance", () => {
         nowMs: NOW_MS,
       }),
     );
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("authRequired");
     expect(calls).toHaveLength(2);
     expect(error.message).not.toContain(cookie);
     expect(error.message).not.toContain(TOKEN);
