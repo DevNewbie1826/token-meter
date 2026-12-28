@@ -431,6 +431,35 @@ extension BridgeClientIntegrationTests {
         }
     }
 
+    /// The helper writes 512 MiB, not without end, so the test is harmless.
+    func testAHelperThatWritesFarTooMuchDoesNotFillTheMemory() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let helper = directory.appendingPathComponent("helper")
+        try """
+            #!/bin/sh
+            cat > /dev/null
+            echo
+            head -c 536870912 /dev/zero
+            exec sleep 60
+            """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let before = peakMemoryBytes()
+
+        let response = await client.fetchUsage(hangingRequest(accountRef: "mine"))
+
+        guard case .failure(let error) = response else { return XCTFail("expected a failure") }
+        XCTAssertEqual(error.wireCode, "invalidProtocol")
+        XCTAssertLessThan(peakMemoryBytes() - before, 100 * 1024 * 1024)
+    }
+
+    private func peakMemoryBytes() -> Int {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return usage.ru_maxrss
+    }
+
     /// The line a helper writes as soon as it renewed the token.
     private func tokenLine(accountRef: String, credential: BridgeCredential) throws -> Data {
         let notice: [String: Any] = [
