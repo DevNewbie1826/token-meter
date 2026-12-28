@@ -79,10 +79,12 @@ export async function fetchUpstreamUsage(input: {
   const failures = new Map<string, BridgeError>();
   const replaced = new Set<string>();
   let calls = 0;
-  // What decides the refresh: a refused login at once. Any other failure lets
-  // the calls on their way answer, for one may be refused or name a longer wait.
+  // What decides the refresh: a failed main call at once. A refusal of another
+  // call lets those on their way answer: the main call may fail, or one of them
+  // name a longer wait.
   const ends: BridgeError[] = [];
-  const refused = Promise.withResolvers<null>();
+  const mainFailed = Promise.withResolvers<null>();
+  let decided: BridgeError | undefined;
   let late: BridgeError | undefined;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = target instanceof Request ? target.url : String(target);
@@ -96,7 +98,10 @@ export async function fetchUpstreamUsage(input: {
       }
       if (call.ends !== "always" && (status === undefined || !call.ends?.includes(status))) return;
       ends.push(error);
-      if (isRefusal(error)) refused.resolve(null);
+      if (call.ends === "always") {
+        decided ??= error;
+        mainFailed.resolve(null);
+      }
     };
     calls += 1;
     let response: Response;
@@ -145,10 +150,11 @@ export async function fetchUpstreamUsage(input: {
       { fetch, retryWait: () => Promise.reject(new DOMException("asked once per refresh", "AbortError")) },
     )
     .catch(() => null);
-  const report = await Promise.race([read, refused.promise]);
+  const report = await Promise.race([read, mainFailed.promise]);
   over.abort();
 
-  const end = ends.find(isRefusal) ?? [...ends].sort(first)[0];
+  // Beside a rate limit of the main call another one may name a longer wait.
+  const end = decided?.kind === "rateLimited" ? [...ends].sort(first)[0] : decided ?? ends.find(isRefusal) ?? [...ends].sort(first)[0];
   if (end !== undefined) throw end;
   // Of two that count the same the later one: it was asked because of the first.
   const [failure] = [...failures.values()].reverse().sort(first);
