@@ -60,8 +60,10 @@ Publishing the tag and GitHub release stays a separate manual step.
 ## 3. Replace the app and roll back (H5, H6)
 
 Both scripts take the app folder and data folder as parameters. The data
-folder (accounts in `auth.json` and `ProviderAccounts`) is never modified; its
-fingerprint is checked before and after. Every removed path uses `${VAR:?}`.
+folder (accounts in `auth.json` and `ProviderAccounts`) is never modified; on
+install and return runs its fingerprint is checked before and after (the
+leftover-ordering path exits 3 before fingerprinting and touches nothing).
+Every removed path uses `${VAR:?}`.
 The old bundle is kept under `<app-folder>/.token-meter-previous`; a
 run that finds leftovers of an interrupted one only puts them in order, says
 which version is installed and which is kept, and ends with exit code 3; run it
@@ -70,8 +72,9 @@ so a second complete return goes back to the newer one. Both scripts
 first check every executable file of the installed app with `lsof`, also when an
 interrupted run left that app in the swap folder: if TokenMeter is
 running from one, they stop before changing anything and ask you to quit it.
-A failed signature check of the staged copy removes the stage folder and leaves
-the installed app untouched.
+A failed copy or signature check of the staged copy removes the stage folder
+and leaves the installed app untouched. Installing the bundle that is already
+in place leaves the installed app and the kept previous bundle unchanged.
 
 ```sh
 scripts/release/install-app.sh \
