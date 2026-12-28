@@ -584,16 +584,6 @@ const UNIFIED_POOL: Readonly<
   100: { used: 553.95, limit: 553.95, remaining: 0, resolvedFraction: 1, severity: "exhausted" },
 };
 
-const PREPAID_OFF = {
-  id: "cursor:usd:individual-api",
-  label: "Other Models (prepaid credit)",
-  unit: "usd",
-  used: 0,
-  remaining: 0,
-  resolvedFraction: 1,
-  severity: "exhausted",
-} as const;
-
 const PREPAID_CREDIT = {
   id: "cursor:usd:individual-api",
   label: "Other Models (prepaid credit)",
@@ -657,7 +647,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       const client = recorder(xSubscriptionRoutes(poolPercent, onDemand));
       const response = await runCursor(client.fetch, oauthCredential(UNIFIED_TOKEN));
       const prepaidRows =
-        prepaid === "off" ? [PREPAID_OFF] : prepaid === "credit" ? [PREPAID_CREDIT] : [];
+        prepaid === "credit" ? [PREPAID_CREDIT] : [];
       expect(response.report.windows).toEqual([unifiedPoolWindow(poolPercent), ...prepaidRows]);
     },
   );

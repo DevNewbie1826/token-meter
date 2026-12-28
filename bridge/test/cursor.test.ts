@@ -922,7 +922,8 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     });
   }
   for (const payload of [null, [], "", {}, { requests: {} }, { requests: { used: null } },
-    { requests: { used: "" } }, { requests: { used: "NaN" } }, { requests: { used: "Infinity" } }]) {
+    { requests: { used: "" } }, { requests: { used: "NaN" } }, { requests: { used: "Infinity" } },
+    { requests: { used: -1 } }, { requests: { used: 42, limit: 0 } }, { requests: { used: 42, limit: -1 } }]) {
     test(`maps unusable legacy input ${JSON.stringify(payload)} to noData`, async () => {
       const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });
       const error = await bridgeErrorFrom(() => cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS }));
@@ -930,10 +931,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     });
   }
   for (const [payload, window] of [
-    [{ requests: { used: -1 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "unknown", severity: "unknown", used: -1 }],
     [{ requests: { used: 42, limit: "bad" } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "unknown", used: 42 }],
-    [{ requests: { used: 42, limit: 0 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "unknown", severity: "unknown", used: 42, limit: 0, remaining: 0 }],
-    [{ requests: { used: 42, limit: -1 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "unknown", severity: "unknown", used: 42, limit: -1, remaining: 0 }],
     [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: Number.POSITIVE_INFINITY, limit: 1e-308, remaining: 0 }],
   ] as const) {
     test(`leaves an odd amount of legacy input for the app to judge ${JSON.stringify(payload)}`, async () => {
@@ -950,7 +948,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS });
     expect(response.report.windows.map(window => [window.id, window.used, window.limit, window.severity])).toEqual([
       ["cursor:requests:requests", 80, 100, "warning"], ["cursor:requests:capless", 42.5, undefined, "unknown"],
-      ["cursor:requests:negative", -1, undefined, "unknown"], ["cursor:requests:invalidcap", 42, undefined, "unknown"],
+      ["cursor:requests:invalidcap", 42, undefined, "unknown"],
     ]);
   });
   test("keeps capless dashboard cents and rotated credentials with used-only legacy usage", async () => {
@@ -968,18 +966,16 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     expect(new Headers(fetcher.calls[1]?.init.headers).get("Authorization")).toBe(`Bearer ${NEW_TOKEN}`);
     expect(new Headers(fetcher.calls[2]?.init.headers).get("Cookie")).toBe(dashboardCookie(NEW_TOKEN));
   });
-  test("passes an impossible amount on as it came and keeps the renewed login", async () => {
+  test("an impossible amount is no limit, and the renewed login is kept", async () => {
     const fetcher = mockFetcher({
       [`POST ${REFRESH_URL}`]: { status: 200, body: { accessToken: NEW_TOKEN, refreshToken: "new-refresh" } },
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: { requests: { used: -1, limit: 100 } } },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: {} },
       ...UPSTREAM_PROBES,
     });
-    const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS });
-    expect(response.report.windows).toEqual([
-      { id: "cursor:requests:requests", label: "requests requests", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 },
-    ]);
-    expect(response.refreshedCredential?.kind === "oauth" ? response.refreshedCredential.oauth.refresh : undefined).toBe("new-refresh");
+    const error = await bridgeErrorFrom(() => cursorConnector.fetchUsage({ request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS }));
+    expect(error.kind).toBe("noData");
+    expect(error.refreshedCredential?.kind === "oauth" ? error.refreshedCredential.oauth.refresh : undefined).toBe("new-refresh");
   });
 });
 

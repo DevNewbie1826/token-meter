@@ -177,12 +177,14 @@ const LIMIT_CALLS: Readonly<Record<string, LimitCall>> = {
 function cursorReader(timeMs: number): UpstreamReader {
   return {
     id: cursorUsageProvider.id,
-    fetchUsage: async (params, context) => (await cursorUsageProvider.fetchUsage(params, {
+    fetchUsage: async (params, context) => ({ limits: ((await cursorUsageProvider.fetchUsage(params, {
       ...context,
       fetch: (target, init) => context.fetch(target, String(target).includes("DashboardService")
         ? { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, timeMs / 6))]) }
         : init),
-    })) ?? { limits: [] },
+    }))?.limits ?? [])
+      // On-demand use that is off comes as 0 of 0: no limit, and not one that could not be read.
+      .filter(({ amount: { used = 0, limit = 1 } }) => used >= 0 && limit > 0) }),
   };
 }
 
