@@ -626,14 +626,22 @@ describe("upstream connection: login and rows", () => {
   });
 
   test.each([
-    [{ used: -1, limit: 100, usedFraction: 0 }],
-    [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }],
-    [{ limit: 100, remaining: 101, usedFraction: 0 }],
-    [{ used: 42, limit: 0, usedFraction: 0 }],
-  ])("impossible amounts %j stay in the row, so that the app refuses it", async (amount) => {
-    const { usedFraction: _healthy, ...amounts } = amount;
+    [{ used: -1, limit: 100, usedFraction: 0 }, { used: -1, limit: 100 }],
+    [{ used: 42, limit: 0, usedFraction: 0 }, { used: 42, limit: 0 }],
+  ] as const)("impossible amounts %j stay in the row, so that the app refuses it", async (amount, amounts) => {
     expect(await row({ ...amount, unit: "requests" }))
       .toEqual({ id: "row", label: "Row", unit: "unknown", severity: "unknown", ...amounts });
+  });
+
+  test.each([
+    [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }, { unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
+    [{ used: 20, limit: 100, remaining: 101, usedFraction: 0.2 }, { unit: "requests", severity: "ok", resolvedFraction: 0.2, used: 20, limit: 100 }],
+    [{ limit: 100, remaining: 101, usedFraction: 0 }, { unit: "requests", severity: "ok", resolvedFraction: 0, limit: 100 }],
+    [{ limit: 100, remaining: 101 }, { unit: "requests", severity: "unknown", limit: 100 }],
+    [{ limit: 100, remaining: -5 }, { unit: "requests", severity: "unknown", limit: 100 }],
+    [{ limit: 100, remaining: Number.POSITIVE_INFINITY }, { unit: "requests", severity: "unknown", limit: 100 }],
+  ] as const)("leaves an impossible remaining out of %j", async (amount, expected) => {
+    expect(await row({ ...amount, unit: "requests" })).toEqual({ id: "row", label: "Row", ...expected });
   });
 
   test("a limit of 0 does not cost the row its exact share", async () => {
