@@ -47,7 +47,10 @@ export type UpstreamReader = {
       readonly baseUrl?: string;
       readonly signal: AbortSignal;
     },
-    context: { readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response> },
+    context: {
+      readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+      readonly retryWait: () => Promise<void>;
+    },
   ): Promise<{ readonly limits: readonly UpstreamLimit[] } | null>;
 };
 

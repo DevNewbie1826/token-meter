@@ -246,7 +246,6 @@ export const minimaxCodeConnector: ConnectorModule = {
       fetcher,
       signal,
       endpointLabel: "MiniMax Token Plan remains",
-      extraSecrets: [secret],
     });
     const payload = await response.json();
     if (!isRecord(payload)) {
@@ -336,7 +335,6 @@ export async function loginMiniMaxCode(
     fetcher: deps.fetcher ?? platformFetch,
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "MiniMax Token Plan key validation",
-    extraSecrets: [secret],
   });
 
   return { credential: { kind: "apiKey", secret } };
