@@ -57,9 +57,10 @@ import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
-import type { BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
+import type { BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
 
 const PROVIDER_ID = "xai-oauth";
 const CONNECTOR_VERSION = "xai-oauth-1";
@@ -361,18 +362,69 @@ const rotateXaiToken = durableRotation(exchangeXaiToken);
 // Usage connector (unchanged upstream copy through fetchUpstreamUsage)
 // ---------------------------------------------------------------------------
 
-/** Both /v1/billing addresses carry limits; userinfo is identity only. */
-function isXaiBillingUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.hostname === "cli-chat-proxy.grok.com" &&
-      parsed.pathname === "/v1/billing"
-    );
-  } catch {
-    return false;
+function amountValue(value: unknown): number | undefined {
+  if (!isRecord(value)) return undefined;
+  const raw = value["val"];
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw >= 0 ? raw : undefined;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
+  return undefined;
+}
+
+function isoMs(value: unknown): number | undefined {
+  if (typeof value !== "string" || value === "") return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** Upstream confirmsNoMonthlyQuota: an active inferred weekly answer says no monthly quota. */
+function inferredWeeklyNoQuota(config: Readonly<Record<string, unknown>>): boolean {
+  if (config["creditUsagePercent"] !== undefined && config["creditUsagePercent"] !== null) return false;
+  const period = config["currentPeriod"];
+  if (!isRecord(period)) return false;
+  const start = isoMs(period["start"]);
+  const end = isoMs(period["end"]);
+  const type = typeof period["type"] === "string" ? period["type"] : "";
+  return start !== undefined && end !== undefined && end > start && end > Date.now() && type.toUpperCase().includes("WEEK");
+}
+
+/** What a monthly HTTP 200 answer means to the reader (upstream answers). */
+function monthlyProblem(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer) || !isRecord(answer["config"])) return "malformedPayload";
+  const config = answer["config"];
+  const limit = amountValue(config["monthlyLimit"]);
+  if (limit === 0) return "noData";
+  if (limit !== undefined && limit > 0) {
+    const used = amountValue(config["used"]);
+    const start = isoMs(config["billingPeriodStart"]);
+    const end = isoMs(config["billingPeriodEnd"]);
+    return used !== undefined && start !== undefined && end !== undefined && end > start
+      ? undefined
+      : "malformedPayload";
+  }
+  if (config["monthlyLimit"] !== undefined || config["used"] !== undefined) return "malformedPayload";
+  return inferredWeeklyNoQuota(config) ? "noData" : "malformedPayload";
+}
+
+/** The two billing addresses have different limit names; userinfo is extra. */
+function xaiLimitCall(url: string): LimitCall | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname !== "cli-chat-proxy.grok.com" ||
+    parsed.pathname !== "/v1/billing"
+  ) {
+    return undefined;
+  }
+  if (parsed.searchParams.get("format") === "credits") return { limit: "credits" };
+  return { limit: "monthly", problem: monthlyProblem };
 }
 
 /**
@@ -466,7 +518,7 @@ export const createXaiOauthConnector = (
           connectorVersion: CONNECTOR_VERSION,
           sourceKind: "privateApi",
           endpointLabel: "xAI CLI billing",
-          carriesLimits: isXaiBillingUrl,
+          limitCall: xaiLimitCall,
           credentialFields: {
             ...(accountId !== undefined ? { accountId } : {}),
             ...(email !== undefined ? { email } : {}),
