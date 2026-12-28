@@ -194,26 +194,26 @@ describe("opencodeGoConnector", () => {
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps zero usable windows to malformedPayload", async () => {
+  test("maps zero usable windows to noData", async () => {
     const empty = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { usage: {} } },
     });
-    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("noData");
 
     const missingUsage = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: {} },
     });
-    expect((await bridgeErrorFrom(() => runFetch(missingUsage))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runFetch(missingUsage))).kind).toBe("noData");
   });
 
-  test("maps some-but-not-all usable windows to malformedPayload", async () => {
+  test("maps some-but-not-all usable windows to partialPayload", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
         status: 200,
         body: usagePayload({ rolling: { status: "ok", percent: "abc" }, weekly: null }),
       },
     });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("partialPayload");
   });
 });
 
@@ -287,11 +287,11 @@ describe("OpenCode current usage contract", () => {
     expect((await runFetch(fetcher)).report.windows[0]).toMatchObject({
       used: percent, resolvedFraction: percent / 100,
       severity: percent >= 100 ? "exhausted" : percent >= 95 ? "critical" : percent >= 80 ? "warning" : "ok",
-      label: percent === 100 ? "5 Hour limit" : "5 Hour limit (rate-limited)",
+      label: "5 Hour limit (rate-limited)",
     });
   });
 
-  test("availability keeps measurements and the upstream label unchanged", async () => {
+  test("availability changes only the label", async () => {
     const windows = [];
     for (const status of ["ok", "rate-limited"]) {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload({
@@ -305,8 +305,8 @@ describe("OpenCode current usage contract", () => {
     if (available === undefined || limited === undefined) throw new Error("missing availability pair");
     const { label: availableLabel, ...availableMeasurements } = available;
     const { label: limitedLabel, ...limitedMeasurements } = limited;
-    expect(limitedLabel).toBe(availableLabel);
-    expect(limitedLabel).toBe("5 Hour limit");
+    expect(availableLabel).toBe("5 Hour limit");
+    expect(limitedLabel).toBe("5 Hour limit (rate-limited)");
     expect(limitedMeasurements).toEqual(availableMeasurements);
   });
 
@@ -333,7 +333,7 @@ describe("OpenCode current usage contract", () => {
     { status: "ok", percent: 101, resetsAt: "2026-08-12T15:09:04Z" },
     { status: "ok", percent: 20, resetsAt: "invalid" }])("never drops a malformed window: %p", async (monthly) => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload({ monthly }) } });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("partialPayload");
   });
 });
 
@@ -443,7 +443,7 @@ describe("OpenCode compiled process surface", () => {
       }
       status = 200;
       payload = usagePayload({ monthly: null });
-      expect((await invoke("partial")).error.kind).toBe("malformedPayload");
+      expect((await invoke("partial")).error.kind).toBe("partialPayload");
       const invalidPath = join(testRoot, "invalid-id");
       writeFileSync(invalidPath, "invalid-metadata");
       const beforeInvalid = headers.length;
@@ -467,17 +467,15 @@ describe("OpenCode compiled process surface", () => {
 
 // The wire shape after the reader switches to the unchanged upstream copy
 // (bridge/upstream/copies/packages/ai/src/usage/opencode-go.ts) through the
-// shared adapter. Every case below comes from the upstream test answers in
+// shared adapter. Most cases below come from the upstream test answers in
 // bridge/upstream/answers/opencode-go-usage.test.ts.txt.
-type WireWindow = UsageWindow & { readonly windowSeconds?: number };
-
-function wireWindows(response: BridgeSuccessResponse): readonly WireWindow[] {
-  return response.report.windows as readonly WireWindow[];
+function wireWindows(response: BridgeSuccessResponse): readonly UsageWindow[] {
+  return response.report.windows;
 }
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 describe("OpenCode Go after the upstream reader switch", () => {
-  test("reads the upstream live capture into three percent rows with upstream ids, durations, resets and quantities", async () => {
+  test("reads the upstream live capture into three percent rows with upstream ids, resets and quantities", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
     const request = usageRequest({ accountRef: "00000000-0000-4000-8000-00000000abcd" });
     const response = await runFetch(fetcher, request);
@@ -505,7 +503,7 @@ describe("OpenCode Go after the upstream reader switch", () => {
     expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
     expect(windows.map((window) => window.unit)).toEqual(["percent", "percent", "percent"]);
     expect(windows.map((window) => window.used)).toEqual([12, 8, 100]);
-    expect(windows.map((window) => window.label)).toEqual(["5 Hour limit", "Weekly limit", "Monthly limit"]);
+    expect(windows.map((window) => window.label)).toEqual(["5 Hour limit", "Weekly limit", "Monthly limit (rate-limited)"]);
     expect(windows[0]?.resolvedFraction).toBeCloseTo(0.12, 10);
     expect(windows[1]?.resolvedFraction).toBeCloseTo(0.08, 10);
     expect(windows[2]?.resolvedFraction).toBe(1);
@@ -613,13 +611,13 @@ describe("OpenCode Go after the upstream reader switch", () => {
     ],
     ["empty usage object", { usage: {} }],
     ["missing usage object", {}],
-  ] as const)("rejects upstream malformed payload: %s as malformedPayload (never as 0)", async (_name, body) => {
+  ] as const)("refuses an answer without three good limits: %s (never as 0)", async (name, body) => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
     const error = await bridgeErrorFrom(() => runFetch(fetcher));
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe(/usage object/.test(name) ? "noData" : "partialPayload");
   });
 
-  test("keeps the exhausted monthly row in the report as display-only (upstream ranking answer)", async () => {
+  test("keeps the exhausted monthly row in the report", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
     const windows = wireWindows(await runFetch(fetcher));
     expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);

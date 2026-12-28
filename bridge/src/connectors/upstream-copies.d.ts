@@ -23,7 +23,6 @@ export type UpstreamLimit = {
     readonly resetLabel?: string;
   };
   readonly amount: UpstreamAmount;
-  readonly status?: string;
 };
 
 /** Without refreshToken, which a reader must not get: only our own code renews a login. */

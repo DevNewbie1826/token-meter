@@ -15,8 +15,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { fetchUpstreamUsage } from "../connectors/upstream";
-import { BridgeError } from "../protocol";
-import type { BridgeSuccessResponse } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeErrorKind, BridgeSuccessResponse } from "../protocol";
 import type { UpstreamReader } from "#upstream/usage";
 import { opencodeGoUsageProvider } from "#upstream/usage/opencode-go";
 
@@ -62,16 +62,42 @@ function installationId(path: string): string {
   }
 }
 
+const WINDOWS = { rolling: "rolling-5h", weekly: "weekly", monthly: "monthly" } as const;
+
+/** Upstream gives nothing for an empty and for an incomplete answer. */
+function quotaProblem(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer)) return undefined;
+  const usage = isRecord(answer["usage"]) ? answer["usage"] : {};
+  const good = Object.keys(WINDOWS).filter((name) => {
+    const window = usage[name];
+    return isRecord(window) && typeof window["percent"] === "number" && window["percent"] >= 0 && window["percent"] <= 100
+      && ["ok", "rate-limited"].includes(String(window["status"])) && !Number.isNaN(Date.parse(String(window["resetsAt"])));
+  });
+  return good.length === 0 ? "noData" : good.length < 3 ? "partialPayload" : undefined;
+}
+
 /**
- * The service can block a limit before it is used up. Upstream has a status
- * for that; the app judges a row by its share alone, so the name says it.
+ * The service can block a limit before it is used up, and says so when it is.
+ * The app judges a row by its share alone, so the name says it.
  */
 const reader: UpstreamReader = {
   id: opencodeGoUsageProvider.id,
   async fetchUsage(params, context) {
-    const report = await opencodeGoUsageProvider.fetchUsage(params, context);
+    const blocked = new Set<string>();
+    const report = await opencodeGoUsageProvider.fetchUsage(params, {
+      fetch: async (target, init) => {
+        const response = await context.fetch(target, init);
+        const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
+        const usage = isRecord(answer) && isRecord(answer["usage"]) ? answer["usage"] : {};
+        for (const [name, id] of Object.entries(WINDOWS)) {
+          const window = usage[name];
+          if (isRecord(window) && window["status"] === "rate-limited") blocked.add(id);
+        }
+        return response;
+      },
+    });
     return report && {
-      limits: report.limits.map((limit) => limit.status === "exhausted" && limit.amount.usedFraction !== 1
+      limits: report.limits.map((limit) => blocked.has(limit.id)
         ? { ...limit, label: `${limit.label} (rate-limited)` } : limit),
     };
   },
@@ -97,6 +123,7 @@ export const opencodeGoConnector = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "OpenCode Go usage",
+      limitCall: () => ({ limit: "usage", problem: quotaProblem }),
     });
   },
 } satisfies ConnectorModule;
