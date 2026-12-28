@@ -15,6 +15,7 @@ struct TokenMeterApp: App {
 #endif
 
     var body: some Scene {
+        let _ = appDelegate.model = model
         MenuBarExtra("Token Meter", systemImage: "gauge.medium") {
             MenuPanelView(model: model, openManagement: openManagement)
                 .onAppear { model.startAutomaticRefresh() }
@@ -25,6 +26,8 @@ struct TokenMeterApp: App {
                 Button("프로바이더 등록/관리…", action: openManagement)
                     .keyboardShortcut(",")
             }
+            // Only visible while the management window is open.
+            CommandGroup(replacing: .appTermination) { QuitButton() }
         }
     }
 
@@ -148,6 +151,18 @@ private struct KimiLiveAcceptanceHostView: View {
 @MainActor
 final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var managementWindow = ManagementWindowPresenter()
+    weak var model: TokenMeterViewModel?
+
+    /// Quits only after every helper has ended and every token that has
+    /// arrived is stored.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.hasOpenOperations else { return .terminateNow }
+        Task {
+            await model.endOpenOperations()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         managementWindow.applicationDidBecomeActive()
@@ -377,6 +392,9 @@ final class TokenMeterViewModel: ObservableObject {
     private var accountsByProvider: [String: RegisteredProviderAccount] = [:]
     private var lastReportsByProvider: [String: UsageReport] = [:]
     private var activeLogins: [String: ActiveLogin] = [:]
+    private var openFetches: [UUID: Task<UsageResponse, Never>] = [:]
+    private var openOperations = 0
+    private var isQuitting = false
 
     init(
         credentialStore: CredentialStoreProtocol? = nil,
@@ -457,6 +475,9 @@ final class TokenMeterViewModel: ObservableObject {
         inputs: LoginInputs = LoginInputs(),
         accountLabel: String? = nil
     ) async {
+        guard !isQuitting else { return }
+        openOperations += 1
+        defer { openOperations -= 1 }
         guard let provider = catalog.providers.first(where: { $0.id == providerId }),
               provider.registrationMethod(for: method) != nil
         else {
@@ -535,10 +556,13 @@ final class TokenMeterViewModel: ObservableObject {
         providerId: String,
         credentialOverride: BridgeCredential? = nil
     ) async {
-        guard let provider = catalog.providers.first(where: { $0.id == providerId }),
+        guard !isQuitting,
+              let provider = catalog.providers.first(where: { $0.id == providerId }),
               let account = accountsByProvider[providerId]
         else { return }
 
+        openOperations += 1
+        defer { openOperations -= 1 }
         refreshingProviderIDs.insert(providerId)
         defer { refreshingProviderIDs.remove(providerId) }
 
@@ -580,9 +604,15 @@ final class TokenMeterViewModel: ObservableObject {
             credential: credential
         )
 
-        let response = await bridge.fetchUsage(request) { [weak self] credential in
-            await self?.persistRefreshedCredential(credential, provider: provider, account: account)
+        let fetchID = UUID()
+        let fetch = Task { [bridge] in
+            await bridge.fetchUsage(request) { [weak self] credential in
+                await self?.persistRefreshedCredential(credential, provider: provider, account: account)
+            }
         }
+        openFetches[fetchID] = fetch
+        let response = await fetch.value
+        openFetches.removeValue(forKey: fetchID)
         switch response {
         case .failure(let error):
             // A rotated credential is persisted before the error is shown,
@@ -658,6 +688,23 @@ final class TokenMeterViewModel: ObservableObject {
             managementError = nil
         } catch {
             managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
+        }
+    }
+
+    // MARK: - Quit
+
+    var hasOpenOperations: Bool { openOperations > 0 }
+
+    /// Ends every helper and waits until the answers they had already given
+    /// are stored. A helper is ended by force after half a second, so the
+    /// limit of five seconds is only for the case that this fails.
+    func endOpenOperations() async {
+        isQuitting = true
+        stopAutomaticRefresh()
+        activeLogins.values.forEach { $0.session.cancel() }
+        openFetches.values.forEach { $0.cancel() }
+        for _ in 0..<250 where hasOpenOperations {
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
 

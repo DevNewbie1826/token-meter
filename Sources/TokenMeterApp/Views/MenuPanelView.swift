@@ -4,6 +4,7 @@ import TokenMeterCore
 struct MenuPanelView: View {
     @ObservedObject var model: TokenMeterViewModel
     let openManagement: () -> Void
+    var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,10 +40,30 @@ struct MenuPanelView: View {
                     .padding(16)
                 }
             }
+
+            Spacer(minLength: 0)
+            Divider()
+            footer
         }
         .frame(width: 420, height: 520, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("token-meter-menu-panel")
+    }
+
+    var footer: some View {
+        HStack {
+            QuitButton()
+                .buttonStyle(.plain)
+            Spacer()
+            if let version {
+                Text(verbatim: version)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("버전 \(version)")
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     func providerCard(_ card: ProviderQuotaCard) -> some View {
@@ -132,5 +153,14 @@ struct MenuPanelView: View {
                 .foregroundStyle(.secondary)
                 .font(.caption.weight(.semibold))
         }
+    }
+}
+
+/// In the panel and in the app menu, so that Cmd+Q works in both.
+struct QuitButton: View {
+    var body: some View {
+        Button("종료") { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
+            .accessibilityIdentifier("quit-button")
     }
 }

@@ -114,7 +114,30 @@ public struct BridgeClient: Sendable {
         } catch {
             return .failure(.dependency("failed to launch bridge helper: \(error.localizedDescription)"))
         }
+        // A cancelled fetch ends its helper too, and still returns a token
+        // that the helper has already handed over.
+        return await withTaskCancellationHandler {
+            await Self.answer(
+                of: process, to: request, encoded: encoded, clock: clock,
+                termination: termination, stdinPipe: stdinPipe,
+                stdoutPipe: stdoutPipe, stderrPipe: stderrPipe, onRotation: onRotation
+            )
+        } onCancel: {
+            terminateAndEscalate(process)
+        }
+    }
 
+    private static func answer(
+        of process: Process,
+        to request: UsageRequest,
+        encoded: Data,
+        clock: WallClock,
+        termination: ProcessTermination,
+        stdinPipe: Pipe,
+        stdoutPipe: Pipe,
+        stderrPipe: Pipe,
+        onRotation: @escaping @Sendable (BridgeCredential) async -> Void
+    ) async -> UsageResponse {
         // A watchdog ends a helper that does not answer; readers then observe
         // EOF instead of hanging.
         let remainingMs = max(0, min(request.deadlineAtMs - clock.nowMs(), Self.maximumWatchdogMs))
@@ -296,6 +319,10 @@ public struct BridgeClient: Sendable {
         control.closeAfterExit()
 
         if control.isCancelled || timedOut.isSet || remainingMs == 0 {
+            // A login that was complete before the end is not thrown away.
+            if case .success(let success)? = try? LoginResponseDecoder().decode(stdout) {
+                return .success(success)
+            }
             return .failure(.timeout)
         }
         if control.didWriteFail {
