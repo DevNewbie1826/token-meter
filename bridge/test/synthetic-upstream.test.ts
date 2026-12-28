@@ -145,10 +145,18 @@ describe("synthetic upstream answer parity", () => {
   test.each([
     ["planWeeklyLimit without percentRemaining", { planWeeklyLimit: { nextRegenAt: "2026-07-10T08:17:04.000Z" } }],
     ["non-object planWeeklyLimit", { planWeeklyLimit: "nope" }],
-  ] as const)("rejects payload without a usable weekly limit: %s", async (_name, payload) => {
+  ] as const)("a weekly limit without a share has nothing to show: %s", async (_name, payload) => {
     const error = await expectBridgeError(() => fetchUsage(quotasFetcher(payload)));
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("noData");
     expect(error.message).not.toContain(KEY);
+  });
+
+  test("the plan's share keeps the dollars that come beside it, and dollars without a maximum their share", async () => {
+    const credits = { percentRemaining: 25, maxCredits: "$24.00", remainingCredits: "$6.00" };
+    const both = onlyWindow((await fetchUsage(quotasFetcher({ planWeeklyLimit: { percentRemaining: 25 }, weeklyTokenLimit: credits }))).report.windows);
+    expect(both).toMatchObject({ unit: "usd", used: 18, limit: 24, resolvedFraction: 0.75 });
+    const left = onlyWindow((await fetchUsage(quotasFetcher({ weeklyTokenLimit: { ...credits, maxCredits: null } }))).report.windows);
+    expect(left).toMatchObject({ unit: "usd", remaining: 6, resolvedFraction: 0.75 });
   });
 
   test("rejects unrelated providers or credentials before probing", async () => {

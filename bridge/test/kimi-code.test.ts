@@ -1063,17 +1063,19 @@ describe("kimi reader after the switch to the upstream copy", () => {
     ]);
   });
 
-  test("upstream answer 7: treats an empty plan as noData and garbled usage as malformedPayload", async () => {
+  test("upstream answer 7: an empty plan and an answer without a limit have nothing to show", async () => {
     const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),
       "noData",
     );
-    const garbledFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: "garbled" } } });
-    await expectKind(
-      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: garbledFetcher, nowMs: NOW_MS }),
-      "malformedPayload",
-    );
+    for (const usage of ["garbled", null]) {
+      const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } });
+      await expectKind(() => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }), "noData");
+    }
+    const leftFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { limit: null, used: null, remaining: 17 } } } });
+    const { report } = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: leftFetcher, nowMs: NOW_MS });
+    expect(report.windows.map(({ remaining }) => remaining)).toEqual([17]);
   });
 
   test("upstream answer 8: sends API-key and OAuth bearers to the mainland endpoint with upstream headers", async () => {
@@ -1134,7 +1136,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     }
   });
 
-  test("upstream answer 10: rejects blank tokens and an expired OAuth token without a probe", async () => {
+  test("upstream answer 10: rejects blank tokens without a call, and lets the service judge an expired one", async () => {
     const fetcher = mockFetcher({});
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest({ credential: { kind: "apiKey", secret: "" } }), fetcher, nowMs: NOW_MS }),
@@ -1154,11 +1156,10 @@ describe("kimi reader after the switch to the upstream copy", () => {
       secret: "expired-token",
       oauth: { access: "expired-token", expiresAtMs: NOW_MS - 1 },
     };
-    await expectKind(
-      () => kimiCodeConnector.fetchUsage({ request: usageRequest({ credential: expired }), fetcher, nowMs: NOW_MS }),
-      "authRequired",
-    );
     expect(fetcher.calls).toHaveLength(0);
+    const service = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_CORE } });
+    const { report } = await kimiCodeConnector.fetchUsage({ request: usageRequest({ credential: expired }), fetcher: service, nowMs: NOW_MS });
+    expect(report.windows.length).toBeGreaterThan(0);
   });
 
   test("keeps protocol severity bands through the upstream reader", async () => {

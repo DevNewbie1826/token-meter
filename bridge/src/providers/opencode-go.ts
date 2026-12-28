@@ -64,16 +64,16 @@ function installationId(path: string): string {
 
 const WINDOWS = { rolling: "rolling-5h", weekly: "weekly", monthly: "monthly" } as const;
 
-/** Upstream gives nothing for an empty and for an incomplete answer. */
+/** Upstream gives nothing for an incomplete answer, as for an empty one. */
 function quotaProblem(answer: unknown): BridgeErrorKind | undefined {
   if (!isRecord(answer)) return undefined;
   const usage = isRecord(answer["usage"]) ? answer["usage"] : {};
   const good = Object.keys(WINDOWS).filter((name) => {
     const window = usage[name];
     return isRecord(window) && typeof window["percent"] === "number" && window["percent"] >= 0 && window["percent"] <= 100
-      && ["ok", "rate-limited"].includes(String(window["status"])) && !Number.isNaN(Date.parse(String(window["resetsAt"])));
+      && ["ok", "rate-limited"].includes(String(window["status"])) && typeof window["resetsAt"] === "string" && !Number.isNaN(Date.parse(window["resetsAt"]));
   });
-  return good.length === 0 ? "noData" : good.length < 3 ? "partialPayload" : undefined;
+  return good.length === 1 || good.length === 2 ? "partialPayload" : undefined;
 }
 
 /**

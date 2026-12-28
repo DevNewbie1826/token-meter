@@ -358,8 +358,7 @@ describe("zai upstream answers after the switch", () => {
       });
 
     expect((await bridgeErrorFrom(() => fetchWithMsg("当前用户不存在coding plan"))).kind).toBe("noData");
-    expect((await bridgeErrorFrom(() => fetchWithMsg("您的coding plan已过期"))).kind).toBe("malformedPayload");
-    expect((await bridgeErrorFrom(() => fetchWithMsg("internal error"))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => fetchWithMsg("您的coding plan已过期"))).kind).toBe("noData");
   });
 });
 
@@ -445,12 +444,12 @@ describe("zai upstream connector errors and multi-call answers", () => {
     expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
   });
 
-  test("names a non-plan success:false answer as unreadable without server text", async () => {
+  test("a refusal inside HTTP 200 has nothing to show, and its text is not passed on", async () => {
     const fetcher = quotaFetcher({ success: false, code: 40001, msg: "bad key" });
     const error = await bridgeErrorFrom(() =>
       zaiConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
     );
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("noData");
     expect(error.message).not.toContain("bad key");
   });
 

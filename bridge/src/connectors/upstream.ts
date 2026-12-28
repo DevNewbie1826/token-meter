@@ -6,7 +6,7 @@
 import { resolveUsedFraction } from "#upstream/usage";
 import type { UpstreamCredential, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import type { Fetcher } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, fractionsConsistent, severityForFraction } from "../protocol";
+import { BridgeError, PROTOCOL_VERSION, fractionsConsistent, isRecord, severityForFraction } from "../protocol";
 import type {
   BridgeCredential,
   BridgeErrorKind,
@@ -85,6 +85,7 @@ export async function fetchUpstreamUsage(input: {
   const ends: BridgeError[] = [];
   const mainFailed = Promise.withResolvers<null>();
   let mainAnswered = false;
+  let readable = false;
   let decided: BridgeError | undefined;
   let late: BridgeError | undefined;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -132,6 +133,7 @@ export async function fetchUpstreamUsage(input: {
       return response;
     }
     if (call.ends === "always") mainAnswered = true;
+    readable ||= isRecord(answer);
     if (call.limit !== undefined) failures.delete(call.limit);
     if (call.insteadOf !== undefined) replaced.add(call.insteadOf);
     return response;
@@ -165,7 +167,8 @@ export async function fetchUpstreamUsage(input: {
     if (failure?.kind === "rateLimited") throw failure;
     if (late !== undefined) throw late;
     if (failure !== undefined) throw failure;
-    if (report !== null) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
+    // The service has answered well, and the reader found no limit in it.
+    if (report !== null || readable) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
     if (deadline.aborted) throw new BridgeError("timeout", `${endpointLabel} request timed out`);
     if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
     throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);
@@ -233,8 +236,8 @@ function upstreamCredential(
     ...(apiEndpoint === undefined ? {} : { apiEndpoint }),
   };
   if (credential.kind !== "oauth") return { type: "api_key", apiKey: credential.secret, ...fields };
-  const { access, expiresAtMs } = credential.oauth;
-  return { type: "oauth", accessToken: access, ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }), ...fields };
+  // Without its age: the provider renews a login before, and the service decides whether it takes it.
+  return { type: "oauth", accessToken: credential.oauth.access, ...fields };
 }
 
 /**
