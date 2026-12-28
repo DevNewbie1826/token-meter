@@ -83,6 +83,7 @@ public struct AccountSnapshot: Equatable, Sendable {
     public let providerId: String
     public let accountRef: String
     public let rows: [QuotaRow]
+    public var skippedLimits = 0
     public let freshness: QuotaFreshness?
     public let error: BridgeServiceError?
 }
@@ -178,6 +179,7 @@ public struct QuotaProjector: Sendable {
             providerId: input.providerId,
             accountRef: input.accountRef,
             rows: rows(for: report, nowMs: nowMs),
+            skippedLimits: report.skippedLimits,
             freshness: freshness,
             error: input.pendingError
         )

@@ -71,11 +71,18 @@ struct MenuPanelView: View {
                     .disabled(model.refreshingProviderIDs.contains(card.provider.id))
                     .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
                 }
-                freshnessLabel(card.freshness)
+                freshnessLabel(card)
             }
 
             ForEach(card.rows, id: \.limitId) { row in
                 QuotaRowView(row: row)
+            }
+
+            if card.skippedLimits > 0 {
+                let skipped = "읽지 못한 한도 \(card.skippedLimits)개"
+                Label(skipped, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
             if card.showsNoStandaloneUsageAPI {
@@ -104,11 +111,13 @@ struct MenuPanelView: View {
     }
 
     @ViewBuilder
-    private func freshnessLabel(_ freshness: QuotaFreshness?) -> some View {
-        switch freshness {
+    private func freshnessLabel(_ card: ProviderQuotaCard) -> some View {
+        switch card.freshness {
         case .fresh:
-            Label("최신", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            // The limit that could not be read may be the one that is used up.
+            let isComplete = card.skippedLimits == 0
+            Label("최신", systemImage: isComplete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(isComplete ? Color.green : Color.orange)
                 .font(.caption.weight(.semibold))
         case .stale:
             Label("오래됨", systemImage: "arrow.clockwise.circle.fill")

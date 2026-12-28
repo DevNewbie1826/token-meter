@@ -283,6 +283,7 @@ public struct UsageResponseDecoder: Sendable {
             accountRef: accountRef,
             fetchedAtMs: fetchedAtMs,
             limits: limits,
+            skippedLimits: rawWindows.count - limits.count,
             refreshedCredential: refreshedCredential
         )
     }

@@ -244,6 +244,7 @@ struct ProviderQuotaCard: Identifiable {
     let accountRef: String
     let accountName: String
     let rows: [QuotaRow]
+    let skippedLimits: Int
     let freshness: QuotaFreshness?
     let error: BridgeServiceError?
     /// Distinguishes an actual zero-window report from an account that has
@@ -261,6 +262,7 @@ struct ProviderQuotaCard: Identifiable {
         accountRef: String,
         accountName: String,
         rows: [QuotaRow],
+        skippedLimits: Int = 0,
         freshness: QuotaFreshness?,
         error: BridgeServiceError?,
         hasUsageReport: Bool = false
@@ -269,6 +271,7 @@ struct ProviderQuotaCard: Identifiable {
         self.accountRef = accountRef
         self.accountName = accountName
         self.rows = rows
+        self.skippedLimits = skippedLimits
         self.freshness = freshness
         self.error = error
         self.hasUsageReport = hasUsageReport
@@ -1026,6 +1029,7 @@ final class TokenMeterViewModel: ObservableObject {
             accountRef: account.accountRef,
             accountName: account.accountLabel,
             rows: snapshot.rows,
+            skippedLimits: snapshot.skippedLimits,
             freshness: snapshot.freshness,
             error: snapshot.error,
             hasUsageReport: hasUsageReport
