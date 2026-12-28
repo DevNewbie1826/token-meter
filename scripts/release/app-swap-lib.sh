@@ -5,7 +5,8 @@
 # All removals use "${VAR:?}" paths. Callers set APP_FOLDER, DATA_DIR, APP_NAME
 # before calling swap_init.
 
-swap_die() { printf '[release-install] FAIL: %s\n' "$*" >&2; exit 1; }
+swap_err() { printf '[release-install] FAIL: %s\n' "$*" >&2; }
+swap_die() { swap_err "$*"; exit 1; }
 swap_log() { printf '[release-install] %s\n' "$*"; }
 
 swap_init() {
@@ -117,10 +118,39 @@ copy_bundle() {
 verify_bundle_integrity() {
   local bundle="$1"
   local output
-  command -v codesign >/dev/null 2>&1 || swap_die "codesign is required to verify the bundle signature"
+  command -v codesign >/dev/null 2>&1 || { swap_err "codesign is required to verify the bundle signature"; return 1; }
   if ! output="$(codesign --verify --deep --strict "$bundle" 2>&1)"; then
-    swap_die "code signature verification failed for $bundle: $output"
+    swap_err "code signature verification failed for $bundle: $output"
+    return 1
   fi
+}
+
+# Refuse to touch anything while a process runs from the installed app's
+# executable file, even before recovering an interrupted earlier operation.
+assert_installed_app_not_running() {
+  [[ -d "$CURRENT_APP" ]] || return 0
+  local plist="$CURRENT_APP/Contents/Info.plist"
+  [[ -f "$plist" ]] || return 0
+  local name app_real executable output status
+  name="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleExecutable", ""))' "$plist" 2>/dev/null)" \
+    || swap_die "cannot read $plist to check whether TokenMeter is running"
+  [[ -n "$name" && "$name" != */* && "$name" != "." && "$name" != ".." ]] || return 0
+  app_real="$(cd "$CURRENT_APP" && pwd -P)"
+  executable="$app_real/Contents/MacOS/$name"
+  [[ -e "$executable" ]] || return 0
+  command -v lsof >/dev/null 2>&1 \
+    || swap_die "cannot check whether TokenMeter is running: lsof is required but not found"
+  if output="$(lsof -t -a -d txt -- "$executable" 2>&1)"; then status=0; else status=$?; fi
+  case "$status" in
+    0)
+      output="${output%$'\n'}"
+      output="${output//$'\n'/ }"
+      swap_die "TokenMeter is running (pid $output) from $executable; quit TokenMeter first" ;;
+    1)
+      [[ -z "$output" ]] || swap_die "cannot check whether TokenMeter is running: lsof failed: $output"
+      return 0 ;;
+    *) swap_die "cannot check whether TokenMeter is running: lsof exited $status: $output" ;;
+  esac
 }
 
 write_state() {

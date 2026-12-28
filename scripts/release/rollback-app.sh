@@ -32,6 +32,7 @@ done
 [[ -n "$DATA_DIR" ]] || swap_die "--data-dir is required"
 
 swap_init
+assert_installed_app_not_running
 swap_log "rolling back in $APP_FOLDER to the kept previous bundle (data folder: $DATA_DIR)"
 recover_interrupted
 
@@ -39,7 +40,7 @@ DATA_BEFORE="$(fingerprint_data_dir)"
 
 # If an interrupted rollback had already put the target version in place and
 # recovery only finished the swap/rotation, rollback is complete.
-if [[ "$RECOVERED_STATE_OP" == "rollback" && -d "$CURRENT_APP" ]]; then
+if [[ "$RECOVERED_STATE_OP" == "rollback" && "$RECOVERED_RESTORED_OLD" -eq 0 && -d "$CURRENT_APP" ]]; then
   CUR_VERSION="$(release_field "$CURRENT_APP" version)"
   CUR_COMMIT="$(release_field "$CURRENT_APP" commit)"
   if [[ "$CUR_VERSION" == "$RECOVERED_STATE_TARGET_VERSION" && "$CUR_COMMIT" == "$RECOVERED_STATE_TARGET_COMMIT" ]]; then

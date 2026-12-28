@@ -35,6 +35,7 @@ APP_NAME="$(basename "$NEW_BUNDLE")"
 [[ -n "$APP_NAME" ]] || swap_die "could not determine the bundle name from $NEW_BUNDLE"
 
 swap_init
+assert_installed_app_not_running
 swap_log "installing $NEW_BUNDLE into $APP_FOLDER (data folder: $DATA_DIR)"
 recover_interrupted
 if [[ "$RECOVERED_ANY" -eq 1 ]]; then
