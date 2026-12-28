@@ -42,6 +42,25 @@ enum StrictJSON {
         return Int64(value)
     }
 
+    /// Decodes an optional reset timestamp in milliseconds. A finite numeric
+    /// value is rounded to the nearest millisecond; zero, negative and values
+    /// outside Int64 range are unusable and return nil so the row's usage is
+    /// kept without reset information. Non-numeric values remain row errors.
+    static func resetMilliseconds(_ raw: Any?, name: String) throws -> Int64? {
+        guard let raw else { return nil }
+        guard let number = raw as? NSNumber, !isBoolean(number) else {
+            throw BridgeServiceError.malformedPayload("invalid \(name)")
+        }
+        let value = number.doubleValue
+        guard value.isFinite else { return nil }
+        let rounded = value.rounded()
+        guard rounded >= -9_223_372_036_854_775_808.0,
+              rounded < 9_223_372_036_854_775_807.0
+        else { return nil }
+        let milliseconds = Int64(rounded)
+        return milliseconds > 0 ? milliseconds : nil
+    }
+
     static func isBoolean(_ number: NSNumber) -> Bool {
         CFGetTypeID(number) == CFBooleanGetTypeID()
     }

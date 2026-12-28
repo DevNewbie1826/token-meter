@@ -5,7 +5,11 @@
 //   - invalidProtocol: envelope violations (unknown fields, wrong/missing
 //     schemaVersion, correlation mismatch, size bounds)
 //   - malformedPayload: value-domain violations (unknown unit/productKind/
-//     error code, duplicate limit IDs, inconsistent amount/fraction)
+//     error code, inconsistent amount/fraction)
+//
+// Duplicate limit IDs stay as independent rows. A malformed window row is
+// skipped when the same report still has a healthy row; if every row is
+// malformed the first row error is thrown.
 //   - partialPayload: incomplete-but-well-formed reports
 //
 // Utilization precedence: explicit resolvedFraction, used/positive limit,
@@ -50,6 +54,7 @@ public struct UsageResponseDecoder: Sendable {
     private static let windowKeys: Set<String> = [
         "id", "label", "unit", "resolvedFraction", "severity", "used",
         "limit", "remaining", "remainingFraction", "resetsAtMs", "resetCredits",
+        "windowSeconds",
     ]
     private static let sourceKinds: Set<String> = [
         "localObserved", "documentedApi", "firstPartyApi", "privateApi",
@@ -253,73 +258,22 @@ public struct UsageResponseDecoder: Sendable {
         guard let rawWindows = report["windows"] as? [Any] else {
             throw BridgeServiceError.invalidProtocol("invalid windows")
         }
-        var seenIds = Set<String>()
         var limits: [QuotaLimit] = []
         limits.reserveCapacity(rawWindows.count)
+        var firstRowError: BridgeServiceError?
         for rawLimit in rawWindows {
-            guard let entry = rawLimit as? [String: Any] else {
-                throw BridgeServiceError.invalidProtocol("window entry is not an object")
+            do {
+                limits.append(try Self.decodeLimit(rawLimit, productKind: productKind))
+            } catch let error as BridgeServiceError {
+                if firstRowError == nil { firstRowError = error }
+            } catch {
+                if firstRowError == nil {
+                    firstRowError = .internalError("malformed usage window")
+                }
             }
-            try StrictJSON.rejectUnknownKeys(entry, allowed: windowKeys)
-            let limitId = try StrictJSON.requiredString(entry["id"], name: "window id")
-            if !seenIds.insert(limitId).inserted {
-                throw BridgeServiceError.malformedPayload("duplicate limitId: \(limitId)")
-            }
-            let unitRaw = try StrictJSON.requiredString(entry["unit"], name: "unit")
-            guard let unit = UsageUnit(rawValue: unitRaw) else {
-                throw BridgeServiceError.malformedPayload("unknown unit: \(unitRaw)")
-            }
-            let severity = try StrictJSON.requiredString(entry["severity"], name: "severity")
-            guard severities.contains(severity) else {
-                throw BridgeServiceError.malformedPayload(
-                    "unknown severity: \(severity)"
-                )
-            }
-            let fraction = try finiteDouble(
-                entry["resolvedFraction"],
-                name: "resolvedFraction"
-            )
-            let used = try finiteDouble(entry["used"], name: "used")
-            let limitAmount = try finiteDouble(entry["limit"], name: "limit")
-            if let limitAmount, limitAmount == 0 {
-                throw BridgeServiceError.malformedPayload("invalid limit")
-            }
-            let remaining = try finiteDouble(entry["remaining"], name: "remaining")
-            let remainingFraction = try finiteDouble(entry["remainingFraction"], name: "remainingFraction")
-            if let remainingFraction, remainingFraction > 1 {
-                throw BridgeServiceError.malformedPayload("invalid remainingFraction")
-            }
-            let resetsAtMs = try StrictJSON.integerValue(entry["resetsAtMs"], name: "resetsAtMs")
-            let resetCredits = try finiteDouble(
-                entry["resetCredits"],
-                name: "resetCredits"
-            )
-            let label = entry["label"] as? String
-            guard entry["label"] == nil || label != nil else {
-                throw BridgeServiceError.malformedPayload("invalid label")
-            }
-            let utilization = try Self.resolveUtilization(
-                limitId: limitId,
-                fraction: fraction,
-                used: used,
-                limit: limitAmount,
-                remaining: remaining,
-                remainingFraction: remainingFraction,
-                resetCredits: resetCredits
-            )
-            let expectedSeverity = Self.wireSeverity(for: utilization.fraction)
-            guard expectedSeverity == severity else {
-                throw BridgeServiceError.malformedPayload("inconsistent severity")
-            }
-            limits.append(QuotaLimit(
-                limitId: limitId,
-                productKind: productKind,
-                unit: unit,
-                utilization: utilization,
-                windowSeconds: nil,
-                resetsAtMs: resetsAtMs,
-                label: label
-            ))
+        }
+        if limits.isEmpty, let firstRowError {
+            throw firstRowError
         }
         return UsageReport(
             schemaVersion: protocolSchemaVersion,
@@ -330,6 +284,85 @@ public struct UsageResponseDecoder: Sendable {
             fetchedAtMs: fetchedAtMs,
             limits: limits,
             refreshedCredential: refreshedCredential
+        )
+    }
+
+    private static func decodeLimit(
+        _ rawLimit: Any,
+        productKind: ProductKind
+    ) throws -> QuotaLimit {
+        guard let entry = rawLimit as? [String: Any] else {
+            throw BridgeServiceError.invalidProtocol("window entry is not an object")
+        }
+        try StrictJSON.rejectUnknownKeys(entry, allowed: windowKeys)
+        let limitId = try StrictJSON.requiredString(entry["id"], name: "window id")
+        let unitRaw = try StrictJSON.requiredString(entry["unit"], name: "unit")
+        guard let unit = UsageUnit(rawValue: unitRaw) else {
+            throw BridgeServiceError.malformedPayload("unknown unit: \(unitRaw)")
+        }
+        let severity = try StrictJSON.requiredString(entry["severity"], name: "severity")
+        guard severities.contains(severity) else {
+            throw BridgeServiceError.malformedPayload(
+                "unknown severity: \(severity)"
+            )
+        }
+        let fraction = try finiteDouble(
+            entry["resolvedFraction"],
+            name: "resolvedFraction"
+        )
+        let used = try finiteDouble(entry["used"], name: "used")
+        let limitAmount = try finiteDouble(entry["limit"], name: "limit")
+        if let limitAmount, limitAmount == 0 {
+            throw BridgeServiceError.malformedPayload("invalid limit")
+        }
+        let remaining = try finiteDouble(entry["remaining"], name: "remaining")
+        let remainingFraction = try finiteDouble(
+            entry["remainingFraction"],
+            name: "remainingFraction"
+        )
+        if let remainingFraction, remainingFraction > 1 {
+            throw BridgeServiceError.malformedPayload("invalid remainingFraction")
+        }
+        let resetsAtMs = try StrictJSON.resetMilliseconds(
+            entry["resetsAtMs"],
+            name: "resetsAtMs"
+        )
+        let windowSeconds = try StrictJSON.integerValue(
+            entry["windowSeconds"],
+            name: "windowSeconds"
+        )
+        if let windowSeconds, windowSeconds <= 0 {
+            throw BridgeServiceError.malformedPayload("invalid windowSeconds")
+        }
+        let resetCredits = try finiteDouble(
+            entry["resetCredits"],
+            name: "resetCredits"
+        )
+        let label = entry["label"] as? String
+        guard entry["label"] == nil || label != nil else {
+            throw BridgeServiceError.malformedPayload("invalid label")
+        }
+        let utilization = try Self.resolveUtilization(
+            limitId: limitId,
+            fraction: fraction,
+            used: used,
+            limit: limitAmount,
+            remaining: remaining,
+            remainingFraction: remainingFraction,
+            resetCredits: resetCredits
+        )
+        let expectedSeverity = Self.wireSeverity(for: utilization.fraction)
+        guard expectedSeverity == severity else {
+            throw BridgeServiceError.malformedPayload("inconsistent severity")
+        }
+        return QuotaLimit(
+            limitId: limitId,
+            productKind: productKind,
+            unit: unit,
+            utilization: utilization,
+            windowSeconds: windowSeconds,
+            resetsAtMs: resetsAtMs,
+            label: label
         )
     }
 

@@ -41,7 +41,7 @@ describe("published TokenMeter/1.3.0 JSON schemas", () => {
     expect(window?.properties?.["remainingFraction"]).toEqual({ type: "number", minimum: 0, maximum: 1 });
     expect(Object.keys(window?.properties ?? {}).sort()).toEqual([
       "id", "label", "limit", "remaining", "remainingFraction", "resetCredits",
-      "resetsAtMs", "resolvedFraction", "severity", "unit", "used",
+      "resetsAtMs", "resolvedFraction", "severity", "unit", "used", "windowSeconds",
     ]);
   });
 

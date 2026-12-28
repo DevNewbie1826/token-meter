@@ -239,7 +239,10 @@ func usageResponseData(
         if let resolvedFraction {
             window["resolvedFraction"] = resolvedFraction
         }
-        for key in ["label", "used", "limit", "remaining", "remainingFraction", "resetsAtMs", "resetCredits"] {
+        for key in [
+            "label", "windowSeconds", "used", "limit", "remaining",
+            "remainingFraction", "resetsAtMs", "resetCredits",
+        ] {
             if let value = limit[key] {
                 window[key] = value
             }
