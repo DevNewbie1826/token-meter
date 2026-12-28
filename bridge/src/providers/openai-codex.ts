@@ -209,7 +209,6 @@ async function renewCodexToken(
     fetcher,
     signal,
     endpointLabel: "OpenAI Codex token refresh",
-    extraSecrets: [credential.secret, oauth.access, refreshToken],
   });
 
   const data = await response.json();
@@ -474,7 +473,6 @@ async function exchangeCodexToken(
     fetcher,
     signal: AbortSignal.any([signal, AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS)]),
     endpointLabel: "OpenAI Codex token exchange endpoint",
-    extraSecrets: [code, verifier],
   });
 
   const data = await response.json();
