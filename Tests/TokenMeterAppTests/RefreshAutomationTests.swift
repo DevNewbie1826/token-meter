@@ -119,6 +119,9 @@ final class RefreshAutomationTests: XCTestCase {
         XCTAssertFalse(automation.hasScheduledTimer)
         automation.stop()
         XCTAssertFalse(automation.isRunning)
+        // The timer had handed its call over just before the stop.
+        automation.fire()
+        XCTAssertEqual(ticks, 0)
 
         automation.start()
         XCTAssertTrue(automation.isRunning)

@@ -136,6 +136,103 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(bridge.usageRequests.count, 4)
     }
 
+    func testARunningFetchDoesNotHoldBackALaterDeadline() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(engineReport(request)) }
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(bridge: bridge, clock: clock)
+        await model.register(providerId: "anthropic", method: .browser)
+        clock.advance(byMilliseconds: 10_000)
+        await model.register(
+            providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+        clock.advance(byMilliseconds: 890_000)
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGate = { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let started = expectation(description: "slow fetch started")
+        bridge.onUsageStarted = { started.fulfill() }
+        model.startAutomaticRefresh()
+        defer { model.stopAutomaticRefresh() }
+        await fulfillment(of: [started], timeout: 2)
+
+        XCTAssertEqual(
+            model.refreshAutomation?.scheduledFireAtMs, t0 + 910_000,
+            "the timer already waits for the other account")
+        release.yield(())
+        await model.refreshDueAccounts()
+    }
+
+    func testANewLoginDuringAFetchIsNotTouchedByTheOldAnswer() async throws {
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(credentials: credentials, bridge: bridge, clock: clock)
+        await model.register(providerId: "anthropic", method: .browser)
+        let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGate = { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let started = expectation(description: "fetch with the old login started")
+        bridge.onUsageStarted = { started.fulfill() }
+        let late = BridgeCredential.oauth(access: "renewed-from-the-old-login")
+        bridge.usageHandler = { _ in .failure(.credentialUpdated(late, underlying: .authRequired)) }
+        let old = Task { await model.refresh(providerId: "anthropic") }
+        await fulfillment(of: [started], timeout: 2)
+
+        bridge.usageGate = nil
+        bridge.onUsageStarted = nil
+        bridge.usageHandler = { request in .report(engineReport(request)) }
+        let again = BridgeCredential.oauth(access: "second-login")
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(providerId: request.providerId, completedAtMs: 2, credential: again))
+        }
+        await model.register(providerId: "anthropic", method: .browser)
+        XCTAssertNil(model.card(for: "anthropic")?.error)
+        bridge.usageHandler = { _ in .failure(.credentialUpdated(late, underlying: .authRequired)) }
+        release.yield(())
+        await old.value
+
+        XCTAssertTrue(credentials.stored(for: account)?.credential == again, "the new login stays")
+        XCTAssertNil(model.card(for: "anthropic")?.error)
+        XCTAssertEqual(model.card(for: "anthropic")?.rows.count, 1)
+    }
+
+    func testAWaitingTimeStaysWhenTheRenewedLoginCannotBeSaved() async throws {
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(credentials: credentials, bridge: bridge, clock: clock)
+        await model.register(providerId: "anthropic", method: .browser)
+        let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        let renewed = BridgeCredential.oauth(access: "renewed-access")
+
+        credentials.failsSaving = true
+        bridge.usageHandler = { _ in
+            .failure(.credentialUpdated(renewed, underlying: .rateLimited(retryAfterMs: 17_000)))
+        }
+        await model.refresh(providerId: "anthropic")
+        XCTAssertEqual(model.card(for: "anthropic")?.error, .rateLimited(retryAfterMs: 17_000))
+        XCTAssertEqual(model.card(for: "anthropic")?.rateLimitUntilMs, t0 + 17_000)
+        XCTAssertNotNil(model.managementError)
+
+        credentials.failsSaving = false
+        bridge.usageHandler = { request in .report(engineReport(request)) }
+        clock.advance(byMilliseconds: 17_000)
+        await model.refreshDueAccounts()
+        XCTAssertTrue(bridge.usageRequests.last?.credential == renewed, "the old login no longer works")
+        XCTAssertTrue(credentials.stored(for: account)?.credential == renewed)
+        XCTAssertNil(model.card(for: "anthropic")?.error)
+    }
+
     func testRegistrationSchedulesTheNextFetchThroughTheCoordinator() async throws {
         let bridge = AppTestBridge()
         stubLogins(bridge)
@@ -234,9 +331,9 @@ final class RefreshEngineTests: XCTestCase {
         )
     }
 
-    // MARK: - Rule 4 + D11: 5xx backoff 10, 20, 40 ... capped at 15 min
+    // MARK: - Rule 4 + D11: 5xx backoff 10, 15, 22.5 ... never above 15 min
 
-    func testServerFailuresBackOffTenTwiceAndCapAtFifteenMinutes() async throws {
+    func testServerFailuresBackOffFromTenSecondsAndStayBelowFifteenMinutes() async throws {
         let bridge = AppTestBridge()
         stubLogins(bridge)
         bridge.usageHandler = { _ in .failure(.upstream("HTTP 500")) }
@@ -248,7 +345,8 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(model.card(for: "github-copilot")?.error, .upstream("HTTP 500"))
 
         let expectedDelays: [Int64] = [
-            10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000, 900_000, 900_000,
+            10_000, 15_000, 22_500, 33_750, 50_625, 75_937, 113_905, 170_857,
+            256_285, 384_427, 576_640, 800_000, 800_000,
         ]
         for (index, delay) in expectedDelays.enumerated() {
             let due = clock.nowMs() + delay

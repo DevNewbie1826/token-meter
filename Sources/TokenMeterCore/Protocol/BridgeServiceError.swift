@@ -185,14 +185,11 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
 
     /// 401/ordinary-403 class: the coordinator purges cached last-good data
     /// and suspends refreshing until the credential revision changes (plan:
-    /// "Cache/scheduler decisions"). An unreadable login file belongs here:
-    /// the account needs a new login, not an automatic retry.
+    /// "Cache/scheduler decisions").
     public var suspendsUntilCredentialChange: Bool {
         switch self {
         case .authRequired, .permissionDenied, .missingCredential:
             return true
-        case .dependency(let message):
-            return message == "로그인 파일을 못 읽었어요"
         case .credentialUpdated(_, let underlying):
             return underlying.suspendsUntilCredentialChange
         default:
@@ -210,6 +207,18 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
             return underlying.isRateLimited
         default:
             return false
+        }
+    }
+
+    /// The waiting time a rate limit names, if any.
+    public var retryAfterMs: Int64? {
+        switch self {
+        case .rateLimited(let retryAfterMs):
+            return retryAfterMs.map(Int64.init)
+        case .credentialUpdated(_, let underlying):
+            return underlying.retryAfterMs
+        default:
+            return nil
         }
     }
 }

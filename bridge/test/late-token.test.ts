@@ -12,36 +12,41 @@ const providers = {
   "xai-oauth": "https://auth.x.ai/oauth2/token",
 };
 
+function startHelper(providerId: string, refreshEndpoint: string, env: Record<string, string> = {}) {
+  const helper = Bun.spawn(
+    [process.execPath, "--preload", join(import.meta.dir, "late-token-upstream.ts"), join(bridge, "src/cli.ts"), "usage", "--stdin"],
+    { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+  );
+  const now = Date.now();
+  helper.stdin.write(JSON.stringify({
+    schemaVersion: "1.3.0",
+    requestId: "00000000-0000-4000-8000-000000000001",
+    operation: "fetchUsage",
+    providerId,
+    connectorId: providerId,
+    accountRef: "00000000-0000-4000-8000-000000000002",
+    requestedAtMs: now,
+    deadlineAtMs: now + 30_000,
+    credential: {
+      kind: "oauth",
+      secret: "old-access",
+      oauth: {
+        access: "old-access",
+        refresh: "old-refresh",
+        expiresAtMs: 1,
+        refreshEndpoint,
+        clientId: "client",
+        identity: { projectId: "project", accountId: "account" },
+      },
+    },
+  }));
+  helper.stdin.end();
+  return helper;
+}
+
 for (const [providerId, refreshEndpoint] of Object.entries(providers)) {
   test(`${providerId}: a renewed token survives a helper killed while the quota request hangs`, async () => {
-    const helper = Bun.spawn(
-      [process.execPath, "--preload", join(import.meta.dir, "late-token-upstream.ts"), join(bridge, "src/cli.ts"), "usage", "--stdin"],
-      { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-    );
-    const now = Date.now();
-    helper.stdin.write(JSON.stringify({
-      schemaVersion: "1.3.0",
-      requestId: "00000000-0000-4000-8000-000000000001",
-      operation: "fetchUsage",
-      providerId,
-      connectorId: providerId,
-      accountRef: "00000000-0000-4000-8000-000000000002",
-      requestedAtMs: now,
-      deadlineAtMs: now + 30_000,
-      credential: {
-        kind: "oauth",
-        secret: "old-access",
-        oauth: {
-          access: "old-access",
-          refresh: "old-refresh",
-          expiresAtMs: 1,
-          refreshEndpoint,
-          clientId: "client",
-          identity: { projectId: "project", accountId: "account" },
-        },
-      },
-    }));
-    helper.stdin.end();
+    const helper = startHelper(providerId, refreshEndpoint);
 
     // The renewal is done and the quota request is open: the worst moment.
     const stderr = helper.stderr.getReader();
@@ -59,6 +64,31 @@ for (const [providerId, refreshEndpoint] of Object.entries(providers)) {
     });
   });
 }
+
+for (const [providerId, refreshEndpoint] of Object.entries(providers)) {
+  test(`${providerId}: a helper that is asked to end hands over the login it is renewing, and asks nothing more`, async () => {
+    const helper = startHelper(providerId, refreshEndpoint, { SLOW_EXCHANGE: "1" });
+    const first = await helper.stderr.getReader().read();
+    helper.kill("SIGTERM");
+    const stdout = await new Response(helper.stdout).text();
+
+    expect(new TextDecoder().decode(first.value)).toBe("exchanging\n");
+    expect(await helper.exited).toBe(143);
+    expect(JSON.parse(stdout)).toMatchObject({
+      status: "rotated",
+      refreshedCredential: { kind: "oauth", oauth: { refresh: "new-refresh" } },
+    });
+  });
+}
+
+test("a helper that is renewing nothing ends at once", async () => {
+  const helper = startHelper("anthropic", providers.anthropic);
+  await helper.stderr.getReader().read();
+  const asked = performance.now();
+  helper.kill("SIGTERM");
+  await helper.exited;
+  expect(performance.now() - asked).toBeLessThan(500);
+});
 
 test("a token is not renewed when the deadline is too close to receive it", async () => {
   let exchanges = 0;

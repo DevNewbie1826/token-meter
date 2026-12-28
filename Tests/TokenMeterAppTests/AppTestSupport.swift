@@ -18,11 +18,13 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
     private let lock = NSLock()
     private var values: [String: StoredCredential] = [:]
     private var deletedStorage: [String] = []
+    var failsSaving = false
 
     @discardableResult
     func save(credential: BridgeCredential, for accountRef: String) throws -> Int {
         lock.lock()
         defer { lock.unlock() }
+        if failsSaving { throw CocoaError(.fileWriteNoPermission) }
         if credential == .none {
             values.removeValue(forKey: accountRef)
             return 0
@@ -296,6 +298,7 @@ struct AppTestClock: WallClock {
 final class MutableAppTestClock: WallClock, @unchecked Sendable {
     private let lock = NSLock()
     private var currentMs: Int64
+    private var wallChangeMs: Int64 = 0
 
     init(nowMs: Int64) {
         self.currentMs = nowMs
@@ -304,7 +307,20 @@ final class MutableAppTestClock: WallClock, @unchecked Sendable {
     func nowMs() -> Int64 {
         lock.lock()
         defer { lock.unlock() }
+        return currentMs + wallChangeMs
+    }
+
+    func monotonicMs() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
         return currentMs
+    }
+
+    /// Somebody sets the clock of the Mac.
+    func changeWallClock(byMilliseconds delta: Int64) {
+        lock.lock()
+        wallChangeMs += delta
+        lock.unlock()
     }
 
     func advance(byMilliseconds delta: Int64) {

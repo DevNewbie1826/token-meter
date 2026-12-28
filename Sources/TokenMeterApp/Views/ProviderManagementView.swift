@@ -50,7 +50,9 @@ struct ProviderManagementView: View {
                     model: model
                 )
             case .manage(let provider):
-                ProviderManageSheet(provider: provider, model: model)
+                ProviderManageSheet(provider: provider, model: model) { method in
+                    sheet = .register(provider, method)
+                }
             }
         }
         .accessibilityIdentifier("provider-management-window")
@@ -92,6 +94,7 @@ private enum ProviderSheet: Identifiable {
 private struct ProviderManageSheet: View {
     let provider: ProviderCapability
     @ObservedObject var model: TokenMeterViewModel
+    let logInAgain: (ProviderRegistrationMethod) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -103,6 +106,10 @@ private struct ProviderManageSheet: View {
                     .foregroundStyle(.secondary)
                 Text("등록된 자격 증명으로 사용량을 조회합니다.")
                     .foregroundStyle(.secondary)
+            }
+            ForEach(model.registrationActions(for: provider.id)) { action in
+                Button("다시 등록: \(action.title)") { logInAgain(action.method) }
+                    .accessibilityIdentifier("provider-again-\(provider.id)-\(action.method.id)")
             }
 
             HStack {

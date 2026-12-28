@@ -265,7 +265,7 @@ final class RefreshSchedulingTests: XCTestCase {
         await register(model)
         let initialCard = try XCTUnwrap(model.card(for: "github-copilot"))
         XCTAssertEqual(initialCard.rows.first?.resetsInMs, 60_000)
-        XCTAssertEqual(initialCard.nextRefreshAtMs, resetAt)
+        XCTAssertEqual(initialCard.nextRefreshAtMs, resetAt + 30_000)
 
         clock.advance(byMilliseconds: 60_000)
         let beforeReprojection = try XCTUnwrap(model.card(for: "github-copilot"))
@@ -288,6 +288,7 @@ final class RefreshSchedulingTests: XCTestCase {
         bridge.usageHandler = { request in
             .report(schedulingReport(request, resetsAtMs: clock.nowMs() + 3_600_000))
         }
+        clock.advance(byMilliseconds: 30_000)
         await model.refreshDueAccounts()
         XCTAssertEqual(bridge.usageRequests.count, 2)
         let refreshed = try XCTUnwrap(model.card(for: "github-copilot")?.rows.first)

@@ -1,14 +1,16 @@
 // Deterministic refresh scheduling, caching and backoff (plan criterion 4).
 //
 // Pinned decisions (plan: "Cache/scheduler decisions"):
-//   - default refresh 900s with injected ±25% jitter:
-//       interval = 900s * (0.75 + 0.5 * u), u ∈ [0, 1)
+//   - default refresh 900s with injected ±15% jitter:
+//       interval = 900s * (0.85 + 0.3 * u), u ∈ [0, 1); with 10% timer
+//       tolerance the next fetch still comes within 20 minutes
 //   - 24h last-good retention measured from the ORIGINAL fetch time
 //     (`UsageReport.fetchedAtMs`); failures never extend it
-//   - transient backoff 10s doubling, capped at 900s, jittered with the same
-//     factor formula; a success resets the sequence
+//   - transient backoff 10s growing by half, capped at 800s, jittered with the
+//     same factor formula, so four failures are over within two minutes; a
+//     success resets the sequence
 //   - 401/ordinary 403 (authRequired-class): purge cached last-good and
-//     suspend until the credential revision changes
+//     suspend until a new login
 //   - 429/rate-limit 403: preserve last-good and obey `retryAfterMs` exactly
 //     (backoff cap when absent), with no jitter applied
 //   - manual refresh joins the in-flight single-flight and never bypasses
@@ -23,6 +25,12 @@ import Foundation
 
 public protocol WallClock: Sendable {
     func nowMs() -> Int64
+    /// Goes on during sleep and does not follow changes of the wall clock.
+    func monotonicMs() -> Int64
+}
+
+extension WallClock {
+    public func monotonicMs() -> Int64 { nowMs() }
 }
 
 public protocol JitterSource: Sendable {
@@ -63,14 +71,16 @@ public enum FetchOutcome: Equatable, Sendable {
 public actor RefreshCoordinator {
     /// Default refresh interval for supported connectors.
     public static let defaultRefreshIntervalMs: Int64 = 900_000
-    /// ±25% jitter ratio.
-    public static let jitterRatio: Double = 0.25
+    /// ±15% jitter ratio.
+    public static let jitterRatio: Double = 0.15
     /// First transient backoff delay.
     public static let transientBackoffBaseMs: Int64 = 10_000
     /// Backoff (and Retry-After-less rate-limit) cap.
-    public static let transientBackoffCapMs: Int64 = 900_000
-    /// Retry delay after a report whose reset time has already passed.
-    public static let passedResetRetryMs: Int64 = 30_000
+    public static let transientBackoffCapMs: Int64 = 800_000
+    /// Delay after a reset time, and the least time between a request and the
+    /// one that a wake-up or a returned network asks for.
+    public static let resetDelayMs: Int64 = 30_000
+    public static let eventDelayMs: Int64 = 10_000
 
     private enum DueKind {
         /// Next scheduled refresh after a success; manual refresh may force.
@@ -83,13 +93,21 @@ public actor RefreshCoordinator {
 
     private struct AccountState {
         var lastGood: UsageReport?
+        /// Monotonic, like `dueAtMs` and `endedAtMs`. Outlives `lastGood`.
+        var lastSuccessAtMs: Int64?
         var pendingError: BridgeServiceError?
+        var endedAtMs: Int64?
         var dueAtMs: Int64?
         var dueKind: DueKind?
         var consecutiveTransientFailures = 0
-        /// Credential revision under which refreshing is suspended
-        /// (authRequired-class errors). Nil when not suspended.
-        var suspendedCredentialRevision: Int?
+        /// The login was refused; only a new login ends this.
+        var isSuspended = false
+        /// The network or the Mac came back while a request was running.
+        var eventDuringFlight = false
+        /// The reset the next request waits for, and the last one that had
+        /// its request. Each reset gets one.
+        var plannedResetAtMs: Int64?
+        var countedResetAtMs: Int64?
     }
 
     private let clock: WallClock
@@ -127,57 +145,32 @@ public actor RefreshCoordinator {
             onFlightJoin(key)
             return await flight.value
         }
-        var state = states[key] ?? AccountState()
-        if let suspendedRevision = state.suspendedCredentialRevision {
-            guard suspendedRevision != credentialRevision else {
-                return snapshot(of: state, key: key)
-            }
-            // The credential changed: lift the suspension and fetch.
-            state.suspendedCredentialRevision = nil
-            state.pendingError = nil
-            states[key] = state
-        }
-        if let due = state.dueAtMs,
-           state.dueKind != .scheduled,
-           clock.nowMs() < due {
-            return snapshot(of: state, key: key)
+        if let state = states[key] {
+            let mustWait = state.dueKind != .scheduled && clock.monotonicMs() < state.dueAtMs ?? 0
+            if state.isSuspended || mustWait { return snapshot(of: state, key: key) }
         }
         let flight = startFlight(key: key, connectorId: connectorId, credentialRevision: credentialRevision)
         return await flight.value
     }
 
-    /// Wake or network-return refresh. Joins any in-flight fetch, never
-    /// bypasses auth suspension or a 429 deadline, and otherwise fetches
-    /// now even when a transient backoff deadline is still ahead.
-    public func refreshAfterEvent(
-        key: AccountKey,
-        connectorId: String,
-        credentialRevision: Int
-    ) async -> AccountSnapshot? {
-        if let flight = flights[key] {
-            onFlightJoin(key)
-            return await flight.value
+    /// The Mac woke up or the network returned: the next request comes now,
+    /// or right after the running one. A refused login and the time named by
+    /// a 429 still hold.
+    public func noteEvent(key: AccountKey) {
+        guard var state = states[key] else { return }
+        if flights[key] != nil {
+            state.eventDuringFlight = true
+        } else if state.dueAtMs != nil, state.dueKind != .rateLimit {
+            Self.bringForward(&state, nowMs: clock.monotonicMs())
         }
-        guard var state = states[key] else { return nil }
-        if let suspendedRevision = state.suspendedCredentialRevision {
-            guard suspendedRevision != credentialRevision else {
-                return snapshot(of: state, key: key)
-            }
-            state.suspendedCredentialRevision = nil
-            state.pendingError = nil
-            states[key] = state
-        }
-        if state.dueKind == .rateLimit,
-           let due = state.dueAtMs,
-           clock.nowMs() < due {
-            return snapshot(of: state, key: key)
-        }
-        // A transient failure may just have been an absent network. Start
-        // the next failure sequence at 10 s again.
-        state.consecutiveTransientFailures = 0
         states[key] = state
-        let flight = startFlight(key: key, connectorId: connectorId, credentialRevision: credentialRevision)
-        return await flight.value
+    }
+
+    /// A lost network may be the cause of the failures: count from the start.
+    private static func bringForward(_ state: inout AccountState, nowMs: Int64) {
+        state.consecutiveTransientFailures = 0
+        let soonest = max(nowMs, (state.endedAtMs ?? 0) + eventDelayMs)
+        state.dueAtMs = min(state.dueAtMs ?? soonest, soonest)
     }
 
     /// Scheduled refresh. Returns nil (and performs no fetch) when the
@@ -193,15 +186,15 @@ public actor RefreshCoordinator {
         }
         guard let state = states[key],
               let due = state.dueAtMs,
-              clock.nowMs() >= due else {
+              clock.monotonicMs() >= due else {
             return nil
         }
         let flight = startFlight(key: key, connectorId: connectorId, credentialRevision: credentialRevision)
         return await flight.value
     }
 
-    /// Next scheduled refresh deadline, if any. An account with a fetch in
-    /// flight has its deadline handled by that fetch and does not count.
+    /// Next scheduled refresh deadline on the monotonic clock. An account with
+    /// a fetch in flight has its deadline handled by it and does not count.
     public func nextDueMs(for key: AccountKey) -> Int64? {
         guard flights[key] == nil else { return nil }
         return states[key]?.dueAtMs
@@ -215,9 +208,18 @@ public actor RefreshCoordinator {
         }.min()
     }
 
-    /// Fetch time of the current last-good report, when one is retained.
+    /// Time of the last success on the monotonic clock.
     public func lastSuccessAtMs(for key: AccountKey) -> Int64? {
-        states[key]?.lastGood?.fetchedAtMs
+        states[key]?.lastSuccessAtMs
+    }
+
+    /// Puts back what must hold after a restart: a refused login, or the
+    /// time left before which a provider wants no request.
+    public func restore(key: AccountKey, error: BridgeServiceError) {
+        guard states[key] == nil else { return }
+        var state = AccountState()
+        fail(&state, with: error, nowMs: clock.monotonicMs())
+        states[key] = state
     }
 
     /// Current projected state for the account at the injected clock time,
@@ -230,19 +232,23 @@ public actor RefreshCoordinator {
     /// Forgets an account and cancels any fetch it has in flight. The
     /// cancelled fetch cannot commit its answer back into a new state.
     public func remove(key: AccountKey) {
-        flightIDs.removeValue(forKey: key)
-        flights[key]?.cancel()
-        flights.removeValue(forKey: key)
+        dropFlight(key)
         states.removeValue(forKey: key)
     }
 
-    /// A completed new login lifts an auth suspension even when the stored
-    /// revision happens to carry the same number (for example after a
-    /// damaged login file was replaced).
-    public func clearAuthSuspension(key: AccountKey) {
-        guard var state = states[key], state.suspendedCredentialRevision != nil else { return }
-        state.suspendedCredentialRevision = nil
+    private func dropFlight(_ key: AccountKey) {
+        flightIDs.removeValue(forKey: key)
+        flights.removeValue(forKey: key)?.cancel()
+    }
+
+    /// A completed new login ends a suspension and an ordinary backoff. A
+    /// fetch with the old login no longer counts.
+    public func noteNewLogin(key: AccountKey) {
+        dropFlight(key)
+        guard var state = states[key], state.dueKind != .rateLimit else { return }
+        state.isSuspended = false
         state.pendingError = nil
+        state.dueAtMs = nil
         states[key] = state
     }
 
@@ -276,7 +282,6 @@ public actor RefreshCoordinator {
             return await self.commit(
                 outcome: outcome,
                 key: key,
-                credentialRevision: credentialRevision,
                 flightID: flightID
             )
         }
@@ -288,10 +293,9 @@ public actor RefreshCoordinator {
     private func commit(
         outcome: FetchOutcome,
         key: AccountKey,
-        credentialRevision: Int,
         flightID: UUID
     ) -> AccountSnapshot {
-        let now = clock.nowMs()
+        let now = clock.monotonicMs()
         guard flightIDs[key] == flightID, var state = states[key] else {
             return AccountSnapshot(
                 providerId: key.providerId,
@@ -308,107 +312,103 @@ public actor RefreshCoordinator {
                 flightIDs[key] = nil
             }
         }
+        state.endedAtMs = now
         switch outcome {
         case .report(let report):
-            state.lastGood = report
-            state.pendingError = nil
-            state.consecutiveTransientFailures = 0
-            state.suspendedCredentialRevision = nil
-            state.dueAtMs = Self.dueAfterSuccess(
-                report: report, nowMs: now, jitter: jitter)
-            state.dueKind = .scheduled
+            succeed(&state, with: report, error: nil, nowMs: now)
         case .reportWithError(let report, let error):
-            state.lastGood = report
-            state.pendingError = error
-            state.consecutiveTransientFailures = 0
-            state.suspendedCredentialRevision = nil
-            state.dueAtMs = Self.dueAfterSuccess(
-                report: report, nowMs: now, jitter: jitter)
-            state.dueKind = .scheduled
+            succeed(&state, with: report, error: error, nowMs: now)
         case .failed(let error):
-            if error.suspendsUntilCredentialChange {
-                // 401/ordinary 403: purge the cache and suspend scheduling.
-                state.lastGood = nil
-                state.pendingError = error
-                state.dueAtMs = nil
-                state.dueKind = nil
-                state.consecutiveTransientFailures = 0
-                state.suspendedCredentialRevision = credentialRevision
-            } else if error.isRateLimited {
-                // Preserve last-good and obey Retry-After exactly (cap when
-                // absent); no jitter is applied to a rate-limit deadline.
-                state.pendingError = error
-                let delayMs: Int64 = {
-                    if case .rateLimited(let retryAfterMs) = error {
-                        return retryAfterMs.map { Int64(max(0, $0)) } ?? Self.transientBackoffCapMs
-                    }
-                    return Self.transientBackoffCapMs
-                }()
-                state.dueAtMs = now + delayMs
-                state.dueKind = .rateLimit
-            } else {
-                state.pendingError = error
-                state.consecutiveTransientFailures += 1
-                state.dueAtMs = now + Self.transientBackoffMs(
-                    consecutiveFailures: state.consecutiveTransientFailures,
-                    jitter: jitter
-                )
-                state.dueKind = .retry
-            }
+            fail(&state, with: error, nowMs: now)
         }
+        if state.eventDuringFlight, state.dueAtMs != nil, state.dueKind != .rateLimit {
+            Self.bringForward(&state, nowMs: now)
+        }
+        state.eventDuringFlight = false
         return snapshot(of: state, key: key)
+    }
+
+    private func succeed(
+        _ state: inout AccountState, with report: UsageReport, error: BridgeServiceError?, nowMs: Int64
+    ) {
+        state.lastGood = report
+        state.lastSuccessAtMs = nowMs
+        state.pendingError = error
+        state.consecutiveTransientFailures = 0
+        state.dueAtMs = nowMs + delayAfterSuccess(&state, resets: report.limits.compactMap(\.resetsAtMs))
+        state.dueKind = .scheduled
+    }
+
+    private func fail(_ state: inout AccountState, with error: BridgeServiceError, nowMs: Int64) {
+        state.pendingError = error
+        if error.suspendsUntilCredentialChange {
+            // 401/ordinary 403: purge the cache and suspend scheduling.
+            state.lastGood = nil
+            state.dueAtMs = nil
+            state.dueKind = nil
+            state.consecutiveTransientFailures = 0
+            state.isSuspended = true
+        } else if error.isRateLimited, error.retryAfterMs ?? 1 > 0 {
+            // Preserve last-good and obey Retry-After exactly (cap when
+            // absent); no jitter is applied to a rate-limit deadline.
+            state.dueAtMs = nowMs + (error.retryAfterMs ?? Self.transientBackoffCapMs)
+            state.dueKind = .rateLimit
+        } else {
+            state.consecutiveTransientFailures += 1
+            state.dueAtMs = nowMs + Self.transientBackoffMs(
+                consecutiveFailures: state.consecutiveTransientFailures, jitter: jitter)
+            state.dueKind = .retry
+        }
     }
 
     // MARK: - Projection
 
     private func snapshot(of state: AccountState, key: AccountKey) -> AccountSnapshot {
-        projector.project(
+        let nowMs = clock.nowMs()
+        return projector.project(
             AccountSnapshotInput(
                 providerId: key.providerId,
                 accountRef: key.accountRef,
                 current: state.lastGood,
-                currentFetchedAtMs: state.lastGood?.fetchedAtMs,
+                // The age comes from the monotonic clock.
+                currentFetchedAtMs: state.lastSuccessAtMs.map { nowMs - (clock.monotonicMs() - $0) },
                 pendingError: state.pendingError
             ),
-            nowMs: clock.nowMs()
+            nowMs: nowMs
         )
     }
 
     // MARK: - Interval math
 
-    /// A successful report normally waits the jittered default interval,
-    /// but never past an upcoming reset time; a reset that has already
-    /// passed schedules a check within 60 s.
-    private static func dueAfterSuccess(
-        report: UsageReport,
-        nowMs: Int64,
-        jitter: JitterSource
-    ) -> Int64 {
-        var due = nowMs + jitteredIntervalMs(jitter: jitter)
-        let resets = report.limits.compactMap(\.resetsAtMs)
-        if let nextReset = resets.filter({ $0 > nowMs }).min() {
-            due = min(due, nextReset)
-        }
-        if resets.contains(where: { $0 <= nowMs }) {
-            due = min(due, nowMs + passedResetRetryMs)
-        }
-        return due
+    /// The jittered default interval, or 30 s after the next reset when that
+    /// is earlier. A reset gets one request: when it comes back unchanged, or
+    /// moves on by less than an interval, the default interval holds.
+    private func delayAfterSuccess(_ state: inout AccountState, resets: [Int64]) -> Int64 {
+        let nowMs = clock.nowMs()
+        if let planned = state.plannedResetAtMs, planned <= nowMs { state.countedResetAtMs = planned }
+        let counted = state.countedResetAtMs
+        state.plannedResetAtMs = resets.filter { reset in
+            counted.map { reset >= $0 + Self.defaultRefreshIntervalMs } ?? true
+        }.min()
+        let ordinary = Self.jitteredIntervalMs(jitter: jitter)
+        guard let planned = state.plannedResetAtMs else { return ordinary }
+        return min(ordinary, max(0, planned - nowMs) + Self.resetDelayMs)
     }
 
-    /// interval = base * (0.75 + 0.5 * u) for ±25% jitter around the base.
+    /// interval = base * (0.85 + 0.3 * u) for ±15% jitter around the base.
     private static func jitteredIntervalMs(jitter: JitterSource) -> Int64 {
         let factor = 1 - jitterRatio + (2 * jitterRatio * jitter.nextUnitInterval())
         return Int64((Double(defaultRefreshIntervalMs) * factor).rounded())
     }
 
-    /// 10s doubling per consecutive transient failure, capped at 900s, with
-    /// the same ±25% jitter factor applied and the cap enforced after
-    /// jittering so 900s is a true maximum.
+    /// 10s, 15s, 22s ... per consecutive transient failure, with the same
+    /// jitter factor and the cap enforced after it, so that with the timer
+    /// tolerance no wait is longer than 15 minutes.
     private static func transientBackoffMs(consecutiveFailures: Int, jitter: JitterSource) -> Int64 {
         var base = transientBackoffBaseMs
         for _ in 1..<max(1, consecutiveFailures) {
             guard base < transientBackoffCapMs else { break }
-            base = min(base * 2, transientBackoffCapMs)
+            base = min(base * 3 / 2, transientBackoffCapMs)
         }
         let factor = 1 - jitterRatio + (2 * jitterRatio * jitter.nextUnitInterval())
         return min(Int64((Double(base) * factor).rounded()), transientBackoffCapMs)

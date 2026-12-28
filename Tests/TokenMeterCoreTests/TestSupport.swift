@@ -17,10 +17,11 @@ let testNowMs: Int64 = 1_787_011_200_000
 // MARK: - Injected clock
 
 /// Deterministic wall clock. Tests advance it explicitly; production code
-/// must only ever read `nowMs()`.
+/// must only ever read it.
 final class ManualClock: WallClock, @unchecked Sendable {
     private let lock = NSLock()
     private var currentMs: Int64
+    private var wallChangeMs: Int64 = 0
 
     init(nowMs: Int64) {
         self.currentMs = nowMs
@@ -29,7 +30,20 @@ final class ManualClock: WallClock, @unchecked Sendable {
     func nowMs() -> Int64 {
         lock.lock()
         defer { lock.unlock() }
+        return currentMs + wallChangeMs
+    }
+
+    func monotonicMs() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
         return currentMs
+    }
+
+    /// Somebody sets the clock of the Mac.
+    func changeWallClock(byMilliseconds delta: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        wallChangeMs += delta
     }
 
     func advance(byMilliseconds delta: Int64) {

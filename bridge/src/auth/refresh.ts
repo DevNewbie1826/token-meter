@@ -34,6 +34,7 @@ export function withRotationScope<T>(scope: RotationScope, run: () => Promise<T>
  * Wraps a provider's token exchange. The exchange usually invalidates the old
  * refresh token, so the new credential is handed over the moment it exists,
  * before any further request: the caller may stop this process at any time.
+ * A SIGTERM during the exchange itself ends the process only after that.
  * Every exchange that a usage fetch can start must be wrapped.
  */
 export function durableRotation<A extends readonly unknown[], C extends BridgeCredential>(
@@ -44,9 +45,18 @@ export function durableRotation<A extends readonly unknown[], C extends BridgeCr
     if (scope !== undefined && scope.deadlineAtMs - Date.now() < MIN_EXCHANGE_BUDGET_MS) {
       throw new BridgeError("timeout", "not enough time left to refresh the token safely");
     }
-    const credential = await exchange(...args);
-    scope?.onRotated(credential);
-    return credential;
+    if (scope === undefined) return await exchange(...args);
+    let stopped = false;
+    const stop = (): void => { stopped = true; };
+    process.on("SIGTERM", stop);
+    try {
+      const credential = await exchange(...args);
+      scope.onRotated(credential);
+      return credential;
+    } finally {
+      process.off("SIGTERM", stop);
+      if (stopped) process.exit(143);
+    }
   };
 }
 

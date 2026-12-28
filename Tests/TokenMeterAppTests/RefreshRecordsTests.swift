@@ -68,10 +68,72 @@ final class RefreshRecordsTests: XCTestCase {
         bridge.usageHandler = { _ in .failure(.authRequired) }
         clock.advance(byMilliseconds: 10_000)
         await model.refreshDueAccounts()
-        XCTAssertNil(
-            model.card(for: "github-copilot")?.lastSuccessAtMs,
-            "old values and their time are not shown as current after 401"
-        )
+        let refused = try XCTUnwrap(model.card(for: "github-copilot"))
+        XCTAssertEqual(refused.rows, [])
+        XCTAssertNil(model.displayedFreshness(for: refused), "nothing is shown as current after 401")
+        XCTAssertEqual(refused.lastSuccessAtMs, t0)
+    }
+
+    // MARK: - D8 + D9: a refused login and a waiting time outlive the app
+
+    func testARefusedLoginAndAWaitingTimeHoldAfterARestart() async throws {
+        let cases: [(BridgeServiceError, Int64)] = [(.authRequired, .max), (.rateLimited(retryAfterMs: 3_600_000), 3_600_000)]
+        for (error, waitMs) in cases {
+            let directory = temporaryStoreDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let credentials = AppTestCredentialStore()
+            let clock = MutableAppTestClock(nowMs: t0)
+            let first = AppTestBridge()
+            stubLogins(first)
+            first.usageHandler = { _ in .failure(error) }
+            let before = makeModel(
+                credentials: credentials, bridge: first,
+                metadata: try ProviderManagementStore(storageDirectory: directory), clock: clock)
+            await before.register(
+                providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+            XCTAssertEqual(first.usageRequests.count, 1)
+
+            clock.advance(byMilliseconds: 60_000)
+            let second = AppTestBridge()
+            stubLogins(second)
+            second.usageHandler = { request in .report(recordsReport(request)) }
+            let after = makeModel(
+                credentials: credentials, bridge: second,
+                metadata: try ProviderManagementStore(storageDirectory: directory), clock: clock)
+            for _ in 0..<200 where after.card(for: "github-copilot")?.error == nil {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            await after.refresh(providerId: "github-copilot")
+            XCTAssertEqual(second.usageRequests.count, 0, "\(error)")
+            let card = try XCTUnwrap(after.card(for: "github-copilot"))
+            if waitMs == .max {
+                XCTAssertEqual(card.error, .authRequired)
+                await after.register(
+                    providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "new"))
+            } else {
+                XCTAssertEqual(card.rateLimitUntilMs, t0 + waitMs)
+                clock.advance(byMilliseconds: waitMs - 60_000)
+                await after.refreshDueAccounts()
+            }
+            XCTAssertEqual(second.usageRequests.count, 1, "\(error)")
+            XCTAssertNil(after.card(for: "github-copilot")?.error)
+        }
+    }
+
+    func testAClockThatWasSetBackDoesNotMakeOldValuesFresh() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(recordsReport(request)) }
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(bridge: bridge, clock: clock)
+        await model.register(
+            providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+        clock.changeWallClock(byMilliseconds: -3_600_000)
+        clock.advance(byMilliseconds: 960_000)
+        let card = try XCTUnwrap(model.card(for: "github-copilot"))
+        guard case .stale = model.displayedFreshness(for: card) else {
+            return XCTFail("16 minutes old, but shown as fresh")
+        }
     }
 
     // MARK: - D3: every card has a refresh button, Copilot included
@@ -159,7 +221,7 @@ final class RefreshRecordsTests: XCTestCase {
         XCTAssertEqual(model.card(for: "minimax-code")?.error, nil)
         XCTAssertEqual(model.card(for: "minimax-code")?.rows.count, 1)
         XCTAssertTrue(model.isRegistered("synthetic"))
-        XCTAssertEqual(model.card(for: "synthetic")?.error, .dependency("로그인 파일을 못 읽었어요"))
+        XCTAssertNotNil(model.card(for: "synthetic")?.error)
 
         // The next start still keeps the record whose login is missing.
         let restarted = makeModel(

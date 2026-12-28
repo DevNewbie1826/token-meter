@@ -107,13 +107,14 @@ final class RefreshAutomation {
         pathMonitor = nil
     }
 
-    /// Installs the single timer for the next due moment. A nil due time
+    /// Installs the single timer for the next due moment, which is on the
+    /// monotonic clock. A nil due time
     /// removes the timer; while the Mac sleeps nothing is scheduled.
     func schedule(nextDueAtMs: Int64?) {
         cancelTimer()
         scheduledFireAtMs = nil
         guard started, !isSleeping, let nextDueAtMs else { return }
-        let delayMs = max(0, nextDueAtMs - clock.nowMs())
+        let delayMs = max(0, nextDueAtMs - clock.monotonicMs())
         let interval = max(TimeInterval(delayMs) / 1_000, 0.001)
         let tolerance = max(interval * 0.1, 0.001)
         let scheduled = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
@@ -159,7 +160,7 @@ final class RefreshAutomation {
     /// One scheduled tick. Timer callbacks route through here so every
     /// tick is the same event.
     func fire() {
-        guard !isSleeping else { return }
+        guard started, !isSleeping else { return }
         cancelTimer()
         scheduledFireAtMs = nil
         onTick()
