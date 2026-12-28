@@ -86,6 +86,27 @@ describe("umansAuth", () => {
     expect(fetcher.calls).toHaveLength(1);
   });
 
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${VALIDATION_URL}`]: {
+        status: 200,
+        body: { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } },
+      },
+    });
+    const error = await bridgeErrorFrom(() =>
+      loginUmans(
+        "apiKey",
+        { apiKey: API_KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(API_KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
   test("rejects an empty key before any network call and maps abort to timeout", async () => {
     const events: AuthEvent[] = [];
     const fetcher = mockFetcher([]);
