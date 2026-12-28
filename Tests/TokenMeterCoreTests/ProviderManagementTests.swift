@@ -114,7 +114,7 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(authMethodsByID["zai"], [.apiKey, .browser])
     }
 
-    func testLockedCatalogPreservesDisplayNameMap() {
+    func testLockedCatalogCarriesDisplayNamesFromManifest() {
         let catalog = ProviderCatalog.locked
         XCTAssertEqual(catalog.providers.count, Self.lockedIDs.count)
         XCTAssertEqual(Set(catalog.providers.map(\.id)), Set(Self.lockedIDs))
