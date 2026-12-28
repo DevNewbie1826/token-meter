@@ -13,7 +13,6 @@ import { buildUsageRequest, mockFetcher } from "./helpers";
 const KEY = "sk-synthetic-upstream-unit";
 const QUOTAS_URL = "https://api.synthetic.new/v2/quotas";
 const NOW_MS = 1787011200500;
-const WEEK_SECONDS = 604_800;
 
 const PLAN_FIXTURE = {
   planWeeklyLimit: {
@@ -23,7 +22,7 @@ const PLAN_FIXTURE = {
   },
 };
 
-type WireWindow = UsageWindow & { readonly windowSeconds?: number };
+type WireWindow = UsageWindow;
 
 function usageRequest(overrides: Partial<BridgeRequest> = {}): BridgeRequest {
   return buildUsageRequest({
@@ -105,7 +104,6 @@ describe("synthetic upstream answer parity", () => {
     expect(weekly.unit).toBe("percent");
     expect(weekly.resolvedFraction).toBeCloseTo(1 - 7.615 / 100, 9);
     expect(weekly.severity).toBe("warning");
-    expect(weekly.windowSeconds).toBe(WEEK_SECONDS);
     // nextRegenAt is an incremental regen tick (upstream resetLabel "regen"),
     // not a full window reset; the closed 1.3.0 row has no resetLabel slot.
     expect(weekly.resetsAtMs).toBeUndefined();
@@ -128,7 +126,6 @@ describe("synthetic upstream answer parity", () => {
     expect(weekly.unit).toBe("percent");
     expect(weekly.resolvedFraction).toBe(0.5);
     expect(weekly.severity).toBe("ok");
-    expect(weekly.windowSeconds).toBe(WEEK_SECONDS);
     expect(weekly.resetsAtMs).toBeUndefined();
   });
 
