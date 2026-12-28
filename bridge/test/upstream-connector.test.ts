@@ -126,6 +126,18 @@ describe("upstream connection: why there is no report", () => {
     expect(error.message).toBe("network failure contacting Synthetic quotas");
   });
 
+  test("a refused request does not wait for the rest of its answer", async () => {
+    const endless = new Response(new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode("{")); } }), { status: 401 });
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        await (await fetch("https://example.com/usage")).text();
+        return null;
+      },
+    };
+    expect((await failure(read({ reader, fetcher: async () => endless }))).kind).toBe("authRequired");
+  }, 1_000);
+
   test("an answer that breaks off is a network failure", async () => {
     const broken = () => new Response(new ReadableStream({ pull(stream) { stream.error(new TypeError("reset")); } }));
     expect((await failure(read({ fetcher: async () => broken() }))).kind).toBe("transport");
@@ -337,16 +349,19 @@ describe("upstream connection: one of several calls fails", () => {
         const [part, status] = Object.entries(statuses).find(([name]) => url.includes(name)) ?? ["", undefined];
         return status === undefined
           ? Response.json({ login: "invented", quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 200, percent_remaining: 66.6, unlimited: false } } })
-          : new Response("", { status, headers: waiting.includes(part) ? { "retry-after": "120" } : {} });
+          : new Response(status === 200 ? JSON.stringify({ quota_snapshots: {} }) : "", {
+            status, headers: waiting.includes(part) ? { "retry-after": part === "billing" ? "120" : "121" } : {},
+          });
       },
     });
     const copilot = (...args: Parameters<typeof readCopilot>) => failure(readCopilot(...args));
     expect((await readCopilot({ billing: 503 })).report.windows.map((window) => window.id)).toEqual(["copilot:premium"]);
-    for (const waiting of ["billing", "copilot_internal"]) {
-      expect(await copilot({ billing: 429, copilot_internal: 429 }, [waiting])).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
-    }
+    expect(await copilot({ billing: 429, copilot_internal: 429 }, ["billing"])).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    // The longest known wait, and an empty answer does not take it away.
+    expect(await copilot({ billing: 429, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 121_000 });
+    expect(await copilot({ billing: 429, copilot_internal: 200 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
     expect(await copilot({ billing: 429, copilot_internal: 401 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
-    expect(await copilot({ billing: 401, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    expect(await copilot({ billing: 401, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 121_000 });
     expect((await copilot({ billing: 404, copilot_internal: 401 })).kind).toBe("upstreamError");
     expect((await copilot({ billing: 401, copilot_internal: 404 })).kind).toBe("upstreamError");
     expect((await copilot({ billing: 401, copilot_internal: 401 })).kind).toBe("authRequired");
@@ -435,6 +450,17 @@ describe("upstream connection: login and rows", () => {
     expect(window).toEqual({
       id: "row", label: "Row", unit: "usd", severity: "warning", resolvedFraction: 0.92385, limit: 24,
     });
+  });
+
+  test.each([
+    [{ used: -1, limit: 100, usedFraction: 0 }],
+    [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }],
+    [{ limit: 100, remaining: 101, usedFraction: 0 }],
+    [{ used: 42, limit: 0, usedFraction: 0 }],
+  ])("impossible amounts %j stay in the row, so that the app refuses it", async (amount) => {
+    const { usedFraction: _healthy, ...amounts } = amount;
+    expect(await row({ ...amount, unit: "requests" }))
+      .toEqual({ id: "row", label: "Row", unit: "unknown", severity: "unknown", ...amounts });
   });
 
   test("a limit of 0 does not cost the row its exact share", async () => {
