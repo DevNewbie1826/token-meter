@@ -3,12 +3,12 @@ import TokenMeterCore
 
 struct MenuPanelView: View {
     @ObservedObject var model: TokenMeterViewModel
-    @Environment(\.openSettings) private var openSettings
+    let openManagement: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             Button {
-                openSettings()
+                openManagement()
             } label: {
                 Label("프로바이더 등록/관리", systemImage: "plus.circle.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
