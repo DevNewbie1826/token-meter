@@ -106,6 +106,9 @@ export async function startLoopbackCallback(
   const allowPortFallback = options.allowPortFallback ?? true;
 
   const callback = Promise.withResolvers<CallbackResult>();
+  // The deadline may pass while no caller reads the wait; whoever reads it
+  // still gets the rejection.
+  callback.promise.catch(() => undefined);
   let settled = false;
   const settleResolve = (result: CallbackResult): void => {
     if (settled) return;

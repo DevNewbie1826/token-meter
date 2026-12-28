@@ -402,6 +402,16 @@ describe("loopback callback server", () => {
     }
   });
 
+  test("a deadline that passes while nobody reads the wait is no unhandled error", async () => {
+    const handle = await startLoopbackCallback("state", { timeoutMs: 10 });
+    try {
+      await Bun.sleep(50);
+      expect(await captureRejection(handle.wait)).toBeInstanceOf(CallbackCancelledError);
+    } finally {
+      handle.stop();
+    }
+  });
+
   test("busy preferred port falls back to a random port", async () => {
     const first = await startLoopbackCallback("state-a", { timeoutMs: 5000 });
     const progress: string[] = [];

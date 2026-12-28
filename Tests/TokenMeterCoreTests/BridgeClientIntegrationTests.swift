@@ -378,6 +378,33 @@ extension BridgeClientIntegrationTests {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(20))
     }
 
+    func testACancelledFetchEndsItsHelperAndKeepsTheRenewedToken() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let renewed = BridgeCredential.oauth(access: "new-access", refresh: "new-refresh")
+        let pidFile = directory.appendingPathComponent("pid")
+        let helper = try hangingHelper(
+            in: directory, name: "helper", pidFile: pidFile, accountRef: "mine", credential: renewed)
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let request = UsageRequest(
+            requestId: testRequestId, operation: .fetchUsage, providerId: "fixture",
+            connectorId: "fixture", accountRef: "mine", requestedAtMs: testNowMs,
+            deadlineAtMs: testNowMs + 30_000, credential: .oauth(access: "old", refresh: "old")
+        )
+        let arrived = expectation(description: "token arrived")
+        let started = ContinuousClock.now
+
+        let fetch = Task { await client.fetchUsage(request) { _ in arrived.fulfill() } }
+        await fulfillment(of: [arrived], timeout: 10)
+        fetch.cancel()
+        let response = await fetch.value
+
+        XCTAssertTrue(response.refreshedCredential == renewed)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(15))
+        let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8)))
+        XCTAssertEqual(kill(pid, 0), -1, "helper still runs")
+    }
+
     func testARenewedTokenOfAnotherAccountIsNotAccepted() async throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

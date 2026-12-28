@@ -140,7 +140,7 @@ final class AuthFileCredentialStoreTests: XCTestCase {
         }
     }
 
-    func testDamagedFileIsBackedUpByteIdenticallyOnceBeforeSave() throws {
+    func testDamagedFileBackupsKeepFirstAndSecondHoldsLatestDamage() throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let tokenMeterDirectory = directory.appendingPathComponent("TokenMeter", isDirectory: true)
@@ -153,23 +153,57 @@ final class AuthFileCredentialStoreTests: XCTestCase {
         XCTAssertEqual(try store.save(secret: "recovered-secret", for: testAccountRef), 1)
 
         let backupURL = store.backupFileURL
+        let secondBackupURL = tokenMeterDirectory.appendingPathComponent("auth.json.backup-2")
         XCTAssertEqual(backupURL.lastPathComponent, "auth.json.backup")
         XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
         XCTAssertEqual(try permissions(at: backupURL), 0o600)
         XCTAssertEqual(try permissions(at: store.fileURL), 0o600)
+        XCTAssertEqual(try backupFileNames(in: tokenMeterDirectory), ["auth.json.backup"])
 
-        // A normal rewrite keeps the single original backup untouched.
+        // A normal rewrite keeps the first backup untouched.
         XCTAssertEqual(try store.save(secret: "second-secret", for: testAccountRef), 2)
         XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
         XCTAssertEqual(try backupFileNames(in: tokenMeterDirectory), ["auth.json.backup"])
 
-        // Damaging auth.json again replaces the one backup with the exact new bytes.
+        // Second damage keeps the first backup and writes the second copy.
         let secondDamagedBytes = Data("{second-damage".utf8)
         try secondDamagedBytes.write(to: store.fileURL)
         XCTAssertEqual(try store.save(secret: "third-secret", for: testAccountRef), 1)
-        XCTAssertEqual(try Data(contentsOf: backupURL), secondDamagedBytes)
+        XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
+        XCTAssertEqual(try Data(contentsOf: secondBackupURL), secondDamagedBytes)
         XCTAssertEqual(try permissions(at: backupURL), 0o600)
-        XCTAssertEqual(try backupFileNames(in: tokenMeterDirectory), ["auth.json.backup"])
+        XCTAssertEqual(try permissions(at: secondBackupURL), 0o600)
+        XCTAssertEqual(
+            try backupFileNames(in: tokenMeterDirectory),
+            ["auth.json.backup", "auth.json.backup-2"]
+        )
+
+        // Third damage keeps the first backup and replaces only the second.
+        let thirdDamagedBytes = Data("{third-damage".utf8)
+        try thirdDamagedBytes.write(to: store.fileURL)
+        XCTAssertEqual(try store.save(secret: "fourth-secret", for: testAccountRef), 1)
+        XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
+        XCTAssertEqual(try Data(contentsOf: secondBackupURL), thirdDamagedBytes)
+        XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackupURL), 0o600)
+        XCTAssertEqual(
+            try backupFileNames(in: tokenMeterDirectory),
+            ["auth.json.backup", "auth.json.backup-2"]
+        )
+
+        // Damage identical to either copy writes nothing new.
+        try firstDamagedBytes.write(to: store.fileURL)
+        XCTAssertEqual(try store.save(secret: "fifth-secret", for: testAccountRef), 1)
+        XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
+        XCTAssertEqual(try Data(contentsOf: secondBackupURL), thirdDamagedBytes)
+        try thirdDamagedBytes.write(to: store.fileURL)
+        XCTAssertEqual(try store.save(secret: "sixth-secret", for: testAccountRef), 1)
+        XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
+        XCTAssertEqual(try Data(contentsOf: secondBackupURL), thirdDamagedBytes)
+        XCTAssertEqual(
+            try backupFileNames(in: tokenMeterDirectory),
+            ["auth.json.backup", "auth.json.backup-2"]
+        )
     }
 
     func testUnreadableFileIsNeverOverwrittenWithoutBackup() throws {
