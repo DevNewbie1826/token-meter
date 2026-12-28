@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import pin from "../upstream/pin.json";
 import { opencodeGoAuth, opencodeGoConnector } from "../src/providers/opencode-go";
-import { BridgeError } from "../src/protocol";
+import { BridgeError, PROTOCOL_VERSION } from "../src/protocol";
+import type { BridgeSuccessResponse, UsageWindow } from "../src/protocol";
 import type { AuthEvent } from "../src/dispatch";
 import {
   buildLoginRequest,
@@ -21,6 +23,8 @@ const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 const AUTH_URL = "https://opencode.ai/auth";
 const API_KEY = "sk-opencode-go-unit-test";
 const NOW_MS = 1787011200500;
+// The upstream copy imports USER_AGENT from the shim, which derives it from pin.json.
+const USER_AGENT = `omp/${pin.version}`;
 
 /** Live capture from OMP `GET /zen/go/v1/usage`, 2026-08-12. */
 function usagePayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -459,4 +463,184 @@ describe("OpenCode compiled process surface", () => {
       }
     }
   }, 30_000);
+});
+
+// The wire shape after the reader switches to the unchanged upstream copy
+// (bridge/upstream/copies/packages/ai/src/usage/opencode-go.ts) through the
+// shared adapter. Every case below comes from the upstream test answers in
+// bridge/upstream/answers/opencode-go-usage.test.ts.txt.
+type WireWindow = UsageWindow & { readonly windowSeconds?: number };
+
+function wireWindows(response: BridgeSuccessResponse): readonly WireWindow[] {
+  return response.report.windows as readonly WireWindow[];
+}
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+describe("OpenCode Go after the upstream reader switch", () => {
+  test("reads the upstream live capture into three percent rows with upstream ids, durations, resets and quantities", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
+    const request = usageRequest({ accountRef: "00000000-0000-4000-8000-00000000abcd" });
+    const response = await runFetch(fetcher, request);
+
+    expect(fetcher.calls).toHaveLength(1);
+    const call = fetcher.calls[0];
+    if (call === undefined) throw new Error("expected one upstream usage call");
+    expect(call.method).toBe("GET");
+    expect(call.url).toBe(USAGE_URL);
+    expect(call.init.body).toBeUndefined();
+
+    expect(response.schemaVersion).toBe(PROTOCOL_VERSION);
+    expect(response.requestId).toBe(request.requestId);
+    expect(response.providerId).toBe(request.providerId);
+    expect(response.connectorId).toBe(request.connectorId);
+    expect(response.accountRef).toBe(request.accountRef);
+    expect(response.completedAtMs).toBe(NOW_MS);
+    expect(response.refreshedCredential).toBeUndefined();
+    expect(response.report.productKind).toBe("quota");
+    expect(response.report.sourceKind).toBe("firstPartyApi");
+    expect(response.report.fetchedAtMs).toBe(NOW_MS);
+    expect(response.report.connectorVersion).toBe(CONNECTOR_VERSION);
+
+    const windows = wireWindows(response);
+    expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
+    expect(windows.map((window) => window.unit)).toEqual(["percent", "percent", "percent"]);
+    expect(windows.map((window) => window.used)).toEqual([12, 8, 100]);
+    expect(windows.map((window) => window.label ?? "")).toEqual(["", "", ""]);
+    expect(windows[0]?.resolvedFraction).toBeCloseTo(0.12, 10);
+    expect(windows[1]?.resolvedFraction).toBeCloseTo(0.08, 10);
+    expect(windows[2]?.resolvedFraction).toBe(1);
+    expect(windows[0]?.remainingFraction).toBeCloseTo(0.88, 10);
+    expect(windows[1]?.remainingFraction).toBeCloseTo(0.92, 10);
+    expect(windows[2]?.remainingFraction).toBe(0);
+    expect(windows.map((window) => window.severity)).toEqual(["ok", "ok", "exhausted"]);
+    expect(windows.map((window) => window.resetsAtMs)).toEqual([
+      Date.parse("2026-08-12T15:09:04.847Z"),
+      Date.parse("2026-08-17T00:00:00.847Z"),
+      Date.parse("2026-08-19T00:31:53.847Z"),
+    ]);
+    expect(windows.map((window) => window.windowSeconds)).toEqual([18_000, 604_800, undefined]);
+    expect(windows[0]?.limit).toBeUndefined();
+    expect(windows[0]?.remaining).toBeUndefined();
+    expectNoModelFields(response.report);
+  });
+
+  test("maps upstream status: 85 percent is warning, weekly ok, rate-limited 100 percent exhausted", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: usagePayload({
+          rolling: { status: "ok", percent: 85, resetsAt: "2026-08-12T15:09:04.847Z" },
+        }),
+      },
+    });
+    const windows = wireWindows(await runFetch(fetcher));
+    expect(windows.find((window) => window.id === "rolling-5h")?.severity).toBe("warning");
+    expect(windows.find((window) => window.id === "weekly")?.severity).toBe("ok");
+    expect(windows.find((window) => window.id === "monthly")?.severity).toBe("exhausted");
+    expect(windows.find((window) => window.id === "monthly")?.used).toBe(100);
+  });
+
+  test("keeps the canonical first-party endpoint and sends the upstream bearer and attribution headers", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
+    const response = await runFetch(fetcher);
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
+    const headers = new Headers(fetcher.calls[0]?.init.headers);
+    expect(headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
+    expect(headers.get("user-agent")).toBe(USER_AGENT);
+    expect(headers.get("x-opencode-session")).toMatch(UUID_PATTERN);
+    expect(wireWindows(response).map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
+  });
+
+  test.each([
+    [401, { type: "error", error: { type: "AuthError", message: "Unauthorized" } }, "authRequired", /401.*Unauthorized/],
+    [
+      403,
+      { type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } },
+      "permissionDenied",
+      /403.*subscription required/,
+    ],
+  ] as const)(
+    "surfaces the upstream reason for auth status %p with a typed error and no key",
+    async (status, body, kind, pattern) => {
+      const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status, body } });
+      const error = await bridgeErrorFrom(() => runFetch(fetcher));
+      expect(error.kind).toBe(kind);
+      expect(error.message).toMatch(pattern);
+      expect(error.message).not.toContain(API_KEY);
+    },
+  );
+
+  test("redacts a key echoed in an upstream auth error reason", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 401,
+        body: { type: "error", error: { type: "AuthError", message: `Unauthorized bearer ${API_KEY}` } },
+      },
+    });
+    const error = await bridgeErrorFrom(() => runFetch(fetcher));
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(API_KEY);
+  });
+
+  test("maps an upstream transient HTTP failure to a typed upstreamError", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: { status: 500, body: { message: "internal server error" } },
+    });
+    const error = await bridgeErrorFrom(() => runFetch(fetcher));
+    expect(error.kind).toBe("upstreamError");
+  });
+
+  test.each([
+    ["weekly null", usagePayload({ weekly: null }), "partialPayload"],
+    ["rolling percent text", usagePayload({ rolling: { status: "ok", percent: "abc" } }), "partialPayload"],
+    [
+      "rolling status unknown",
+      usagePayload({ rolling: { status: "unknown", percent: 12, resetsAt: "2026-08-12T15:09:04.847Z" } }),
+      "partialPayload",
+    ],
+    [
+      "rolling percent over 100",
+      usagePayload({ rolling: { status: "ok", percent: 101, resetsAt: "2026-08-12T15:09:04.847Z" } }),
+      "partialPayload",
+    ],
+    [
+      "rolling reset not a timestamp",
+      usagePayload({ rolling: { status: "ok", percent: 12, resetsAt: "not-a-timestamp" } }),
+      "partialPayload",
+    ],
+    ["empty usage object", { usage: {} }, "noData"],
+    ["missing usage object", {}, "noData"],
+  ] as const)("rejects upstream malformed payload: %s (never as 0)", async (_name, body, kind) => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
+    const error = await bridgeErrorFrom(() => runFetch(fetcher));
+    expect(error.kind).toBe(kind);
+  });
+
+  test("keeps the exhausted monthly row in the report as display-only (upstream ranking answer)", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
+    const windows = wireWindows(await runFetch(fetcher));
+    expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
+    expect(windows.find((window) => window.id === "monthly")?.severity).toBe("exhausted");
+    expect(windows.filter((window) => window.id === "monthly")).toHaveLength(1);
+  });
+
+  test("enforces the request deadline and returns typed timeout", async () => {
+    let sawSignal = false;
+    const fetcher = Object.assign(
+      async (_url: string, init: RequestInit): Promise<Response> => {
+        const signal = init.signal;
+        if (signal === undefined || signal === null) throw new Error("missing fetch deadline signal");
+        sawSignal = true;
+        return await new Promise<Response>((_resolve, reject) => {
+          const fail = () => reject(signal.reason ?? new DOMException("cancelled", "AbortError"));
+          if (signal.aborted) fail();
+          else signal.addEventListener("abort", fail, { once: true });
+        });
+      },
+      { calls: [] as { readonly method: string; readonly url: string; readonly init: RequestInit }[] },
+    ) as unknown as ReturnType<typeof mockFetcher>;
+    const error = await bridgeErrorFrom(() => runFetch(fetcher, usageRequest({ deadlineAtMs: NOW_MS + 40 })));
+    expect(sawSignal).toBe(true);
+    expect(error.kind).toBe("timeout");
+  });
 });
