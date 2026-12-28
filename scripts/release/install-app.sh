@@ -42,12 +42,7 @@ stop_after_interrupted_run
 DATA_BEFORE="$(fingerprint_data_dir)"
 
 # Stage and verify the new bundle before moving the installed app.
-mkdir -p "$STAGE_ROOT"
-copy_bundle "$NEW_BUNDLE" "$STAGE_ROOT/$APP_NAME"
-if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
-  rm -rf "${STAGE_ROOT:?}"
-  exit 1
-fi
+stage_bundle "$NEW_BUNDLE"
 
 if [[ -d "$CURRENT_APP" ]]; then
   mkdir -p "$SWAP_OLD_ROOT"

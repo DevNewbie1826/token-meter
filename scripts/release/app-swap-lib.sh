@@ -123,6 +123,21 @@ verify_bundle_integrity() {
   fi
 }
 
+# Copy a bundle into the stage folder and verify its signature. A failure
+# before any move removes the stage folder so nothing is left behind.
+stage_bundle() {
+  local source="$1"
+  mkdir -p "$STAGE_ROOT"
+  if ! copy_bundle "$source" "$STAGE_ROOT/$APP_NAME"; then
+    rm -rf "${STAGE_ROOT:?}"
+    swap_die "could not copy $source into $STAGE_ROOT"
+  fi
+  if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
+    rm -rf "${STAGE_ROOT:?}"
+    exit 1
+  fi
+}
+
 # Refuse to touch anything while a process runs from the installed app, even
 # before recovering an interrupted earlier operation. That operation may have
 # left the installed app in the swap folder. Every executable file is asked
