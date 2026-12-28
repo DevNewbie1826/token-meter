@@ -220,9 +220,9 @@ export function buildDesiredState(upstreamRoot: string, meta: Meta): DesiredStat
   const files = new Map<string, Buffer>();
   const add = (key: string, bytes: Buffer): string => { files.set(key, bytes); return sha256(bytes); };
   for (const rel of collectCopies(upstreamRoot)) copies[rel] = add(posix.join("copies", rel), readFileSync(join(upstreamRoot, rel)));
-  for (const provider of UPSTREAM_PROVIDERS) {
-    if (!existsSync(join(upstreamRoot, provider.answer))) continue; // provider removed upstream
-    answers[provider.answer] = add(posix.join("answers", `${basename(provider.answer)}.txt`), readFileSync(join(upstreamRoot, provider.answer)));
+  for (const answer of sorted(UPSTREAM_PROVIDERS.map(provider => provider.answer))) {
+    if (!existsSync(join(upstreamRoot, answer))) continue; // provider removed upstream
+    answers[answer] = add(posix.join("answers", `${basename(answer)}.txt`), readFileSync(join(upstreamRoot, answer)));
   }
   for (const rel of collectLogin(upstreamRoot)) login[rel] = sha256(readFileSync(join(upstreamRoot, rel)));
   const pin: Pin = { tag: meta.tag, version, commit: meta.commit, released: meta.released, copies, answers, login };
