@@ -32,6 +32,7 @@ done
 [[ -n "$DATA_DIR" ]] || swap_die "--data-dir is required"
 
 swap_init
+assert_installed_app_not_running
 swap_log "rolling back in $APP_FOLDER to the kept previous bundle (data folder: $DATA_DIR)"
 recover_interrupted
 

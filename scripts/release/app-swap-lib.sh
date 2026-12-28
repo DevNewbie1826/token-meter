@@ -5,7 +5,8 @@
 # All removals use "${VAR:?}" paths. Callers set APP_FOLDER, DATA_DIR, APP_NAME
 # before calling swap_init.
 
-swap_die() { printf '[release-install] FAIL: %s\n' "$*" >&2; exit 1; }
+swap_err() { printf '[release-install] FAIL: %s\n' "$*" >&2; }
+swap_die() { swap_err "$*"; exit 1; }
 swap_log() { printf '[release-install] %s\n' "$*"; }
 
 swap_init() {
@@ -117,10 +118,37 @@ copy_bundle() {
 verify_bundle_integrity() {
   local bundle="$1"
   local output
-  command -v codesign >/dev/null 2>&1 || swap_die "codesign is required to verify the bundle signature"
+  command -v codesign >/dev/null 2>&1 || { swap_err "codesign is required to verify the bundle signature"; return 1; }
   if ! output="$(codesign --verify --deep --strict "$bundle" 2>&1)"; then
-    swap_die "code signature verification failed for $bundle: $output"
+    swap_err "code signature verification failed for $bundle: $output"
+    return 1
   fi
+}
+
+# Refuse to touch anything while a process runs from the installed app, even
+# before recovering an interrupted earlier operation. That operation may have
+# left the installed app in the swap folder. Every executable file is asked
+# about, the helper in Resources too, so a damaged Info.plist hides nothing.
+assert_installed_app_not_running() {
+  local bundle folder executables executable output status
+  for bundle in "$CURRENT_APP" "$SWAP_OLD_APP"; do
+    [[ -e "$bundle" ]] || continue
+    folder="$(cd "$bundle" && pwd -P)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle"
+    executables="$(find -L "$folder" -type f -perm -100)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
+    [[ -n "$executables" ]] || continue
+    command -v lsof >/dev/null 2>&1 \
+      || swap_die "cannot check whether TokenMeter is running: lsof is required but not found"
+    while IFS= read -r executable; do
+      if output="$(lsof -t -a -d txt -- "$executable" 2>&1)"; then status=0; else status=$?; fi
+      case "$status" in
+        0) swap_die "TokenMeter is running (pid ${output//$'\n'/ }) from $executable; quit TokenMeter first" ;;
+        1) [[ -z "$output" ]] || swap_die "cannot check whether TokenMeter is running: lsof failed: $output" ;;
+        *) swap_die "cannot check whether TokenMeter is running: lsof exited $status: $output" ;;
+      esac
+    done <<< "$executables"
+  done
 }
 
 write_state() {
