@@ -22,6 +22,7 @@
  * metadata.models are dropped because UsageWindow has no such fields (and
  * model-catalog keys are forbidden on the wire).
  */
+import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
@@ -345,4 +346,21 @@ export const minimaxCodeAuth: AuthModule = {
   providerId: PROVIDER_ID,
   methods: ["apiKey"],
   login: loginMiniMaxCode,
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "minimax-code",
+  displayName: "MiniMax Code",
+  supportTier: "conditional",
+  connectorTransport: "builtin-minimax-code",
+  authMethods: ["apiKey"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "firstPartyApi",
+  authorizationBasis: "apiKey",
+  declaredUnit: "percent",
+  declaredWindows: ["weekly"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };

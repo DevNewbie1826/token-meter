@@ -6,25 +6,24 @@
   "$defs": {
     "supportTier": { "enum": ["supported", "bestEffort", "conditional", "excluded"] },
     "connectorTransport": {
-      "enum": [
-        "builtin-github-billing",
-        "builtin-alibaba-token-plan",
-        "builtin-anthropic",
-        "builtin-cursor",
-        "builtin-kimi-code",
-        "builtin-minimax-code",
-        "builtin-nekos",
-        "builtin-openai-codex",
-        "builtin-opencode-go",
-        "builtin-synthetic",
-        "builtin-umans",
-        "builtin-xai-oauth",
-        "builtin-zai",
-        "external"
-      ]
+      "type": "string",
+      "pattern": "^(builtin-[a-z0-9-]+|external)$"
     },
     "registryAuthMethod": { "enum": ["apiKey", "browser", "device"] },
     "registryCredentialKind": { "enum": ["bearer", "apiKey", "oauth"] },
+    "loginFieldKind": { "enum": ["apiKey", "cookieHeader", "apiBaseUrl", "enterpriseHost"] },
+    "loginFieldSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "kind", "isOptional", "isSecure", "isMultiline"],
+      "properties": {
+        "method": { "$ref": "#/$defs/registryAuthMethod" },
+        "kind": { "$ref": "#/$defs/loginFieldKind" },
+        "isOptional": { "type": "boolean" },
+        "isSecure": { "type": "boolean" },
+        "isMultiline": { "type": "boolean" }
+      }
+    },
     "registryProductKind": {
       "enum": ["quota", "billingUsage", "organizationUsage", "unreviewed"]
     },
@@ -48,6 +47,7 @@
       "additionalProperties": false,
       "required": [
         "id",
+        "displayName",
         "supportTier",
         "connectorTransport",
         "authMethods",
@@ -57,10 +57,12 @@
         "authorizationBasis",
         "declaredUnit",
         "declaredWindows",
-        "pollingPolicy"
+        "pollingPolicy",
+        "loginFields"
       ],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 },
         "supportTier": { "$ref": "#/$defs/supportTier" },
         "connectorTransport": { "$ref": "#/$defs/connectorTransport" },
         "authMethods": {
@@ -82,7 +84,11 @@
           "items": { "$ref": "#/$defs/declaredWindow" },
           "uniqueItems": true
         },
-        "pollingPolicy": { "$ref": "#/$defs/pollingPolicy" }
+        "pollingPolicy": { "$ref": "#/$defs/pollingPolicy" },
+        "loginFields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/loginFieldSpec" }
+        }
       }
     },
     "providersListing": {

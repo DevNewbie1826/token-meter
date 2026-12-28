@@ -45,42 +45,35 @@ struct ProviderLoginField: Equatable, Identifiable, Sendable {
     var id: String { kind.rawValue }
 }
 
-/// The one small typed policy for provider-specific extra fields. Every
-/// provider defaults to the manifest-derived key field; Alibaba's browser
-/// session adds the cookie/base-URL inputs and GitHub's device flow adds the
-/// optional enterprise host, exactly matching the bridge auth modules.
+/// Login input fields are read from the same generated manifest as the login
+/// methods. Every API-key method starts with the secure key field; provider
+/// extra fields (Alibaba cookie/base URL, GitHub device enterprise host) come
+/// from `ProviderCapability.loginFields` in the JSON.
 enum ProviderLoginFieldPolicy {
     static func fields(for provider: ProviderCapability, method: AuthMethod) -> [ProviderLoginField] {
+        let extras = provider.loginFields
+            .filter { $0.method == method }
+            .compactMap { spec -> ProviderLoginField? in
+                guard let kind = ProviderLoginFieldKind(rawValue: spec.kind) else { return nil }
+                return ProviderLoginField(
+                    kind: kind,
+                    isOptional: spec.isOptional,
+                    isSecure: spec.isSecure,
+                    isMultiline: spec.isMultiline
+                )
+            }
         switch method {
         case .apiKey:
-            var fields = [
+            return [
                 ProviderLoginField(
                     kind: .apiKey,
                     isOptional: false,
                     isSecure: true,
                     isMultiline: false
                 ),
-            ]
-            fields.append(contentsOf: extraFields(for: provider, method: method))
-            return fields
+            ] + extras
         case .browser, .device:
-            return extraFields(for: provider, method: method)
-        }
-    }
-
-    static func extraFields(for provider: ProviderCapability, method: AuthMethod) -> [ProviderLoginField] {
-        switch (provider.id, method) {
-        case ("alibaba-token-plan", .apiKey):
-            return [
-                ProviderLoginField(kind: .cookieHeader, isOptional: true, isSecure: true, isMultiline: true),
-                ProviderLoginField(kind: .apiBaseUrl, isOptional: true, isSecure: false, isMultiline: false),
-            ]
-        case ("github-copilot", .device):
-            return [
-                ProviderLoginField(kind: .enterpriseHost, isOptional: true, isSecure: false, isMultiline: false),
-            ]
-        default:
-            return []
+            return extras
         }
     }
 

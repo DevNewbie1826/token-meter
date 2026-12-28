@@ -63,6 +63,7 @@
  *   the endpoints are pinned to https://api.z.ai.
  */
 
+import type { ProviderDefinition } from "./definition";
 import type { BrowserOpener } from "../auth/open-browser";
 import { CallbackCancelledError, CallbackFailedError, generateCallbackState } from "../auth/loopback";
 import { waitForCallbackOrManualPaste } from "../auth/refresh";
@@ -750,3 +751,20 @@ function asZaiKeyArray(value: unknown): readonly Record<string, unknown>[] {
   }
   return [];
 }
+
+export const providerDefinition: ProviderDefinition = {
+  id: "zai",
+  displayName: "Z.ai",
+  supportTier: "conditional",
+  connectorTransport: "builtin-zai",
+  authMethods: ["apiKey","browser"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "privateApi",
+  authorizationBasis: "apiKey",
+  declaredUnit: "unknown",
+  declaredWindows: ["5h","7d"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
+};

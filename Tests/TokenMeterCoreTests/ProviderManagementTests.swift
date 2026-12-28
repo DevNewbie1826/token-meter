@@ -47,12 +47,11 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertFalse(ProviderCatalog.locked.providers.contains { ["cline-pass", "devin", "muse-code"].contains($0.id) })
     }
 
-    func testGeneratedCatalogMatchesResourceAndDiscoveryCannotDecodeAsCatalog() throws {
+    func testCatalogMatchesResourceAndDiscoveryCannotDecodeAsCatalog() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let generated = try Data(contentsOf: root.appendingPathComponent("bridge/generated/provider-capabilities.json"))
-        XCTAssertEqual(generated, try Self.registryResourceData())
-        XCTAssertEqual(try ProviderCatalog(decoding: generated), ProviderCatalog.locked)
+        let resource = try Self.registryResourceData()
+        XCTAssertEqual(try ProviderCatalog(decoding: resource), ProviderCatalog.locked)
         let discovery = try Data(contentsOf: root.appendingPathComponent("bridge/generated/provider-discovery.json"))
         XCTAssertThrowsError(try ProviderCatalog(decoding: discovery))
         let object = try jsonObject(from: discovery)

@@ -10,6 +10,7 @@
  * Usage is GET https://api.synthetic.new/v2/quotas with Bearer auth.
  * Regeneration tick timestamps are not window resets: resetsAtMs is omitted.
  */
+import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
@@ -260,3 +261,20 @@ function finiteNumber(value: unknown): number | undefined {
 function clamp01(value: number): number {
   return Math.min(Math.max(value, 0), 1);
 }
+
+export const providerDefinition: ProviderDefinition = {
+  id: "synthetic",
+  displayName: "Synthetic",
+  supportTier: "conditional",
+  connectorTransport: "builtin-synthetic",
+  authMethods: ["apiKey"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "firstPartyApi",
+  authorizationBasis: "apiKey",
+  declaredUnit: "unknown",
+  declaredWindows: ["5h","7d"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
+};

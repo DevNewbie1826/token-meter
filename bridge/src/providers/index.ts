@@ -1,49 +1,58 @@
 /**
- * Provider registration index (side-effect module).
+ * Provider registration index (side-effect module) and the one provider list.
  *
- * Importing this module registers the connector and the auth module for every
- * locked provider with the dispatch layer (./dispatch), so both CLI commands
- * resolve every provider through lookupConnector/lookupAuth. The fixture
- * connector stays a CLI special case and is never registered here.
- *
- * Registration is idempotent: registerConnector/registerAuth write through a
- * Map keyed by providerId, so repeated imports (CLI entry, test files) only
- * overwrite a provider's entry with the same module instance.
+ * Every provider file under this directory exports its facts as
+ * `providerDefinition` plus its connector and auth modules. PROVIDER_MODULES
+ * is the single ordered list; registry.ts derives its capability tables from
+ * PROVIDER_DEFINITIONS, and the same modules register with the dispatch layer.
+ * The fixture connector stays a CLI special case and is never registered here.
  */
 
 import { registerAuth, registerConnector } from "../dispatch";
 import type { AuthModule, ConnectorModule } from "../dispatch";
-import { alibabaTokenPlanAuth, alibabaTokenPlanConnector } from "./alibaba-token-plan";
-import { anthropicAuth, anthropicConnector } from "./anthropic";
-import { cursorAuth, cursorConnector } from "./cursor";
-import { githubCopilotAuth, githubCopilotConnector } from "./github-copilot";
-import { kimiCodeAuth, kimiCodeConnector } from "./kimi-code";
-import { minimaxCodeAuth, minimaxCodeConnector } from "./minimax-code";
-import { nekosAuth, nekosConnector } from "./nekos";
-import { openaiCodexAuth, openaiCodexConnector } from "./openai-codex";
-import { opencodeGoAuth, opencodeGoConnector } from "./opencode-go";
-import { syntheticAuth, syntheticConnector } from "./synthetic";
-import { umansAuth, umansConnector } from "./umans";
-import { xaiOauthAuth, xaiOauthConnector } from "./xai-oauth";
-import { zaiAuth, zaiConnector } from "./zai";
+import type { ProviderDefinition } from "./definition";
+import { alibabaTokenPlanAuth, alibabaTokenPlanConnector, providerDefinition as alibabaTokenPlanDefinition } from "./alibaba-token-plan";
+import { anthropicAuth, anthropicConnector, providerDefinition as anthropicDefinition } from "./anthropic";
+import { cursorAuth, cursorConnector, providerDefinition as cursorDefinition } from "./cursor";
+import { githubCopilotAuth, githubCopilotConnector, providerDefinition as githubCopilotDefinition } from "./github-copilot";
+import { kimiCodeAuth, kimiCodeConnector, providerDefinition as kimiCodeDefinition } from "./kimi-code";
+import { minimaxCodeAuth, minimaxCodeConnector, providerDefinition as minimaxCodeDefinition } from "./minimax-code";
+import { nekosAuth, nekosConnector, providerDefinition as nekosDefinition } from "./nekos";
+import { openaiCodexAuth, openaiCodexConnector, providerDefinition as openaiCodexDefinition } from "./openai-codex";
+import { opencodeGoAuth, opencodeGoConnector, providerDefinition as opencodeGoDefinition } from "./opencode-go";
+import { syntheticAuth, syntheticConnector, providerDefinition as syntheticDefinition } from "./synthetic";
+import { umansAuth, umansConnector, providerDefinition as umansDefinition } from "./umans";
+import { xaiOauthAuth, xaiOauthConnector, providerDefinition as xaiOauthDefinition } from "./xai-oauth";
+import { zaiAuth, zaiConnector, providerDefinition as zaiDefinition } from "./zai";
 
-const REGISTERED_MODULES: ReadonlyArray<readonly [connector: ConnectorModule, auth: AuthModule]> = [
-  [alibabaTokenPlanConnector, alibabaTokenPlanAuth],
-  [anthropicConnector, anthropicAuth],
-  [cursorConnector, cursorAuth],
-  [githubCopilotConnector, githubCopilotAuth],
-  [kimiCodeConnector, kimiCodeAuth],
-  [minimaxCodeConnector, minimaxCodeAuth],
-  [nekosConnector, nekosAuth],
-  [openaiCodexConnector, openaiCodexAuth],
-  [opencodeGoConnector, opencodeGoAuth],
-  [syntheticConnector, syntheticAuth],
-  [umansConnector, umansAuth],
-  [xaiOauthConnector, xaiOauthAuth],
-  [zaiConnector, zaiAuth],
+type ProviderModule = {
+  readonly definition: ProviderDefinition;
+  readonly connector: ConnectorModule;
+  readonly auth: AuthModule;
+};
+
+const PROVIDER_MODULES: readonly ProviderModule[] = [
+  { definition: alibabaTokenPlanDefinition, connector: alibabaTokenPlanConnector, auth: alibabaTokenPlanAuth },
+  { definition: anthropicDefinition, connector: anthropicConnector, auth: anthropicAuth },
+  { definition: cursorDefinition, connector: cursorConnector, auth: cursorAuth },
+  { definition: githubCopilotDefinition, connector: githubCopilotConnector, auth: githubCopilotAuth },
+  { definition: kimiCodeDefinition, connector: kimiCodeConnector, auth: kimiCodeAuth },
+  { definition: minimaxCodeDefinition, connector: minimaxCodeConnector, auth: minimaxCodeAuth },
+  { definition: nekosDefinition, connector: nekosConnector, auth: nekosAuth },
+  { definition: openaiCodexDefinition, connector: openaiCodexConnector, auth: openaiCodexAuth },
+  { definition: opencodeGoDefinition, connector: opencodeGoConnector, auth: opencodeGoAuth },
+  { definition: syntheticDefinition, connector: syntheticConnector, auth: syntheticAuth },
+  { definition: umansDefinition, connector: umansConnector, auth: umansAuth },
+  { definition: xaiOauthDefinition, connector: xaiOauthConnector, auth: xaiOauthAuth },
+  { definition: zaiDefinition, connector: zaiConnector, auth: zaiAuth },
 ];
 
-for (const [connector, auth] of REGISTERED_MODULES) {
+export const PROVIDER_DEFINITIONS: readonly ProviderDefinition[] = PROVIDER_MODULES.map(({ definition }) => definition);
+
+for (const { definition, connector, auth } of PROVIDER_MODULES) {
+  if (definition.id !== connector.providerId || definition.id !== auth.providerId) {
+    throw new Error(`provider list id "${definition.id}" disagrees with its connector/auth module ids`);
+  }
   registerConnector(connector);
   registerAuth(auth);
 }

@@ -123,6 +123,7 @@
  *   OMP reads providers.openai-codex.baseUrl.
  */
 
+import type { ProviderDefinition } from "./definition";
 import { scheduler } from "node:timers/promises";
 import { verificationUriWithUserCode } from "../auth/device";
 import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
@@ -1260,4 +1261,21 @@ export const openaiCodexAuth: AuthModule = {
   login: (method, inputs, events, signal) =>
     loginOpenAICodex(method, inputs, events, signal, { fetcher: platformCodexFetch }),
   refresh: (credential, signal) => refreshOpenAICodexCredential(credential, platformCodexFetch, signal),
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "openai-codex",
+  displayName: "OpenAI Codex",
+  supportTier: "excluded",
+  connectorTransport: "builtin-openai-codex",
+  authMethods: ["browser","device"],
+  credentialKinds: ["oauth"],
+  productKind: "quota",
+  sourceKind: "privateApi",
+  authorizationBasis: "subscriptionOAuth",
+  declaredUnit: "percent",
+  declaredWindows: [],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };

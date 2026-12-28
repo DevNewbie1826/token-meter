@@ -33,9 +33,9 @@ oh-my-pi source code pinned at commits
   - `bridge/src/providers/zai.ts`
 - Capability metadata derived from oh-my-pi registry facts:
   - `bridge/src/registry.ts`
-  - `bridge/generated/provider-capabilities.json`
   - `bridge/generated/provider-discovery.json`
   - `Sources/TokenMeterCore/Resources/provider-capabilities.json`
+  - the `providerDefinition` facts in the provider files listed above
 
 `bridge/src/providers/nekos.ts` is app-owned and is not derived from
 oh-my-pi. The sync tooling under `bridge/scripts/` reads oh-my-pi source

@@ -8,6 +8,7 @@
  * Auth is explicitly not OAuth: open https://opencode.ai/auth and paste the
  * API key. Usage is GET https://opencode.ai/zen/go/v1/usage with Bearer auth.
  */
+import type { ProviderDefinition } from "./definition";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -199,4 +200,21 @@ export const opencodeGoAuth: AuthModule = {
     }
     return { credential: { kind: "apiKey", secret } };
   },
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "opencode-go",
+  displayName: "OpenCode Go",
+  supportTier: "bestEffort",
+  connectorTransport: "builtin-opencode-go",
+  authMethods: ["apiKey"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "firstPartyApi",
+  authorizationBasis: "apiKey",
+  declaredUnit: "percent",
+  declaredWindows: ["5h","7d","monthly"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };

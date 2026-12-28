@@ -47,7 +47,9 @@ const ALLOWED_CAPABILITY_KEYS = [
   "credentialKinds",
   "declaredUnit",
   "declaredWindows",
+  "displayName",
   "id",
+  "loginFields",
   "pollingPolicy",
   "productKind",
   "sourceKind",
@@ -315,12 +317,7 @@ describe("buildCapabilityManifest", () => {
 });
 
 describe("generated manifests", () => {
-  const generatedPath = new URL("../generated/provider-capabilities.json", import.meta.url);
-  const bundledPath = new URL("../../Sources/TokenMeterCore/Resources/provider-capabilities.json", import.meta.url);
-
-  test("ships the generated manifest byte-identical to the Swift resource copy", () => {
-    expect(Buffer.compare(readFileSync(generatedPath), readFileSync(bundledPath))).toBe(0);
-  });
+  const generatedPath = new URL("../../Sources/TokenMeterCore/Resources/provider-capabilities.json", import.meta.url);
 
   test("matches a fresh deterministic build of the locked registry at the pinned SHA", () => {
     const fresh = buildCapabilityManifest({ discovered: DISCOVERED_LOCKED, headSha: OMP_PINNED_SHA });
@@ -442,7 +439,7 @@ describe("registry schema agreement", () => {
     readFileSync(new URL("../schemas/common.schema.json", import.meta.url), "utf8"),
   ) as JsonSchema;
   const generatedManifest = JSON.parse(
-    readFileSync(new URL("../generated/provider-capabilities.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../../Sources/TokenMeterCore/Resources/provider-capabilities.json", import.meta.url), "utf8"),
   );
 
   test("pins the registry version consts separately from the wire version const", () => {
@@ -460,7 +457,12 @@ describe("registry schema agreement", () => {
     const defs = registrySchema["$defs"] as Record<string, JsonSchema>;
     expect(defs["registryAuthMethod"]!["enum"]).toEqual([...REGISTRY_AUTH_METHODS]);
     expect(defs["registryCredentialKind"]!["enum"]).toEqual([...REGISTRY_CREDENTIAL_KINDS]);
-    expect(defs["connectorTransport"]!["enum"]).toEqual([...CONNECTOR_TRANSPORTS]);
+    expect(defs["connectorTransport"]!["enum"]).toBeUndefined();
+    const pattern = new RegExp(defs["connectorTransport"]!["pattern"] as string);
+    for (const transport of CONNECTOR_TRANSPORTS) {
+      expect(pattern.test(transport)).toBe(true);
+    }
+    expect(pattern.test("not-a-transport")).toBe(false);
     expect(defs["supportTier"]!["enum"]).toEqual([...SUPPORT_TIERS]);
   });
 

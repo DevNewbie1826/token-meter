@@ -29,10 +29,10 @@ describe("app-owned provider union", () => {
     // Then
     expect(manifest.providers.map(({ id }) => id)).toEqual(expectedIds);
     expect(manifest.providers.find(({ id }) => id === "nekos")).toEqual({
-      id: "nekos", supportTier: "bestEffort", connectorTransport: "builtin-nekos",
+      id: "nekos", displayName: "Nekos Claude", supportTier: "bestEffort", connectorTransport: "builtin-nekos",
       authMethods: ["apiKey"], credentialKinds: ["apiKey"], productKind: "quota",
       sourceKind: "firstPartyApi", authorizationBasis: "apiKey", declaredUnit: "percent",
-      declaredWindows: ["3h", "daily", "weekly"], pollingPolicy: "notPolled",
+      declaredWindows: ["3h", "daily", "weekly"], pollingPolicy: "notPolled", loginFields: [],
     });
   });
 
