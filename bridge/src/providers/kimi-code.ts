@@ -342,9 +342,13 @@ const reader: UpstreamReader = {
       },
     });
     return report && {
-      limits: report.limits.map((limit) => limit.amount.limit === NO_LIMIT
-        ? { ...limit, amount: { unit: limit.amount.unit, ...(limit.amount.used === NO_LIMIT ? { usedFraction: 1 } : { remaining: limit.amount.remaining ?? 0 }) } }
-        : limit),
+      limits: report.limits.flatMap((limit) => {
+        const { unit, used, limit: cap, remaining } = limit.amount;
+        if (cap !== NO_LIMIT) return [limit];
+        if (used === NO_LIMIT) return [{ ...limit, amount: { unit, usedFraction: 1 } }];
+        // What is left could not be read: nothing to show.
+        return remaining === undefined ? [] : [{ ...limit, amount: { unit, remaining } }];
+      }),
     };
   },
 };

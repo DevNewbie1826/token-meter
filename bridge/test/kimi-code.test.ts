@@ -757,6 +757,12 @@ describe("kimiCodeAuth", () => {
 });
 
 describe("Kimi amount wire conformance", () => {
+  test("never says that nothing is left when it cannot read what is left", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { limit: 100, used: 20 }, limits: [{ detail: { remaining: "abc" } }, { detail: { remaining: null } }] } } });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher });
+    expect(response.report.windows.map(({ used, remaining }) => [used, remaining])).toEqual([[20, 80]]);
+  });
+
   test("shows a quota that names only what is left", async () => {
     const good = { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", remaining: "40" } };
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 }, limits: [good, { detail: { remaining: 3 } }] } } });
