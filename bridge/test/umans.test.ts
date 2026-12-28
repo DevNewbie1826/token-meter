@@ -236,15 +236,15 @@ describe("umansConnector", () => {
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps zero usable windows to malformedPayload", async () => {
+  test("maps zero usable windows to noData", async () => {
     const empty = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { plan: { display_name: "Code Max" } } },
     });
-    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("noData");
 
     const unused = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { limits: {}, usage: { tokens_in: 1 } } },
     });
-    expect((await bridgeErrorFrom(() => runFetch(unused))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runFetch(unused))).kind).toBe("noData");
   });
 });

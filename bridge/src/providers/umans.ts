@@ -21,7 +21,7 @@ import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
-import { BridgeError } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
 
 const PROVIDER_ID = "umans";
 const CONNECTOR_VERSION = "umans-1";
@@ -49,6 +49,10 @@ function cancelled(): never {
   throw new BridgeError("timeout", "Umans login cancelled");
 }
 
+function hasLimits({ limits }: Readonly<Record<string, unknown>>): boolean {
+  return limits !== undefined && !(isRecord(limits) && Object.keys(limits).length === 0);
+}
+
 export const umansConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
@@ -61,6 +65,7 @@ export const umansConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "Umans usage",
+      limitCall: () => ({ limit: "usage", problem: (answer) => (isRecord(answer) && !hasLimits(answer) ? "noData" : undefined) }),
     });
   },
 };
