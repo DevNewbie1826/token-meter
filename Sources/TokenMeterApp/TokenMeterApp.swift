@@ -42,7 +42,7 @@ extension TokenMeterApp {
     static func makeModel(scope: String) -> TokenMeterViewModel {
         let environment = ProcessInfo.processInfo.environment
         if environment["TOKEN_METER_QA_FIXTURE"] == "1" {
-            let fixtureBridge = NekosQAHost.bridge(environment: environment)
+            let fixtureBridge = ProviderQAHost.bridge(environment: environment)
             return TokenMeterViewModel(
                 bridge: fixtureBridge,
                 providerManagementStore: qaProviderManagementStore(scope: scope),
@@ -202,7 +202,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
         let qaHarnessRequested = environment["TOKEN_METER_QA_FIXTURE"] == "1"
             || environment["TOKEN_METER_QA_OPEN_SETTINGS"] == "1"
         if environment["TOKEN_METER_QA_OPEN_SETTINGS"] == "1" {
-            let fixtureBridge = NekosQAHost.bridge(environment: environment)
+            let fixtureBridge = ProviderQAHost.bridge(environment: environment)
             let model = TokenMeterApp.makeModel(scope: "settings")
             let showsLiveUsage = environment["TOKEN_METER_QA_LIVE_USAGE"] == "1"
             let presenter = managementWindow
@@ -211,7 +211,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
             // and comes to the front through the production presenter.
             presenter.show(model: model) {
                 if fixtureBridge != nil {
-                    AnyView(NekosQAHost(model: model, openManagement: openManagement))
+                    AnyView(ProviderQAHost(model: model, openManagement: openManagement))
                 } else if showsLiveUsage {
                     AnyView(KimiLiveAcceptanceHostView(model: model, openManagement: openManagement))
                 } else {
@@ -285,7 +285,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if qaHarnessRequested {
-            NekosQAHost.announceReady(environment: environment)
+            ProviderQAHost.announceReady(environment: environment)
             FileHandle.standardOutput.write(Data("TOKEN_METER_QA_READY\n".utf8))
         }
     }

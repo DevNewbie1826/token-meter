@@ -647,6 +647,37 @@ extension BridgeDecodingTests {
         }
     }
 
+    func testRawRatioAcceptsBandEdgeRounding() throws {
+        // Cursor summary rows: the wire share sits on a colour band while the
+        // used/limit ratio rounds a hair below it.
+        let cases: [(fraction: Double, severity: String, used: Double, limit: Double)] = [
+            (0.8, "warning", 0.04, 0.05),
+            (0.95, "critical", 43.842499999999994, 46.15),
+            (0.8, "warning", 79.99999999999999, 100),
+            (0.95, "critical", 94.99999999999999, 100),
+            (1, "exhausted", 99.99999999999999, 100),
+            (0.7999999999999999, "ok", 80, 100),
+        ]
+        for (fraction, severity, used, limit) in cases {
+            let data = try rawUsageResponseData(windows: [[
+                "id": "a", "unit": "requests", "used": used, "limit": limit,
+                "resolvedFraction": fraction, "severity": severity,
+            ]])
+            guard case let .report(report) = try UsageResponseDecoder().decode(data) else {
+                return XCTFail("expected band-edge report for \(fraction)")
+            }
+            XCTAssertEqual(report.limits.count, 1)
+            XCTAssertEqual(report.limits.first?.utilization.fraction, fraction)
+        }
+        let inconsistent = try rawUsageResponseData(windows: [[
+            "id": "a", "unit": "requests", "used": 0.04, "limit": 0.05,
+            "resolvedFraction": 0.8, "severity": "ok",
+        ]])
+        expectBridgeError(.malformedPayload("inconsistent severity")) {
+            _ = try UsageResponseDecoder().decode(inconsistent)
+        }
+    }
+
     func testRawInvalidNumericDomainsAndOverflowAreRejected() throws {
         for key in ["resolvedFraction", "used", "limit", "remaining", "remainingFraction", "resetCredits"] {
             for value: Any in [-1, NSNull(), true, "1"] {

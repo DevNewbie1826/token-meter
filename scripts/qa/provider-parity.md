@@ -11,7 +11,7 @@ swift test -j 4 -Xswiftc -DTOKEN_METER_QA --filter ProviderParityQAIntegrationTe
 swift test -j 4 --filter TokenMeterAppTests
 ./scripts/build-all.sh
 bash scripts/qa/build-capture-helper.sh
-.omo/build/TokenMeterAXDriver nekos-cleanup-test
+.omo/build/TokenMeterAXDriver qa-cleanup-test
 ./scripts/verify-bundle.sh
 ```
 
@@ -44,8 +44,7 @@ isolated implementation as parity. `provider-parity.sh` runs all of these:
 | xai-overage | credits HTTP500, real monthly fallback, monthly and on-demand120/100 ->120% |
 | zai-mixed | real key validation, four independent credits/tokens/requests windows at80/79.99/94.99/99.99% |
 | cursor-used | real key validation; used42.5 requests, no capacity or fraction |
-| opencode-12 | actual paste-key auth, raw rolling12% with separate rate-limited label; isolated stable installation metadata |
-| nekos | real key validation, five rows0/0/18.39/0/33.55%, native manual refresh |
+| opencode-12 | actual paste-key auth, raw rolling12% with separate rate-limited label; isolated stable installation metadata; native manual refresh |
 
 One scenario can be repeated in a fresh process:
 
@@ -58,8 +57,8 @@ One scenario can be repeated in a fresh process:
 Selectors are the production `provider-action-<id>` (Cursor key method uses
 `provider-action-cursor-apiKey`), `provider-field-<id>-apiKey`, `provider-save-<id>`,
 `provider-login-cancel-<id>`, `provider-prompt-<id>`, `provider-prompt-send-<id>`,
-`provider-management-button`, `token-meter-menu-panel`, and `provider-refresh-nekos`.
-Only `nekos-qa-refresh-count` is QA-owned: it observes actual model completions,
+`provider-management-button`, `token-meter-menu-panel`, and `provider-refresh-opencode-go`.
+Only `qa-refresh-count` is QA-owned: it observes actual model completions,
 never inserts report data. Data inputs are fresh in-memory UUIDs assigned to the
 secure field, then carried by BridgeClient over stdin, never argv/env/logs.
 Data rows require the presentation producer's production `quota-row-<limitId>`
@@ -119,5 +118,4 @@ QuotaRow display uses the same bands for every unit: 79.99% is ok, 94.99% is
 warning and 99.99% is critical.
 The compiled registration test and native AX labels assert this display
 policy; bridge tests independently assert wire severity. Neither channel is a
-production blocker or a reason to alter measurements. Nekos uses the normal current
-fixture, not the1e308 stress case. Offline proof is not GUI color or visual proof.
+production blocker or a reason to alter measurements. Offline proof is not GUI color or visual proof.
