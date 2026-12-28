@@ -338,6 +338,25 @@ describe("zaiConnector — quota mapping", () => {
     expect(response.report.windows[2]?.remaining).toBe(25);
   });
 
+  test("drops a remaining amount that contradicts used/limit and keeps the credit pair", async () => {
+    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: {
+      status: 200,
+      body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT", currentValue: 80, usage: 100, remaining: 30 }] } },
+    } });
+    const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toEqual([
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        resolvedFraction: 0.8,
+        severity: "warning",
+        used: 80,
+        limit: 100,
+      },
+    ]);
+  });
+
   test.each([
     [
       { currentValue: -1, usage: 100 },
@@ -375,18 +394,6 @@ describe("zaiConnector — quota mapping", () => {
       },
     ],
     [
-      { currentValue: 80, usage: 100, remaining: 30 },
-      {
-        id: "zai:credits:quota",
-        label: "ZAI Quota Credit Quota",
-        unit: "credits",
-        resolvedFraction: 0.8,
-        severity: "warning",
-        used: 80,
-        limit: 100,
-      },
-    ],
-    [
       { remaining: -1 },
       {
         id: "zai:credits:quota",
@@ -396,11 +403,14 @@ describe("zaiConnector — quota mapping", () => {
         remaining: -1,
       },
     ],
-  ] as const)("passes impossible credit amounts through for the app to count skipped: %j", async (amounts, expected) => {
+  ] as const)("emits impossible sole credit rows that the app decoder rejects: %j", async (amounts, expected) => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: {
       status: 200, body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT", ...amounts }] } },
     } });
     const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
+    // Each sole row fails UsageResponseDecoder.swift:314-443 (negative amount,
+    // zero limit, non-finite fraction or inconsistent severity), so the app
+    // throws rather than counting it skipped; a valid sibling produces a skip.
     expect(response.report.windows).toEqual([expected]);
   });
 
@@ -443,47 +453,10 @@ describe("zaiConnector — typed error paths", () => {
     expect(error.kind).toBe("missingCredential");
   });
 
-  test("maps 401 to authRequired", async () => {
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 401, body: { code: 401, msg: "unauthorized" } } });
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("authRequired");
-    expect(error.message).not.toContain(RAW_KEY);
-  });
-
-  test("maps 429 with Retry-After to rateLimited with retryAfterMs", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${QUOTA_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { code: 429, msg: "slow down" } },
-    });
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("rateLimited");
-    expect(error.retryAfterMs).toBe(30000);
-  });
-
   test("maps a non-JSON body to malformedPayload", async () => {
     const fetcher = async () => new Response("not-json{", { status: 200, headers: { "Content-Type": "application/json" } });
     const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
     expect(error.kind).toBe("malformedPayload");
-  });
-
-  test("maps a non-plan success:false envelope to malformedPayload without server text", async () => {
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: { success: false, code: 40001, msg: "bad key" } } });
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("malformedPayload");
-    expect(error.message).not.toContain("bad key");
-  });
-
-  test("maps an empty limits array to noData (no-usable-rows rule)", async () => {
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: { success: true, code: 200, data: { limits: [] } } } });
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("noData");
-  });
-
-  test("maps a network failure to transport", async () => {
-    const fetcher = async () => {
-      throw new TypeError("fetch failed");
-    };
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("transport");
   });
 
   test("maps an aborted request to timeout", async () => {

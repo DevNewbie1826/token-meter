@@ -10,16 +10,12 @@ const MODEL_USAGE_URL = "https://api.z.ai/api/monitor/usage/model-usage";
 const API_KEY = "zai-test-key";
 const OAUTH_ACCESS = "minted-id.minted-secret";
 
-/** Upstream makeCtx: quota payload plus the model-usage metadata answer. */
+/** Quota answer only: asking the unused model-usage address is an error. */
 function quotaFetcher(payload: unknown) {
   return mockFetcher([
     {
       when: (method, url) => method === "GET" && url === QUOTA_URL,
       respond: { status: 200, body: payload },
-    },
-    {
-      when: (method, url) => method === "GET" && url.startsWith(`${MODEL_USAGE_URL}?`),
-      respond: { status: 200, body: { success: true, data: {} } },
     },
   ]);
 }
@@ -120,7 +116,7 @@ describe("zai upstream answers after the switch", () => {
     ]);
   });
 
-  test("supports both api-key and oauth credentials, rejecting oauth rows with no access token", async () => {
+  test("supports api-key and oauth credentials and rejects an oauth credential with no access token", async () => {
     const apiKeyResponse = await readLimits([
       { type: "TOKENS_LIMIT", percentage: 82, nextResetTime: 1782656863894, unit: 3, number: 5 },
     ]);
@@ -207,7 +203,9 @@ describe("zai upstream answers after the switch", () => {
         limit: 60000,
       },
     ]);
-    expect(Object.keys(response.report)).not.toContain("planType");
+    const wire = JSON.stringify(response);
+    expect(wire).not.toContain('"level"');
+    expect(wire).not.toContain('"pro"');
   });
 
   test("falls back to the rounded percentage when the credit meter omits absolutes", async () => {
@@ -273,7 +271,7 @@ describe("zai upstream answers after the switch", () => {
     ]);
   });
 
-  test("reports a remaining-only row at 100% as exhausted and ranks it above a lighter row in its window", async () => {
+  test("keeps a 100% remaining-only credit row in input order beside a lighter token row in the same window", async () => {
     const response = await readLimits([
       { type: "TOKENS_LIMIT", percentage: 10, unit: 3, number: 5 },
       { type: "CREDIT_LIMIT", remaining: 0, percentage: 100, unit: 3, number: 5 },
@@ -306,7 +304,7 @@ describe("zai upstream answers after the switch", () => {
     ]);
   });
 
-  test("keeps one ranked limit per window when tokens and credits meters coexist", async () => {
+  test("keeps token and credit limits for the same window as independent rows in input order", async () => {
     const response = await readLimits([
       { type: "TOKENS_LIMIT", percentage: 82, nextResetTime: 1787804173065, unit: 3, number: 5 },
       { type: "CREDIT_LIMIT", usage: 12000, currentValue: 1438, percentage: 11, unit: 3, number: 5 },
@@ -413,6 +411,7 @@ describe("zai upstream connector errors and multi-call answers", () => {
     );
     expect(error.kind).toBe("rateLimited");
     expect(error.retryAfterMs).toBe(30_000);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
   });
 
   test("never asks the extra address, so its failure cannot touch the limits", async () => {
@@ -443,25 +442,7 @@ describe("zai upstream connector errors and multi-call answers", () => {
         resetsAtMs: 1782656863894,
       },
     ]);
-    expect(fetcher.calls).toHaveLength(1);
-  });
-
-  test("reports a failed quota call with a successful model-usage answer as the quota status", async () => {
-    const fetcher = mockFetcher([
-      {
-        when: (method, url) => method === "GET" && url === QUOTA_URL,
-        respond: { status: 429, headers: { "retry-after": "30" }, body: { code: 429, msg: "slow down" } },
-      },
-      {
-        when: (method, url) => method === "GET" && url.startsWith(`${MODEL_USAGE_URL}?`),
-        respond: { status: 200, body: { success: true, data: {} } },
-      },
-    ]);
-    const error = await bridgeErrorFrom(() =>
-      zaiConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-    );
-    expect(error.kind).toBe("rateLimited");
-    expect(error.retryAfterMs).toBe(30_000);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
   });
 
   test("names a non-plan success:false answer as unreadable without server text", async () => {
