@@ -2,8 +2,6 @@
  * Post-switch contract for the GitHub Copilot quota reader: every upstream
  * answer in bridge/upstream/answers/github-copilot-usage.test.ts.txt (25
  * scenarios), read through the public connector entry the helper uses.
- * The shared upstream-to-wire adapter is not built yet; these tests state the
- * result after the switch and fail until stage 2 wires the unchanged reader.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -17,7 +15,7 @@ import type {
   UsageWindow,
 } from "../src/protocol";
 import type { Fetcher } from "../src/connectors/provider-http";
-import { buildUsageRequest } from "./helpers";
+import { buildUsageRequest, mockFetcher } from "./helpers";
 
 const NOW_MS = 1787011200500;
 const STATIC_TOKEN = "gh-test";
@@ -311,8 +309,8 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
     const fetcher = endpointFetch({ billing: 200, billingBody: billingPayload([item]), internal: 404 });
     const response = await fetchWith(API_KEY_CREDENTIAL, fetcher);
     expect(windowById(response, id)).toEqual(expected);
-    expect(response.report.productKind).toBe("quota");
-    expect(response.report.sourceKind).toBe("privateApi");
+    expect(response.report.productKind).toBe("billingUsage");
+    expect(response.report.sourceKind).toBe("documentedApi");
     expect(response.report.connectorVersion).toBe("github-copilot-1");
     expectNoSecretInResponse(response, [STATIC_TOKEN]);
   });
@@ -369,7 +367,7 @@ describe("github-copilot post-switch — upstream auth rejection answers", () =>
   ];
 
   test.each(allRejectCases)(
-    "throws a typed error for %s when every attempted endpoint rejects the token",
+    "throws a typed error for %s when every usage address rejects the token",
     async (_name, credential, outcomes, kind, expectedUrls) => {
       const fetcher = endpointFetch(outcomes);
       await expectKind(fetchWith(credential, fetcher), kind, secretsFor(credential));
@@ -384,7 +382,7 @@ describe("github-copilot post-switch — upstream auth rejection answers", () =>
       { billing: 403, internal: 200 },
       [USER_URL, BILLING_URL, QUOTA_URL],
     ],
-    ["oauth user 401 internal 200", OAUTH_CREDENTIAL, { user: 401, internal: 200 }, [QUOTA_URL, USER_URL]],
+    ["oauth user 401 internal 200", OAUTH_CREDENTIAL, { user: 401, internal: 200 }, [QUOTA_URL]],
   ];
 
   test.each(siblingCases)("keeps the report when a sibling endpoint rejects (%s)", async (_name, credential, outcomes, expectedUrls) => {
@@ -546,25 +544,19 @@ describe("github-copilot post-switch — upstream quota snapshot unit answers", 
     expectNoSecretInResponse(response, [OAUTH_TOKEN]);
   });
 
-  test("sends the upstream quota headers and the best-effort oauth login lookup", async () => {
+  test("sends the upstream quota headers and asks nothing else with an oauth login", async () => {
     const fetcher = endpointFetch({ internal: 200, internalBody: tokenBilled });
     await fetchWith(OAUTH_CREDENTIAL, fetcher);
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${QUOTA_URL}`,
-      `GET ${USER_URL}`,
     ]);
-    const [quotaCall, userCall] = fetcher.calls;
-    if (!quotaCall || !userCall) throw new Error("expected quota and /user calls");
+    const [quotaCall] = fetcher.calls;
+    if (!quotaCall) throw new Error("expected a quota call");
     expect(headerRecord(quotaCall)).toEqual({
       accept: "application/json",
       authorization: `Bearer ${OAUTH_TOKEN}`,
       "content-type": "application/json",
       "user-agent": "copilot/1.0.82",
-    });
-    expect(headerRecord(userCall)).toEqual({
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${OAUTH_TOKEN}`,
-      "x-github-api-version": "2022-11-28",
     });
   });
 });
@@ -594,5 +586,22 @@ describe("github-copilot post-switch — preserved deadline", () => {
       secretsFor(OAUTH_CREDENTIAL),
     );
     expect(seen).toBeInstanceOf(AbortSignal);
+  });
+
+  test("a billing answer without a measured use is not a use of 0", async () => {
+    const model = { product: "Copilot", sku: "Copilot AI Credits", model: "grok-4.6", unitType: "ai-credits", grossQuantity: 1125, limit: 1500 };
+    const items = async (usageItems: unknown[]) => {
+      const fetcher = mockFetcher({
+        [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
+        [`GET ${BILLING_URL}`]: { status: 200, body: { timePeriod: { year: 2026, month: 10 }, user: "octocat", usageItems } },
+        [`GET ${QUOTA_URL}`]: { status: 200, body: { quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 100, percent_remaining: 33, unlimited: false } } } },
+      });
+      const { report } = await fetchWith(API_KEY_CREDENTIAL, fetcher);
+      return [report.productKind, ...report.windows.map(({ id, used }) => `${id} ${used}`)];
+    };
+    expect(await items([])).toEqual(["quota", "copilot:premium 200"]);
+    expect(await items([{ sku: "Copilot Premium Request" }])).toEqual(["quota", "copilot:premium 200"]);
+    expect(await items([model])).toEqual(["billingUsage", "copilot:model:grok-4.6 1125"]);
+    expect(await items([{ sku: "Copilot Premium Request", netQuantity: 45 }])).toEqual(["billingUsage", "copilot:premium 45"]);
   });
 });

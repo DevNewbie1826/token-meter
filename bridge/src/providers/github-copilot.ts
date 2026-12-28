@@ -80,16 +80,45 @@ function limitCallFor(kind: BridgeCredential["kind"]): (url: string) => LimitCal
   };
 }
 
-/** Upstream lists an unlimited quota as a row without amounts. There is no limit to show. */
-const reader: UpstreamReader = {
-  id: githubCopilotUsageProvider.id,
-  async fetchUsage(params, context) {
-    const report = await githubCopilotUsageProvider.fetchUsage(params, context);
-    return report && {
-      limits: report.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined),
-    };
-  },
-};
+/** Usage of the current month as the billing address states it, gross or net. */
+function measuredItems(answer: unknown): Readonly<Record<string, unknown>>[] {
+  if (!isRecord(answer) || !Array.isArray(answer["usageItems"])) return [];
+  return answer["usageItems"].flatMap((item: unknown) => {
+    if (!isRecord(item)) return [];
+    const grossQuantity = [item["grossQuantity"], item["netQuantity"]].find((value) => typeof value === "number" && Number.isFinite(value));
+    return grossQuantity === undefined ? [] : [{ sku: "Copilot Premium Request", ...item, grossQuantity }];
+  });
+}
+
+/**
+ * The upstream reader takes a billing answer without any measured item for a
+ * use of 0 and leaves the other address out. It gets such an answer as a
+ * refusal. An unlimited quota is a row without amounts: no limit to show.
+ */
+function copilotReader(onBilling: () => void): UpstreamReader {
+  return {
+    id: githubCopilotUsageProvider.id,
+    async fetchUsage(params, context) {
+      let premium = true;
+      const report = await githubCopilotUsageProvider.fetchUsage(params, {
+        fetch: async (target, init) => {
+          const response = await context.fetch(target, init);
+          if (!response.ok || !String(target).includes("/settings/billing/")) return response;
+          const answer: unknown = await response.clone().json().catch(() => undefined);
+          const usageItems = measuredItems(answer);
+          if (!isRecord(answer) || usageItems.length === 0) return new Response(null, { status: 404 });
+          premium = usageItems.some(({ sku }) => String(sku).includes("Premium"));
+          onBilling();
+          return Response.json({ ...answer, timePeriod: answer["timePeriod"] ?? {}, usageItems });
+        },
+      });
+      return report && {
+        limits: report.limits.filter(({ id, amount }) => (premium || id !== "copilot:premium")
+          && (amount.used !== undefined || amount.limit !== undefined)),
+      };
+    },
+  };
+}
 
 function oauthRequest(request: BridgeRequest, credential: OAuthCredential): {
   readonly request: BridgeRequest;
@@ -122,8 +151,9 @@ export const githubCopilotConnector: ConnectorModule = {
       throw new BridgeError("missingCredential", "github-copilot usage requires a credential");
     }
     const oauth = credential.kind === "oauth" ? oauthRequest(input.request, credential) : undefined;
-    return await fetchUpstreamUsage({
-      reader,
+    let billing = false;
+    const response = await fetchUpstreamUsage({
+      reader: copilotReader(() => { billing = true; }),
       request: oauth?.request ?? input.request,
       fetcher: input.fetcher,
       nowMs: input.nowMs,
@@ -133,6 +163,10 @@ export const githubCopilotConnector: ConnectorModule = {
       ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
       limitCall: limitCallFor(credential.kind),
     });
+    // What was used in a month is not a quota.
+    return billing
+      ? { ...response, report: { ...response.report, productKind: "billingUsage", sourceKind: "documentedApi" } }
+      : response;
   },
 };
 

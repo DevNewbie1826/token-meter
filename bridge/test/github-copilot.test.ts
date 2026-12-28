@@ -196,8 +196,8 @@ describe("githubCopilotConnector", () => {
 
     expect(response.status).toBe("ok");
     expect(response.providerId).toBe("github-copilot");
-    expect(response.report.productKind).toBe("quota");
-    expect(response.report.sourceKind).toBe("privateApi");
+    expect(response.report.productKind).toBe("billingUsage");
+    expect(response.report.sourceKind).toBe("documentedApi");
     expect(response.report.connectorVersion).toBe("github-copilot-1");
     expect(response.report.windows).toEqual([
       {
@@ -234,8 +234,8 @@ describe("githubCopilotConnector", () => {
       nowMs: NOW_MS,
     });
     expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, BILLING_URL]);
-    expect(response.report.productKind).toBe("quota");
-    expect(response.report.sourceKind).toBe("privateApi");
+    expect(response.report.productKind).toBe("billingUsage");
+    expect(response.report.sourceKind).toBe("documentedApi");
     expect(response.report.windows[0]?.id).toBe("copilot:premium");
     expectNoModelFields(response);
   });
@@ -356,7 +356,6 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${QUOTA_URL}`,
-      `GET ${USER_URL}`,
     ]);
     const headers = new Headers(fetcher.calls[0]?.init.headers);
     // OMP fetchInternalUsage: the GitHub token (refresh ?? access) rides Bearer
@@ -556,13 +555,11 @@ describe("Copilot compatibility controls", () => {
         ? "http://api.ghe.corp.example" : "https://api.ghe.corp.example";
       const fetcher = mockFetcher({
         [`GET ${expectedBase}/copilot_internal/user`]: { status: 200, body: QUOTA_BODY },
-        [`GET ${expectedBase}/user`]: { status: 200, body: { login: "octocat" } },
       });
       const credential = oauthCredential({ clientId: OLD_CLIENT_ID, expiresAtMs: 1, identity: { enterpriseUrl } });
       const response = await githubCopilotConnector.fetchUsage({ request: usageRequest({ credential }), fetcher, nowMs: NOW_MS });
       expect(fetcher.calls.map((call) => call.url)).toEqual([
         `${expectedBase}/copilot_internal/user`,
-        `${expectedBase}/user`,
       ]);
       expect(new Headers(fetcher.calls[0]?.init.headers).get("authorization")).toBe(`Bearer ${credential.oauth.refresh}`);
       expect(response.refreshedCredential).toBeUndefined();
@@ -577,7 +574,7 @@ describe("Copilot compatibility controls", () => {
       [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
     });
     const response = await githubCopilotConnector.fetchUsage({ request: usageRequest({ credential }), fetcher, nowMs: NOW_MS });
-    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
     expect(new Headers(fetcher.calls[0]?.init.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(response.refreshedCredential).toBeUndefined();
   });
