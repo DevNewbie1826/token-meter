@@ -287,6 +287,12 @@ struct ProviderQuotaCard: Identifiable {
     let skippedLimits: Int
     let freshness: QuotaFreshness?
     let error: BridgeServiceError?
+    /// When the last successful report was fetched, kept across failures.
+    let lastSuccessAtMs: Int64?
+    /// When the coordinator will next fetch (a 429 deadline for rate limits).
+    let nextRefreshAtMs: Int64?
+    /// Absolute clock time named by a 429, when the account is rate limited.
+    let rateLimitUntilMs: Int64?
     /// Distinguishes an actual zero-window report from an account that has
     /// not been manually fetched yet.
     let hasUsageReport: Bool
@@ -305,6 +311,9 @@ struct ProviderQuotaCard: Identifiable {
         skippedLimits: Int = 0,
         freshness: QuotaFreshness?,
         error: BridgeServiceError?,
+        lastSuccessAtMs: Int64? = nil,
+        nextRefreshAtMs: Int64? = nil,
+        rateLimitUntilMs: Int64? = nil,
         hasUsageReport: Bool = false
     ) {
         self.provider = provider
@@ -314,6 +323,9 @@ struct ProviderQuotaCard: Identifiable {
         self.skippedLimits = skippedLimits
         self.freshness = freshness
         self.error = error
+        self.lastSuccessAtMs = lastSuccessAtMs
+        self.nextRefreshAtMs = nextRefreshAtMs
+        self.rateLimitUntilMs = rateLimitUntilMs
         self.hasUsageReport = hasUsageReport
     }
 }

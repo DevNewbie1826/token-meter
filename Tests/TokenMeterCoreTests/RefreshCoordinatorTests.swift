@@ -361,6 +361,64 @@ final class RefreshCoordinatorTests: XCTestCase {
         XCTAssertNil(state.error)
     }
 
+    // MARK: - Removal during a fetch
+
+    func testRemovedAccountNeverCommitsItsInFlightAnswer() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script
+        )
+        let report = makeReport(limits: [
+            makeLimit(limitId: "fixture:5h", unit: .requests, fraction: 0.2),
+        ])
+        await script.enqueue(.report(report))
+        await script.holdSubsequentCalls()
+
+        async let refresh = coordinator.refreshNow(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        let started = await script.waitForCallCount(1)
+        XCTAssertTrue(started)
+
+        await coordinator.remove(key: key)
+        await script.releaseHeldCalls()
+        let snapshot = await refresh
+
+        XCTAssertEqual(snapshot.rows, [])
+        XCTAssertNil(snapshot.freshness)
+        XCTAssertNil(snapshot.error)
+        let state = await coordinator.snapshot(for: key)
+        XCTAssertNil(state, "a removed account leaves no state behind")
+        let due = await coordinator.nextDueMs(for: key)
+        XCTAssertNil(due)
+    }
+
+    func testGlobalNextDueIsTheEarliestLiveAccountDeadline() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script
+        )
+        let other = AccountKey(providerId: "other", accountRef: testAccountRef)
+        await script.enqueue(.report(makeReport(limits: [])))
+        await script.enqueue(.report(makeReport(providerId: "other", connectorId: "other", limits: [])))
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        clock.advance(byMilliseconds: 1_000)
+        _ = await coordinator.refreshNow(key: other, connectorId: "other", credentialRevision: 1)
+
+        let firstDue = await coordinator.nextDueMs(for: key)
+        let secondDue = await coordinator.nextDueMs(for: other)
+        XCTAssertEqual(firstDue, testNowMs + 900_000)
+        XCTAssertEqual(secondDue, testNowMs + 1_000 + 900_000)
+        let earliest = await coordinator.nextDueMs()
+        XCTAssertEqual(earliest, firstDue)
+    }
+
     // MARK: - Unknown accounts
 
     func testSnapshotForUntouchedAccountIsNil() async {

@@ -55,6 +55,8 @@ public struct FetchJob: Equatable, Sendable {
 
 public enum FetchOutcome: Equatable, Sendable {
     case report(UsageReport)
+    /// A complete report arrived but persisting its rotated credential failed.
+    case reportWithError(UsageReport, BridgeServiceError)
     case failed(BridgeServiceError)
 }
 
@@ -95,6 +97,7 @@ public actor RefreshCoordinator {
     private let projector = QuotaProjector()
     private var states: [AccountKey: AccountState] = [:]
     private var flights: [AccountKey: Task<AccountSnapshot, Never>] = [:]
+    private var flightIDs: [AccountKey: UUID] = [:]
 
     public init(
         clock: WallClock,
@@ -166,11 +169,35 @@ public actor RefreshCoordinator {
         states[key]?.dueAtMs
     }
 
+    /// Earliest refresh deadline across every live account, if any.
+    public func nextDueMs() -> Int64? {
+        states.values.compactMap(\.dueAtMs).min()
+    }
+
+    /// Fetch time of the current last-good report, when one is retained.
+    public func lastSuccessAtMs(for key: AccountKey) -> Int64? {
+        states[key]?.lastGood?.fetchedAtMs
+    }
+
     /// Current projected state for the account at the injected clock time,
     /// or nil for an account the coordinator has never touched.
     public func snapshot(for key: AccountKey) -> AccountSnapshot? {
         guard let state = states[key] else { return nil }
         return snapshot(of: state, key: key)
+    }
+
+    /// Forgets an account and cancels any fetch it has in flight. The
+    /// cancelled fetch cannot commit its answer back into a new state.
+    public func remove(key: AccountKey) {
+        flightIDs.removeValue(forKey: key)
+        flights[key]?.cancel()
+        flights.removeValue(forKey: key)
+        states.removeValue(forKey: key)
+    }
+
+    /// Cancels every in-flight fetch, for app termination.
+    public func cancelAllFlights() {
+        flights.values.forEach { $0.cancel() }
     }
 
     // MARK: - Flights
@@ -182,6 +209,8 @@ public actor RefreshCoordinator {
     ) -> Task<AccountSnapshot, Never> {
         let job = FetchJob(accountKey: key, connectorId: connectorId, credentialRevision: credentialRevision)
         let fetcher = self.fetcher
+        let flightID = UUID()
+        if states[key] == nil { states[key] = AccountState() }
         let task = Task.detached(priority: .utility) { [weak self] () -> AccountSnapshot in
             let outcome = await fetcher(job)
             guard let self else {
@@ -193,8 +222,14 @@ public actor RefreshCoordinator {
                     error: nil
                 )
             }
-            return await self.commit(outcome: outcome, key: key, credentialRevision: credentialRevision)
+            return await self.commit(
+                outcome: outcome,
+                key: key,
+                credentialRevision: credentialRevision,
+                flightID: flightID
+            )
         }
+        flightIDs[key] = flightID
         flights[key] = task
         return task
     }
@@ -202,18 +237,37 @@ public actor RefreshCoordinator {
     private func commit(
         outcome: FetchOutcome,
         key: AccountKey,
-        credentialRevision: Int
+        credentialRevision: Int,
+        flightID: UUID
     ) -> AccountSnapshot {
         let now = clock.nowMs()
-        var state = states[key] ?? AccountState()
+        guard flightIDs[key] == flightID, var state = states[key] else {
+            return AccountSnapshot(
+                providerId: key.providerId,
+                accountRef: key.accountRef,
+                rows: [],
+                freshness: nil,
+                error: nil
+            )
+        }
         defer {
-            states[key] = state
-            flights[key] = nil
+            if flightIDs[key] == flightID {
+                states[key] = state
+                flights[key] = nil
+                flightIDs[key] = nil
+            }
         }
         switch outcome {
         case .report(let report):
             state.lastGood = report
             state.pendingError = nil
+            state.consecutiveTransientFailures = 0
+            state.suspendedCredentialRevision = nil
+            state.dueAtMs = now + Self.jitteredIntervalMs(jitter: jitter)
+            state.dueKind = .scheduled
+        case .reportWithError(let report, let error):
+            state.lastGood = report
+            state.pendingError = error
             state.consecutiveTransientFailures = 0
             state.suspendedCredentialRevision = nil
             state.dueAtMs = now + Self.jitteredIntervalMs(jitter: jitter)

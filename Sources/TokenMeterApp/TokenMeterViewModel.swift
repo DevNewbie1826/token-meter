@@ -10,6 +10,7 @@ final class TokenMeterViewModel: ObservableObject {
     @Published private(set) var cards: [ProviderQuotaCard] = []
     @Published private(set) var authenticationProgress: [String: ProviderAuthenticationProgress] = [:]
     @Published private(set) var authenticationErrors: [String: BridgeServiceError] = [:]
+    @Published private(set) var refreshingAccountKeys: Set<AccountKey> = []
     @Published private(set) var refreshingProviderIDs: Set<String> = []
     @Published var managementError: String?
     /// Called when a login that sent the user to the browser has ended, unless
@@ -36,19 +37,31 @@ final class TokenMeterViewModel: ObservableObject {
     private let bridge: BridgeServing
     private let providerManagementStore: ProviderManagementStore?
     private let clock: WallClock
+    private let jitter: JitterSource
     private let openURL: (URL) -> Void
     private var accountsByProvider: [String: RegisteredProviderAccount] = [:]
-    private var lastReportsByProvider: [String: UsageReport] = [:]
+    private var credentialOverrides: [AccountKey: BridgeCredential] = [:]
+    private var refreshCallCounts: [AccountKey: Int] = [:]
     private var activeLogins: [String: ActiveLogin] = [:]
-    private var openFetches: [UUID: Task<UsageResponse, Never>] = [:]
     private var openOperations = 0
     private(set) var isQuitting = false
+
+    /// The single owner of due times, single-flight and backoff.
+    private lazy var refreshCoordinator = RefreshCoordinator(
+        clock: clock,
+        jitter: jitter,
+        fetcher: { [weak self] job in
+            guard let self else { return .failed(.internalError("model unavailable")) }
+            return await self.performFetch(job)
+        }
+    )
 
     init(
         credentialStore: CredentialStoreProtocol? = nil,
         bridge: BridgeServing? = nil,
         providerManagementStore: ProviderManagementStore? = nil,
         clock: WallClock = SystemWallClock(),
+        jitter: JitterSource = SystemJitterSource(),
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
     ) {
         self.credentialStore = credentialStore
@@ -56,6 +69,7 @@ final class TokenMeterViewModel: ObservableObject {
             ?? AuthFileCredentialStore()
         self.providerManagementStore = providerManagementStore
         self.clock = clock
+        self.jitter = jitter
         self.openURL = openURL
         if let bridge {
             self.bridge = bridge
@@ -208,15 +222,35 @@ final class TokenMeterViewModel: ObservableObject {
               let provider = catalog.providers.first(where: { $0.id == providerId }),
               let account = accountsByProvider[providerId]
         else { return }
+        let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
+        if let credentialOverride {
+            credentialOverrides[key] = credentialOverride
+        }
+        openOperations += 1
+        defer { openOperations -= 1 }
+        _ = await refreshCoordinator.refreshNow(
+            key: key,
+            connectorId: provider.id,
+            credentialRevision: account.credentialRevision
+        )
+        await updateCard(for: key)
+    }
+
+    /// One actual fetch, run only through the coordinator's fetcher.
+    private func performFetch(_ job: FetchJob) async -> FetchOutcome {
+        let key = job.accountKey
+        guard !isQuitting,
+              let provider = catalog.providers.first(where: { $0.id == key.providerId }),
+              let account = accountsByProvider[key.providerId],
+              account.accountRef == key.accountRef
+        else { return .failed(.missingCredential) }
 
         openOperations += 1
         defer { openOperations -= 1 }
-        refreshingProviderIDs.insert(providerId)
-        defer { refreshingProviderIDs.remove(providerId) }
 
         let credential: BridgeCredential
-        if let credentialOverride {
-            credential = credentialOverride
+        if let override = credentialOverrides.removeValue(forKey: key) {
+            credential = override
         } else {
             do {
                 if let loaded = try credentialStore.load(for: account.accountRef) {
@@ -227,16 +261,10 @@ final class TokenMeterViewModel: ObservableObject {
                     // honest `{none}` state for the local transports.
                     credential = .none
                 } else {
-                    publishFailure(.missingCredential, provider: provider, account: account)
-                    return
+                    return .failed(.missingCredential)
                 }
             } catch {
-                publishFailure(
-                    .dependency("로그인 파일을 못 읽었어요"),
-                    provider: provider,
-                    account: account
-                )
-                return
+                return .failed(.dependency("로그인 파일을 못 읽었어요"))
             }
         }
 
@@ -251,17 +279,16 @@ final class TokenMeterViewModel: ObservableObject {
             deadlineAtMs: requestedAtMs + Self.requestTimeoutMs,
             credential: credential
         )
-
-        let fetchID = UUID()
+        beginRefreshing(key)
+        defer { endRefreshing(key) }
         let storeRotation: @Sendable (BridgeCredential) async -> Void = { [weak self] credential in
             await self?.persistRefreshedCredential(credential, provider: provider, account: account)
         }
-        let fetch = Task { [bridge] in
-            await bridge.fetchUsage(request, onRotation: storeRotation)
+        let response = await bridge.fetchUsage(request, onRotation: storeRotation)
+        guard accountsByProvider[key.providerId]?.accountRef == key.accountRef else {
+            // An account removed while its fetch was running stays removed.
+            return .failed(.missingCredential)
         }
-        openFetches[fetchID] = fetch
-        let response = await fetch.value
-        openFetches.removeValue(forKey: fetchID)
         switch response {
         case .failure(let error):
             // A rotated credential is persisted before the error is shown,
@@ -271,45 +298,23 @@ final class TokenMeterViewModel: ObservableObject {
                 provider: provider,
                 account: account
             ) ?? error.underlyingError
-            publishFailure(displayError, provider: provider, account: account)
-
+            return .failed(displayError)
         case .report(let report):
             guard report.providerId == provider.id,
                   report.connectorId == provider.id,
                   report.accountRef == account.accountRef
             else {
-                publishFailure(
-                    .invalidProtocol("usage response correlation mismatch"),
-                    provider: provider,
-                    account: account
-                )
-                return
+                return .failed(.invalidProtocol("usage response correlation mismatch"))
             }
-
-            let projectionError = persistRefreshedCredential(
+            let writebackError = persistRefreshedCredential(
                 report.refreshedCredential,
                 provider: provider,
                 account: account
             )
-            let currentAccount = accountsByProvider[provider.id] ?? account
-
-            lastReportsByProvider[provider.id] = report
-            let snapshot = QuotaProjector().project(
-                AccountSnapshotInput(
-                    providerId: provider.id,
-                    accountRef: account.accountRef,
-                    current: report,
-                    currentFetchedAtMs: report.fetchedAtMs,
-                    pendingError: projectionError
-                ),
-                nowMs: clock.nowMs()
-            )
-            publishCard(
-                snapshot: snapshot,
-                provider: provider,
-                account: currentAccount,
-                hasUsageReport: true
-            )
+            if let writebackError {
+                return .reportWithError(report, writebackError)
+            }
+            return .report(report)
         }
     }
 
@@ -321,6 +326,7 @@ final class TokenMeterViewModel: ObservableObject {
             managementError = nil
             return
         }
+        let key = AccountKey(providerId: providerId, accountRef: account.accountRef)
 
         do {
             try credentialStore.delete(for: account.accountRef)
@@ -329,15 +335,25 @@ final class TokenMeterViewModel: ObservableObject {
                 accountRef: account.accountRef
             )
             accountsByProvider.removeValue(forKey: providerId)
-            lastReportsByProvider.removeValue(forKey: providerId)
             registeredProviderIDs.remove(providerId)
             cards.removeAll { $0.provider.id == providerId }
             authenticationErrors.removeValue(forKey: providerId)
             authenticationProgress.removeValue(forKey: providerId)
+            credentialOverrides.removeValue(forKey: key)
+            refreshCallCounts.removeValue(forKey: key)
+            refreshingAccountKeys.remove(key)
+            refreshingProviderIDs = Set(refreshingAccountKeys.map(\.providerId))
             managementError = nil
+            Task { [weak self] in
+                await self?.forgetCoordinatorAccount(key)
+            }
         } catch {
             managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
         }
+    }
+
+    private func forgetCoordinatorAccount(_ key: AccountKey) async {
+        await refreshCoordinator.remove(key: key)
     }
 
     // MARK: - Quit
@@ -349,7 +365,6 @@ final class TokenMeterViewModel: ObservableObject {
         isQuitting = true
         stopAutomaticRefresh()
         activeLogins.values.forEach { $0.session.cancel() }
-        openFetches.values.forEach { $0.cancel() }
     }
 
     /// Waits until the answers the helpers had already given are stored. A
@@ -357,6 +372,7 @@ final class TokenMeterViewModel: ObservableObject {
     /// seconds is only for the case that this fails.
     func endOpenOperations() async {
         beginQuitting()
+        await refreshCoordinator.cancelAllFlights()
         for _ in 0..<250 where hasOpenOperations {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -397,24 +413,40 @@ final class TokenMeterViewModel: ObservableObject {
     /// deadlines, so each tick refreshes every eligible provider rather
     /// than only due ones.
     private func refreshDueProviders() {
-        for providerId in registeredProviderIDs {
-            guard catalog.providers.contains(where: { $0.id == providerId }),
-                  !refreshingProviderIDs.contains(providerId)
-            else { continue }
-            Task { [weak self] in
-                await self?.refresh(providerId: providerId)
-            }
+        Task { [weak self] in
+            await self?.refreshDueAccounts()
         }
     }
 
-    func errorText(_ error: BridgeServiceError) -> String {
+    /// Scheduled refresh: only accounts the coordinator says are due.
+    func refreshDueAccounts() async {
+        guard !isQuitting else { return }
+        for provider in catalog.providers {
+            guard let account = accountsByProvider[provider.id] else { continue }
+            let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
+            _ = await refreshCoordinator.refreshIfDue(
+                key: key,
+                connectorId: provider.id,
+                credentialRevision: account.credentialRevision
+            )
+            await updateCard(for: key)
+        }
+    }
+
+    func errorText(
+        _ error: BridgeServiceError,
+        rateLimitUntilMs: Int64? = nil
+    ) -> String {
         switch error {
         case .missingCredential, .authRequired:
-            "인증이 필요합니다."
+            "인증이 필요합니다. 다시 로그인해 주세요."
         case .permissionDenied:
             "사용량 조회 권한이 없습니다."
         case let .rateLimited(retryAfterMs):
-            retryAfterMs == nil
+            if let rateLimitUntilMs {
+                return "요청 한도에 도달했습니다. \(clockText(rateLimitUntilMs))까지 요청하지 않습니다."
+            }
+            return retryAfterMs == nil
                 ? "요청 한도에 도달했습니다."
                 : "요청 한도에 도달했습니다. 잠시 후 다시 시도합니다."
         case .noData:
@@ -425,6 +457,19 @@ final class TokenMeterViewModel: ObservableObject {
             error.wireMessage ?? "요청을 완료하지 못했습니다."
         }
     }
+
+    /// Short local clock text for a moment, such as a 429 retry time.
+    func clockText(_ milliseconds: Int64) -> String {
+        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
+        return Self.clockFormatter.string(from: date)
+    }
+
+    private static let clockFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
 
     // MARK: - Bridge login
 
@@ -703,47 +748,48 @@ final class TokenMeterViewModel: ObservableObject {
         ))
     }
 
-    private func publishFailure(
-        _ error: BridgeServiceError,
-        provider: ProviderCapability,
-        account: RegisteredProviderAccount
-    ) {
-        let report = lastReportsByProvider[provider.id]
-        let snapshot = QuotaProjector().project(
-            AccountSnapshotInput(
-                providerId: provider.id,
-                accountRef: account.accountRef,
-                current: report,
-                currentFetchedAtMs: report?.fetchedAtMs,
-                pendingError: error
-            ),
-            nowMs: clock.nowMs()
-        )
-        publishCard(
-            snapshot: snapshot,
-            provider: provider,
-            account: account,
-            hasUsageReport: report != nil
-        )
+    private func beginRefreshing(_ key: AccountKey) {
+        refreshCallCounts[key, default: 0] += 1
+        refreshingAccountKeys.insert(key)
+        refreshingProviderIDs = Set(refreshingAccountKeys.map(\.providerId))
     }
 
-    private func publishCard(
-        snapshot: AccountSnapshot,
-        provider: ProviderCapability,
-        account: RegisteredProviderAccount,
-        hasUsageReport: Bool
-    ) {
+    private func endRefreshing(_ key: AccountKey) {
+        let remaining = (refreshCallCounts[key] ?? 1) - 1
+        if remaining <= 0 {
+            refreshCallCounts.removeValue(forKey: key)
+            refreshingAccountKeys.remove(key)
+        } else {
+            refreshCallCounts[key] = remaining
+        }
+        refreshingProviderIDs = Set(refreshingAccountKeys.map(\.providerId))
+    }
+
+    /// Re-reads the coordinator's projected state for one account at the
+    /// current clock time and publishes its card.
+    private func updateCard(for key: AccountKey) async {
+        guard let account = accountsByProvider[key.providerId],
+              account.accountRef == key.accountRef,
+              let provider = catalog.providers.first(where: { $0.id == key.providerId })
+        else { return }
+        guard let snapshot = await refreshCoordinator.snapshot(for: key) else { return }
+        let lastSuccess = await refreshCoordinator.lastSuccessAtMs(for: key)
+        let nextDue = await refreshCoordinator.nextDueMs(for: key)
+        guard accountsByProvider[key.providerId]?.accountRef == key.accountRef else { return }
         let card = ProviderQuotaCard(
             provider: provider,
-            accountRef: account.accountRef,
+            accountRef: key.accountRef,
             accountName: account.accountLabel,
             rows: snapshot.rows,
             skippedLimits: snapshot.skippedLimits,
             freshness: snapshot.freshness,
             error: snapshot.error,
-            hasUsageReport: hasUsageReport
+            lastSuccessAtMs: lastSuccess,
+            nextRefreshAtMs: nextDue,
+            rateLimitUntilMs: snapshot.error?.isRateLimited == true ? nextDue : nil,
+            hasUsageReport: snapshot.freshness != nil
         )
-        cards.removeAll { $0.provider.id == provider.id }
+        cards.removeAll { $0.provider.id == provider.id && $0.accountRef == key.accountRef }
         cards.append(card)
         cards.sort { $0.provider.displayName < $1.provider.displayName }
     }

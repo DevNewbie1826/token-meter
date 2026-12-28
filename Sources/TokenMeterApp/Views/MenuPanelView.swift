@@ -113,7 +113,7 @@ struct MenuPanelView: View {
             }
 
             if let error = card.error {
-                let errorMessage = model.errorText(error)
+                let errorMessage = model.errorText(error, rateLimitUntilMs: card.rateLimitUntilMs)
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)

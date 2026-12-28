@@ -191,6 +191,9 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         .report(testReport(for: request))
     }
     var onUsage: (@Sendable () -> Void)?
+    var onUsageStarted: (@Sendable () -> Void)?
+    /// Suspends before the answer so tests can act while a fetch is running.
+    var usageGate: (@Sendable () async -> Void)?
     /// Handed to the model before the answer, like a helper that renewed it.
     var rotation: (@Sendable () async -> BridgeCredential)?
     var initialLoginEvents: @Sendable (LoginRequest) -> [AuthEvent] = { _ in [] }
@@ -212,8 +215,10 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         _ request: UsageRequest,
         onRotation: @escaping @Sendable (BridgeCredential) async -> Void
     ) async -> UsageResponse {
-        let (handler, callback) = recordUsage(request)
+        let (handler, callback, started, gate) = recordUsage(request)
+        started?()
         if let rotation { await onRotation(await rotation()) }
+        if let gate { await gate() }
         callback?()
         return handler(request)
     }
@@ -238,11 +243,16 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
 
     private func recordUsage(
         _ request: UsageRequest
-    ) -> (@Sendable (UsageRequest) -> UsageResponse, (@Sendable () -> Void)?) {
+    ) -> (
+        @Sendable (UsageRequest) -> UsageResponse,
+        (@Sendable () -> Void)?,
+        (@Sendable () -> Void)?,
+        (@Sendable () async -> Void)?
+    ) {
         lock.lock()
         defer { lock.unlock() }
         usageRequestsStorage.append(request)
-        return (usageHandler, onUsage)
+        return (usageHandler, onUsage, onUsageStarted, usageGate)
     }
 
     private func recordLogin(
@@ -271,6 +281,33 @@ struct AppTestClock: WallClock {
     let value: Int64
 
     func nowMs() -> Int64 { value }
+}
+
+final class MutableAppTestClock: WallClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentMs: Int64
+
+    init(nowMs: Int64) {
+        self.currentMs = nowMs
+    }
+
+    func nowMs() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentMs
+    }
+
+    func advance(byMilliseconds delta: Int64) {
+        lock.lock()
+        currentMs += delta
+        lock.unlock()
+    }
+}
+
+struct FixedAppTestJitter: JitterSource {
+    let value: Double
+
+    func nextUnitInterval() -> Double { value }
 }
 
 func testReport(
