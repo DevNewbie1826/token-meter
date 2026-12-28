@@ -1,67 +1,40 @@
 /**
- * Anthropic (Claude Pro/Max subscription) provider: usage connector + auth
- * module, hand-ported from the pinned oh-my-pi checkout @
- * 8500092296621a6826b7136e840f8a59ea338958:
+ * Anthropic (Claude Pro/Max subscription) provider.
  *
- * - packages/ai/src/usage/claude.ts                    (usage fetch + normalization)
+ * Usage is the unchanged upstream reader packages/ai/src/usage/claude.ts at
+ * the pin in bridge/upstream/pin.json, connected through the shared adapter
+ * in ../connectors/upstream.ts: one GET to /api/oauth/usage plus Claude's
+ * reset-credit, profile and fast-mode probes; five_hour/seven_day, legacy
+ * opus/sonnet, limits[] scoped rows, spend/extra_usage USD; typed BridgeErrors,
+ * request deadline and TokenMeter/1.3.0 envelope come from the adapter.
+ *
+ * Browser login and token refresh stay ours, hand-ported from the pinned
+ * oh-my-pi checkout @ 8500092296621a6826b7136e840f8a59ea338958:
  * - packages/ai/src/registry/oauth/anthropic.ts        (browser OAuth login + refresh)
- * - packages/ai/src/usage/shared.ts                    (parseIsoTimestamp)
  * Authentication fingerprints updated from d720e81fb747132f0b6c6c0f44eafc887552ec7f:
  * - packages/catalog/src/compat/rules/auth/anthropic.kdl (refresh header template)
  * - packages/ai/src/registry/engine/refresh.ts          (SDK template substitution)
  * - packages/ai/src/providers/claude-code-fingerprint.ts (CLI 2.1.257, SDK 0.112.1)
- * Usage normalization remains the earlier port; no ranking/reserve policy is copied.
  *
- * Kept from the OMP sources (same endpoints, client id, request bodies and
- * normalization boundaries):
- * - Usage: GET https://api.anthropic.com/api/oauth/usage with the exact
- *   claude-cli header set (accept, accept-encoding, the long anthropic-beta
- *   list, content-type, user-agent "claude-cli/2.1.257 (external, cli)",
- *   connection) and `Bearer <access>`. Best-effort GET
- *   https://api.anthropic.com/api/oauth/profile under OMP's identity-missing
- *   gate.
- * - Normalization: five_hour ?? limits[kind=session], seven_day ??
- *   limits[kind=weekly_all], legacy seven_day_opus / seven_day_sonnet, and
- *   limits[kind=weekly_scoped] rows keyed by scope.model.display_name
- *   (slugified, first occurrence wins, is_active ignored); percent rows clamp
- *   utilization to [0,100] with used/limit 100/100; extra usage comes from
- *   `spend` (newer) or `extra_usage` (legacy) as a USD row; resets_at is ISO
- *   parsed; severity follows the shared bridge/Swift wire bands.
- * - Browser login: PKCE + state against https://claude.ai/oauth/authorize
- *   with the base64-embedded client id 9d1c250a-e61b-44d9-88ed-5944d1962f5e
- *   and CC's subscription scopes, loopback callback on 127.0.0.1:54545
- *   (/callback), JSON code exchange at https://api.anthropic.com/v1/oauth/token
- *   (Content-Type only — CC omits Accept on OAuth token requests), the
- *   `code#state` fragment split, expiry = now + expires_in - 5min, and
- *   best-effort identity via https://api.anthropic.com/api/claude_cli/bootstrap
- *   ?entrypoint=cli&model=claude-opus-4-20-family (claude-opus-4-8) when the
- *   token response lacks account/email/org.
- * - Refresh: POST the token URL with {grant_type:refresh_token, client_id,
- *   refresh_token} plus the headers CC sends on refresh only
- *   (anthropic-beta: oauth-2025-04-20, User-Agent
- *   "anthropic-sdk-typescript/0.112.1 userOAuthProvider"); missing
- *   refresh_token keeps the old one; org identity is never rewritten.
+ * Login: PKCE + state against https://claude.ai/oauth/authorize with the
+ * base64-embedded client id 9d1c250a-e61b-44d9-88ed-5944d1962f5e and CC's
+ * subscription scopes, loopback callback on 127.0.0.1:54545 (/callback),
+ * JSON code exchange at https://api.anthropic.com/v1/oauth/token
+ * (Content-Type only — CC omits Accept on OAuth token requests), the
+ * code#state fragment split, expiry = now + expires_in - 5min, and
+ * best-effort identity via https://api.anthropic.com/api/claude_cli/bootstrap
+ * ?entrypoint=cli&model=claude-opus-4-8 when the token response lacks
+ * account/email/org.
  *
- * Deviations from the OMP sources (with reasons):
- * - Shared wire severity (warning >=0.8, critical >=0.95, exhausted >=1)
- *   replaces OMP's status ladder so Swift accepts every normalized window.
+ * Refresh: POST the stored token URL with {grant_type:refresh_token,
+ * client_id, refresh_token} plus the headers CC sends on refresh only
+ * (anthropic-beta: oauth-2025-04-20, User-Agent
+ * "anthropic-sdk-typescript/0.112.1 userOAuthProvider"); missing
+ * refresh_token keeps the old one; org identity is never rewritten.
+ *
+ * Deviations kept from the OMP auth sources (with reasons):
  * - Caller cancellation is rechecked after best-effort bootstrap enrichment:
  *   an aborted login must not return a successful credential.
- * - OMP's 3-attempt retry loop around the usage fetch (transient statuses,
- *   missing-data re-poll; 429 deliberately excluded) is not ported: the
- *   bridge contract is one deadline-bounded attempt whose typed errors the
- *   caller schedules retries around.
- * - OMP's rate-limit-header parser (parseClaudeRateLimitHeaders) serves
- *   inference responses, not usage fetching — out of scope for this
- *   connector.
- * - OMP's UsageReport metadata (endpoint/accountId/email/orgId/raw payload)
- *   has no bridge surface; the best-effort profile fetch is still performed
- *   under OMP's gate for wire parity, but its identity result is discarded.
- *   The credential-ranking strategy (scopeClaudeLimitsForModel etc.) is
- *   OMP-side routing policy, not usage reporting, and is not ported.
- * - OMP null-report outcomes become typed BridgeErrors: non-OK HTTP via
- *   callProviderHttp's status map, non-object/non-JSON bodies ->
- *   malformedPayload, zero usable rows -> noData.
  * - OMP validates only the JSON parse of the token response; this port also
  *   rejects a missing/empty access_token (malformedPayload) — without it the
  *   returned credential would be unusable.
@@ -91,9 +64,12 @@ import { durableRotation, rethrowWithRefreshedCredential, waitForCallbackOrManua
 import { generatePKCE } from "../auth/pkce";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
+import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential, UsageWindow } from "../protocol";
+import { BridgeError, PROTOCOL_VERSION, isRecord } from "../protocol";
+import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
+import { claudeUsageProvider } from "#upstream/usage/claude";
+import type { UpstreamCredential } from "#upstream/usage";
 
 // ---------------------------------------------------------------------------
 // Shared constants (OMP registry/oauth/anthropic.ts + usage/claude.ts)
@@ -109,7 +85,6 @@ const CLIENT_ID = decode("OWQxYzI1MGEtZTYxYi00NGQ5LTg4ZWQtNTk0NGQxOTYyZjVl");
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
 const TOKEN_URL = "https://api.anthropic.com/v1/oauth/token";
 const BOOTSTRAP_URL = "https://api.anthropic.com/api/claude_cli/bootstrap";
-const USAGE_BASE_URL = "https://api.anthropic.com/api/oauth";
 
 // Scopes required for direct OAuth-token inference (user:inference) plus
 // account/session management (OMP comment: the claude.ai endpoint is required
@@ -131,23 +106,10 @@ const PRE_ROTATE_WINDOW_MS = 60_000;
 const REFRESH_USER_AGENT = "anthropic-sdk-typescript/0.112.1 userOAuthProvider";
 const REFRESH_BETA = "oauth-2025-04-20";
 
-/** OMP CLAUDE_HEADERS, verbatim (plus the Bearer authorization line). */
-const CLAUDE_HEADERS: Readonly<Record<string, string>> = {
-  accept: "application/json, text/plain, */*",
-  "accept-encoding": "gzip, compress, deflate, br",
-  "anthropic-beta":
-    "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,redact-thinking-2026-02-12,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,advanced-tool-use-2025-11-20,effort-2025-11-24,extended-cache-ttl-2025-04-11",
-  "content-type": "application/json",
-  "user-agent": `claude-cli/${CLAUDE_CODE_VERSION} (external, cli)`,
-  connection: "keep-alive",
-};
-
 const BROWSER_PASTE_HINT =
   "Complete login in your browser. If the browser cannot reach this machine, paste the final redirect URL or authorization code when prompted.";
 
-// ---------------------------------------------------------------------------
-// Shared small helpers (OMP pi-catalog toNumber + usage/shared parseIsoTimestamp)
-// ---------------------------------------------------------------------------
+// Shared small helpers (OMP pi-catalog toNumber).
 
 function toNumber(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -160,20 +122,6 @@ function toNumber(value: unknown): number | undefined {
     }
   }
   return undefined;
-}
-
-/** OMP usage/shared.ts parseIsoTimestamp: ISO string -> epoch ms. */
-function parseIsoTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "string" || value === "") {
-    return undefined;
-  }
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/** OMP nonEmpty: non-empty string or undefined. */
-function nonEmpty(value: string | undefined): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function recordField(data: unknown, field: string): unknown {
@@ -280,7 +228,7 @@ export async function refreshAnthropicCredential(
 }
 
 // ---------------------------------------------------------------------------
-// Usage connector (OMP packages/ai/src/usage/claude.ts)
+// Usage connector (unchanged upstream packages/ai/src/usage/claude.ts)
 // ---------------------------------------------------------------------------
 
 export type AnthropicUsageInput = {
@@ -289,370 +237,54 @@ export type AnthropicUsageInput = {
   readonly nowMs: number;
 };
 
-interface ParsedUsageBucket {
-  readonly utilization?: number;
-  readonly resetsAt?: number;
+const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+
+/** Limits come from the plain usage answer; reset/profile/fast-mode probes carry none. */
+function carriesLimits(url: string): boolean {
+  return url === USAGE_URL;
 }
 
-interface ParsedApiLimitEntry {
-  readonly kind: string;
-  readonly bucket: ParsedUsageBucket;
-  readonly displayName?: string;
-}
-
-/** OMP parseBucket: skip only when both utilization and resets_at are absent. */
-function parseBucket(value: unknown): ParsedUsageBucket | undefined {
-  if (!isRecord(value)) {
-    return undefined;
+/** Identity labels the reader uses for metadata and reset-org lookup, never wire fields. */
+function credentialFields(credential: OAuthCredential): Partial<UpstreamCredential> {
+  const identity = credential.oauth.identity;
+  if (identity === undefined) {
+    return {};
   }
-  const utilization = toNumber(value["utilization"]);
-  const resetsAt = parseIsoTimestamp(typeof value["resets_at"] === "string" ? value["resets_at"] : undefined);
-  if (utilization === undefined && resetsAt === undefined) {
-    return undefined;
-  }
-  return {
-    ...(utilization !== undefined ? { utilization } : {}),
-    ...(resetsAt !== undefined ? { resetsAt } : {}),
-  };
-}
-
-function getApiLimitDisplayName(scope: unknown): string | undefined {
-  const displayName = nonEmptyField(recordField(scope, "model"), "display_name");
-  return displayName !== undefined && displayName.trim() !== "" ? displayName.trim() : undefined;
-}
-
-/**
- * OMP parseApiLimitEntries: generic limits[] rows keep kind + percent +
- * resets_at + optional display name. is_active is deliberately ignored (live
- * payloads mark only the currently binding limit active; filtering on it hid
- * real utilization).
- */
-function parseApiLimitEntries(raw: unknown): readonly ParsedApiLimitEntry[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const entries: ParsedApiLimitEntry[] = [];
-  for (const rawEntry of raw) {
-    if (!isRecord(rawEntry)) {
-      continue;
-    }
-    const kind = rawEntry["kind"];
-    if (typeof kind !== "string") {
-      continue;
-    }
-    const utilization = toNumber(rawEntry["percent"]);
-    const resetsAt = parseIsoTimestamp(typeof rawEntry["resets_at"] === "string" ? rawEntry["resets_at"] : undefined);
-    if (utilization === undefined && resetsAt === undefined) {
-      continue;
-    }
-    const displayName = getApiLimitDisplayName(rawEntry["scope"]);
-    entries.push({
-      kind,
-      bucket: {
-        ...(utilization !== undefined ? { utilization } : {}),
-        ...(resetsAt !== undefined ? { resetsAt } : {}),
-      },
-      ...(displayName !== undefined ? { displayName } : {}),
-    });
-  }
-  return entries;
-}
-
-/**
- * OMP buildUsageLimit for percent rows: buckets without utilization produce
- * no window (buildUsageAmount returns undefined); utilization is clamped to
- * [0,100] with limit 100.
- */
-function percentWindow(args: {
-  readonly id: string;
-  readonly label: string;
-  readonly bucket: ParsedUsageBucket | undefined;
-}): UsageWindow | undefined {
-  const utilization = args.bucket?.utilization;
-  if (utilization === undefined) {
-    return undefined;
-  }
-  const used = Math.min(Math.max(utilization, 0), 100);
-  const resolvedFraction = used / 100;
-  return {
-    id: args.id,
-    label: args.label,
-    unit: "percent",
-    resolvedFraction,
-    severity: severityForFraction(resolvedFraction),
-    used,
-    limit: 100,
-    ...(args.bucket?.resetsAt !== undefined ? { resetsAtMs: args.bucket.resetsAt } : {}),
-  };
-}
-
-/** OMP slugifyClaudeLimitDisplayName. */
-function slugifyDisplayName(displayName: string): string {
-  return displayName
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-/**
- * OMP buildScopedWeeklyUsageLimits: weekly_scoped rows keyed by display name
- * slug; the first occurrence of a slug wins.
- */
-function scopedWeeklyWindows(entries: readonly ParsedApiLimitEntry[]): readonly UsageWindow[] {
-  const seenSlugs = new Set<string>();
-  const windows: UsageWindow[] = [];
-  for (const entry of entries) {
-    if (entry.kind !== "weekly_scoped" || entry.displayName === undefined) {
-      continue;
-    }
-    const slug = slugifyDisplayName(entry.displayName);
-    if (slug === "" || seenSlugs.has(slug)) {
-      continue;
-    }
-    seenSlugs.add(slug);
-    const window = percentWindow({
-      id: `anthropic:7d:${slug}`,
-      label: `Claude 7 Day (${entry.displayName})`,
-      bucket: entry.bucket,
-    });
-    if (window !== undefined) {
-      windows.push(window);
-    }
-  }
-  return windows;
-}
-
-/** OMP parseDollarAmount: minor units + exponent; USD enforced when required. */
-function parseDollarAmount(
-  amountMinor: unknown,
-  exponent: unknown,
-  currency: unknown,
-  currencyRequired: boolean,
-): number | undefined {
-  if (
-    typeof amountMinor !== "number" ||
-    !Number.isSafeInteger(amountMinor) ||
-    amountMinor < 0 ||
-    typeof exponent !== "number" ||
-    !Number.isSafeInteger(exponent) ||
-    exponent < 0
-  ) {
-    return undefined;
-  }
-  if (currency === undefined) {
-    if (currencyRequired) {
-      return undefined;
-    }
-  } else if (typeof currency !== "string" || currency.toUpperCase() !== "USD") {
-    return undefined;
-  }
-  const divisor = 10 ** exponent;
-  if (!Number.isFinite(divisor)) {
-    return undefined;
-  }
-  const dollars = amountMinor / divisor;
-  return Number.isFinite(dollars) ? dollars : undefined;
-}
-
-interface ParsedExtraUsage {
-  readonly used: number;
-  readonly limit?: number;
-}
-
-/** OMP parseSpendExtraUsage: the newer `spend` block (enabled + owned limit key). */
-function parseSpendExtraUsage(value: unknown): ParsedExtraUsage | null {
-  if (!isRecord(value) || value["enabled"] !== true || !Object.hasOwn(value, "limit") || !isRecord(value["used"])) {
-    return null;
-  }
-  const used = recordField(value, "used");
-  const limit = recordField(value, "limit");
-  const usedDollars = parseDollarAmount(
-    recordField(used, "amount_minor"),
-    recordField(used, "exponent"),
-    recordField(used, "currency"),
-    true,
-  );
-  if (usedDollars === undefined) {
-    return null;
-  }
-  if (limit === null) {
-    return { used: usedDollars };
-  }
-  if (!isRecord(limit)) {
-    return null;
-  }
-  const limitDollars = parseDollarAmount(
-    recordField(limit, "amount_minor"),
-    recordField(limit, "exponent"),
-    recordField(limit, "currency"),
-    true,
-  );
-  // Reject non-positive caps rather than normalizing them into contradictory zero fractions.
-  return limitDollars === undefined || limitDollars <= 0 ? null : { used: usedDollars, limit: limitDollars };
-}
-
-/** OMP parseLegacyExtraUsage: the older `extra_usage` block. */
-function parseLegacyExtraUsage(value: unknown): ParsedExtraUsage | null {
-  if (!isRecord(value) || value["is_enabled"] !== true || !Object.hasOwn(value, "monthly_limit")) {
-    return null;
-  }
-  const decimalPlaces = value["decimal_places"] === undefined ? 2 : value["decimal_places"];
-  const usedDollars = parseDollarAmount(value["used_credits"], decimalPlaces, value["currency"], false);
-  if (usedDollars === undefined) {
-    return null;
-  }
-  const monthlyLimit = value["monthly_limit"];
-  if (monthlyLimit === null || monthlyLimit === undefined) {
-    return { used: usedDollars };
-  }
-  const limitDollars = parseDollarAmount(monthlyLimit, decimalPlaces, value["currency"], false);
-  return limitDollars === undefined || limitDollars <= 0 ? null : { used: usedDollars, limit: limitDollars };
-}
-
-/**
- * OMP buildClaudeExtraUsageLimit as a bridge window: `spend` wins over the
- * legacy `extra_usage` block; no cap means no fraction and an unknown
- * severity; used >= limit is exhausted.
- */
-function extraUsageWindow(payload: Record<string, unknown>): UsageWindow | undefined {
-  const spend = payload["spend"];
-  const parsed = spend === null || spend === undefined ? parseLegacyExtraUsage(payload["extra_usage"]) : parseSpendExtraUsage(spend);
-  if (parsed === null) {
-    return undefined;
-  }
-  return {
-    id: "anthropic:extra",
-    label: "Claude Extra Usage",
-    unit: "usd",
-    ...(parsed.limit !== undefined
-      ? { resolvedFraction: parsed.used / parsed.limit, severity: severityForFraction(parsed.used / parsed.limit) }
-      : { severity: "unknown" }),
-    used: parsed.used,
-    ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
-  };
-}
-
-/** OMP fetchClaudeUsage limit list, in OMP order. */
-function buildClaudeWindows(payload: Record<string, unknown>): readonly UsageWindow[] {
-  const apiLimitEntries = parseApiLimitEntries(payload["limits"]);
-  const fiveHour = parseBucket(payload["five_hour"]) ?? apiLimitEntries.find((entry) => entry.kind === "session")?.bucket;
-  const sevenDay = parseBucket(payload["seven_day"]) ?? apiLimitEntries.find((entry) => entry.kind === "weekly_all")?.bucket;
-  const sevenDayOpus = parseBucket(payload["seven_day_opus"]);
-  const sevenDaySonnet = parseBucket(payload["seven_day_sonnet"]);
-  return [
-    percentWindow({ id: "anthropic:5h", label: "Claude 5 Hour", bucket: fiveHour }),
-    percentWindow({ id: "anthropic:7d", label: "Claude 7 Day", bucket: sevenDay }),
-    percentWindow({ id: "anthropic:7d:opus", label: "Claude 7 Day (Opus)", bucket: sevenDayOpus }),
-    percentWindow({ id: "anthropic:7d:sonnet", label: "Claude 7 Day (Sonnet)", bucket: sevenDaySonnet }),
-    ...scopedWeeklyWindows(apiLimitEntries),
-    extraUsageWindow(payload),
-  ].filter((window): window is UsageWindow => window !== undefined);
-}
-
-/** OMP getPayloadString: non-empty trimmed string or undefined. */
-function getUsagePayloadString(payload: Record<string, unknown>, key: string): string | undefined {
-  const value = payload[key];
-  if (typeof value !== "string" || value.trim() === "") {
-    return undefined;
-  }
-  return value.trim();
-}
-
-function getNestedUsagePayloadString(payload: Record<string, unknown>, key: string, nestedKey: string): string | undefined {
-  const nested = recordField(payload, key);
-  return isRecord(nested) ? getUsagePayloadString(nested, nestedKey) : undefined;
-}
-
-/** OMP extractUsageIdentity: first non-empty account/email alias wins. */
-function extractUsageIdentity(payload: Record<string, unknown>): { accountId?: string; email?: string } {
-  const accountId =
-    getUsagePayloadString(payload, "account_id") ??
-    getUsagePayloadString(payload, "accountId") ??
-    getUsagePayloadString(payload, "user_id") ??
-    getUsagePayloadString(payload, "userId") ??
-    getNestedUsagePayloadString(payload, "account", "uuid") ??
-    getNestedUsagePayloadString(payload, "account", "id") ??
-    getNestedUsagePayloadString(payload, "user", "uuid") ??
-    getNestedUsagePayloadString(payload, "user", "id");
-  const email =
-    getUsagePayloadString(payload, "email") ??
-    getUsagePayloadString(payload, "user_email") ??
-    getUsagePayloadString(payload, "userEmail") ??
-    getNestedUsagePayloadString(payload, "account", "email") ??
-    getNestedUsagePayloadString(payload, "user", "email");
+  const accountId = nonEmptyField(identity, "accountId");
+  const email = nonEmptyField(identity, "email");
+  const orgId = nonEmptyField(identity, "orgId");
   return {
     ...(accountId !== undefined ? { accountId } : {}),
     ...(email !== undefined ? { email } : {}),
+    ...(orgId !== undefined ? { orgId } : {}),
   };
 }
 
-/**
- * OMP fetchProfile: best-effort GET /profile under the same headers when the
- * usage payload and credential identity lack account/email. The bridge
- * UsageReport has no metadata surface, so the response body is discarded —
- * the call is kept for wire parity with OMP.
- */
-async function maybeFetchProfileBestEffort(input: {
-  readonly payload: Record<string, unknown>;
-  readonly credential: OAuthCredential;
-  readonly fetcher: Fetcher;
-  readonly signal: AbortSignal;
-}): Promise<void> {
-  const payloadIdentity = extractUsageIdentity(input.payload);
-  const credentialIdentity = input.credential.oauth.identity;
-  const accountId = payloadIdentity.accountId ?? (credentialIdentity !== undefined ? nonEmpty(credentialIdentity["accountId"]) : undefined);
-  const email = payloadIdentity.email ?? (credentialIdentity !== undefined ? nonEmpty(credentialIdentity["email"]) : undefined);
-  if (accountId !== undefined && email !== undefined) {
-    return;
-  }
-  try {
-    await callProviderHttp({
-      call: {
-        url: `${USAGE_BASE_URL}/profile`,
-        method: "GET",
-        headers: { ...CLAUDE_HEADERS, authorization: `Bearer ${input.credential.oauth.access}` },
-      },
-      fetcher: input.fetcher,
-      signal: input.signal,
-      endpointLabel: "Anthropic profile endpoint",
-      extraSecrets: [input.credential.secret, input.credential.oauth.access],
-    });
-  } catch {
-    // Deliberately best-effort (OMP fetchProfile swallows every failure):
-    // identity enrichment must never fail the usage report.
-  }
-}
-
 async function fetchUsageOnce(
-  credential: OAuthCredential,
+  request: BridgeRequest,
   fetcher: Fetcher,
-  signal: AbortSignal,
-): Promise<{ json: () => Promise<unknown> }> {
-  return await callProviderHttp({
-    call: {
-      url: `${USAGE_BASE_URL}/usage`,
-      method: "GET",
-      headers: { ...CLAUDE_HEADERS, authorization: `Bearer ${credential.oauth.access}` },
-    },
+  nowMs: number,
+  effective?: OAuthCredential,
+): Promise<BridgeSuccessResponse> {
+  return await fetchUpstreamUsage({
+    reader: claudeUsageProvider,
+    request: effective === undefined ? request : { ...request, credential: effective },
     fetcher,
-    signal,
-    endpointLabel: "Anthropic usage endpoint",
-    extraSecrets: [credential.secret, credential.oauth.access],
+    nowMs,
+    connectorVersion: CONNECTOR_VERSION,
+    sourceKind: "privateApi",
+    endpointLabel: "Anthropic usage",
+    ...(effective === undefined ? {} : { credentialFields: credentialFields(effective) }),
+    carriesLimits,
   });
 }
 
 export async function fetchAnthropicUsage(input: AnthropicUsageInput): Promise<BridgeSuccessResponse> {
   const { request, fetcher, nowMs } = input;
-  if (request.providerId !== PROVIDER_ID) {
-    throw new BridgeError("invalidProvider", `anthropic connector received providerId "${request.providerId}"`);
-  }
   const credential = request.credential;
-  if (credential === undefined) {
-    throw new BridgeError("missingCredential", "anthropic usage requires a credential");
-  }
-  if (credential.kind !== "oauth") {
-    throw new BridgeError("invalidRequest", "anthropic usage requires an OAuth credential");
+  if (request.providerId !== PROVIDER_ID || credential?.kind !== "oauth") {
+    // The shared adapter owns provider, missing-credential and refused-login errors.
+    return await fetchUsageOnce(request, fetcher, nowMs);
   }
   const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
 
@@ -664,47 +296,21 @@ export async function fetchAnthropicUsage(input: AnthropicUsageInput): Promise<B
       rotated = effective;
     }
 
-    let response: { json: () => Promise<unknown> };
+    let response: BridgeSuccessResponse;
     try {
-      response = await fetchUsageOnce(effective, fetcher, signal);
+      response = await fetchUsageOnce(request, fetcher, nowMs, effective);
     } catch (error) {
       // 401 mid-flow: rotate once and retry once (bridge common rule).
       if (error instanceof BridgeError && error.kind === "authRequired" && rotated === undefined && canRotate(effective)) {
         effective = await rotateAnthropicToken(effective, fetcher, signal, nowMs);
         rotated = effective;
-        response = await fetchUsageOnce(effective, fetcher, signal);
+        response = await fetchUsageOnce(request, fetcher, nowMs, effective);
       } else {
         throw error;
       }
     }
 
-    const payload = await response.json();
-    if (!isRecord(payload)) {
-      throw new BridgeError("malformedPayload", "anthropic usage endpoint returned a non-object body");
-    }
-    const windows = buildClaudeWindows(payload);
-    if (windows.length === 0) {
-      throw new BridgeError("noData", "anthropic usage response contained no usable quota windows");
-    }
-    await maybeFetchProfileBestEffort({ payload, credential: effective, fetcher, signal });
-
-    return {
-      schemaVersion: PROTOCOL_VERSION,
-      requestId: request.requestId,
-      providerId: request.providerId,
-      connectorId: request.connectorId,
-      accountRef: request.accountRef,
-      status: "ok",
-      completedAtMs: nowMs,
-      report: {
-        productKind: "quota",
-        sourceKind: "privateApi",
-        fetchedAtMs: nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        windows,
-      },
-      ...(rotated !== undefined ? { refreshedCredential: rotated } : {}),
-    };
+    return rotated !== undefined ? { ...response, refreshedCredential: rotated } : response;
   } catch (error) {
     // Rotation durability: a rotated token must reach the caller even when
     // the subsequent usage work fails — Anthropic burns the old refresh
