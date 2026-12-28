@@ -179,7 +179,7 @@ assert_installed_app_not_running() {
     [[ -e "$bundle" ]] || continue
     folder="$(cd "$bundle" && pwd -P)" \
       || swap_die "cannot check whether TokenMeter is running: cannot open $bundle"
-    executables="$(find -L "$folder" -type f -perm -100)" \
+    executables="$(find -L "$folder" -type f '(' -perm -100 -o -perm -010 -o -perm -001 ')')" \
       || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
     [[ -n "$executables" ]] || continue
     command -v lsof >/dev/null 2>&1 \
