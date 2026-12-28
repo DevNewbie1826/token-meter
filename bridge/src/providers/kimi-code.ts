@@ -280,6 +280,31 @@ async function exchangeKimiToken(input: {
 
 const rotateKimiToken = durableRotation(exchangeKimiToken);
 
+const FIVE_HOUR_LIMIT_USED_UP =
+  /^Usage limit reached for 5 hour\. Your limit will reset at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
+
+/**
+ * Kimi refuses the usage request itself with 429 and code 1308 once the
+ * five-hour limit is used up, and names the reset in local time. The upstream
+ * reader gives up on every 429, so this one answer is handed to it in the form
+ * of its usual one: the person sees a used-up limit and when it comes back.
+ */
+function withUsedUpLimit(fetcher: Fetcher): Fetcher {
+  return async (url, init) => {
+    const response = await fetcher(url, init);
+    if (response.status !== 429) return response;
+    const answer: unknown = await response.clone().json().catch(() => undefined);
+    if (!isRecord(answer) || answer["code"] !== "1308" || typeof answer["message"] !== "string") return response;
+    const [, day, time] = FIVE_HOUR_LIMIT_USED_UP.exec(answer["message"]) ?? [];
+    const resetTime = Date.parse(`${day}T${time}`);
+    // Date.parse may turn 31 February into March.
+    if (Number.isNaN(resetTime) || new Date(resetTime).getDate() !== Number(day?.slice(8))) return response;
+    return Response.json({
+      limits: [{ window: { duration: 5, timeUnit: "HOUR" }, detail: { used: 1, limit: 1, resetTime } }],
+    });
+  };
+}
+
 async function readKimiUsage(input: {
   readonly request: BridgeRequest;
   readonly fetcher: Fetcher;
@@ -292,7 +317,7 @@ async function readKimiUsage(input: {
   return await fetchUpstreamUsage({
     reader: kimiUsageProvider,
     request: input.request,
-    fetcher: input.fetcher,
+    fetcher: withUsedUpLimit(input.fetcher),
     nowMs: input.nowMs,
     connectorVersion: CONNECTOR_VERSION,
     sourceKind: "firstPartyApi",

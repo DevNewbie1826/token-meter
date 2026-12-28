@@ -257,7 +257,7 @@ describe("kimiCodeConnector", () => {
     expect(error.retryAfterMs).toBe(30_000);
   });
 
-  test("reports a Kimi HTTP 429 refusal as rateLimited, including code 1308", async () => {
+  test("shows the used-up five-hour limit that Kimi names in a 429 with code 1308", async () => {
     const resetText = "2026-08-19 18:48:46";
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
@@ -269,13 +269,16 @@ describe("kimiCodeConnector", () => {
       },
     });
 
-    const error = await expectKind(
-      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "rateLimited",
-    );
-    expect(error.retryAfterMs).toBeUndefined();
-    expect(error.message).not.toContain(ACCESS);
-    expect(error.message).not.toContain("Usage limit reached");
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toHaveLength(1);
+    expect(response.report.windows[0]).toMatchObject({
+      label: "5h limit",
+      resolvedFraction: 1,
+      severity: "exhausted",
+      resetsAtMs: new Date(2026, 7, 19, 18, 48, 46).getTime(),
+    });
+    expect(JSON.stringify(response)).not.toContain(ACCESS);
+    expect(JSON.stringify(response)).not.toContain("Usage limit reached");
   });
 
   test.each([
