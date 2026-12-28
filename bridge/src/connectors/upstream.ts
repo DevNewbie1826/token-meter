@@ -29,8 +29,6 @@ export type LimitCall = {
    * call, and a good answer clears it.
    */
   readonly insteadOf?: string;
-  /** The answer is a web page, not JSON. */
-  readonly page?: boolean;
   /** What is wrong in an answer with HTTP 200, such as a refused login or no plan. */
   readonly problem?: (answer: unknown) => BridgeErrorKind | undefined;
 };
@@ -49,8 +47,8 @@ export async function fetchUpstreamUsage(input: {
   readonly baseUrl?: string;
   /**
    * Describes each address the reader calls; undefined for an extra one, such
-   * as a name or a plan, which never decides anything. Without it every
-   * address has limits of its own.
+   * as a name or a plan. Nothing of its answer is passed on, so it is not
+   * asked at all. Without it every address has limits of its own.
    */
   readonly limitCall?: (url: string) => LimitCall | undefined;
 }): Promise<BridgeSuccessResponse> {
@@ -70,8 +68,9 @@ export async function fetchUpstreamUsage(input: {
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = target instanceof Request ? target.url : String(target);
     const call = limitCall(url);
+    if (call === undefined) return new Response(null, { status: 404 });
     const fail = (error: BridgeError): void => {
-      if (call !== undefined) failures.set(call.limit, error);
+      failures.set(call.limit, error);
     };
     calls += 1;
     let response: Response;
@@ -81,13 +80,14 @@ export async function fetchUpstreamUsage(input: {
       fail(callError(error, endpointLabel));
       throw error;
     }
-    if (!response.ok) fail(statusError(response, endpointLabel));
-    if (!response.ok || call === undefined) return response;
+    if (!response.ok) {
+      fail(statusError(response, endpointLabel));
+      return response;
+    }
     // The reader drops the limits of an answer it cannot use without a word.
     let answer: unknown;
     try {
-      const copy = response.clone();
-      answer = await (call.page ? copy.text() : copy.json());
+      answer = await response.clone().json();
     } catch (error) {
       fail(callError(error, endpointLabel));
       return response;
