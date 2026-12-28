@@ -184,6 +184,7 @@ describe("Retry-After", () => {
     ["Sat, 31 Feb 2026 00:00:00 GMT", undefined],
     ["Thu, 01 Jan 2026 24:00:00 GMT", undefined],
     ["Xyz, 02 Jan 2026 00:00:00 GMT", undefined],
+    ["Invalid Date", undefined],
   ] as const)("reads %p as %p ms", async (header, expected) => {
     setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const error = await errorOf(call(async () => new Response("", { status: 429, headers: { "retry-after": header } })));
