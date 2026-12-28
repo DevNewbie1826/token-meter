@@ -2,8 +2,8 @@
  * Small shared shim for the unchanged upstream usage readers under
  * `bridge/upstream/copies`.
  *
- * Every file in `copies/` is a byte-for-byte copy of oh-my-pi v19.8.15
- * (except the three symlinks that point here for `../utils`, `../error` and
+ * Every file in `copies/` is a byte-for-byte copy of the pinned oh-my-pi
+ * release (except the three symlinks that point here for `../utils`, `../error` and
  * `../error/classes`). Imports of `@oh-my-pi/*` resolve here through the
  * `paths` entry in `bridge/tsconfig.json`; the symlinks make the relative
  * `../utils` / `../error` imports land on this same file.
