@@ -55,7 +55,7 @@ import type { ProviderDefinition } from "./definition";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
-import { callProviderHttp, statusError } from "../connectors/provider-http";
+import { callProviderHttp, failureText, statusError } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
@@ -92,10 +92,6 @@ const platformFetch: Fetcher = (url, init) => fetch(url, init);
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 async function readErrorDetail(response: Response): Promise<string> {
   try {
@@ -218,7 +214,6 @@ async function fetchXaiIdentity(
       fetcher,
       signal: AbortSignal.any([signal, timeoutSignal(DISCOVERY_TIMEOUT_MS)]),
       endpointLabel: "xAI OIDC userinfo",
-      extraSecrets: [token],
     });
     const payload = await response.json();
     if (signal.aborted) throw new BridgeError("timeout", "xAI identity lookup was cancelled");
@@ -337,7 +332,6 @@ async function exchangeXaiToken(input: {
     fetcher: input.fetcher,
     signal: input.signal,
     endpointLabel: "xAI token refresh",
-    extraSecrets: [oauth.access, oauth.refresh],
   });
 
   const parsed = parseXaiTokenPayload(await response.json(), "xAI token refresh response", oauth.refresh);
@@ -615,7 +609,7 @@ async function requestXaiDeviceAuthorization(fetcher: Fetcher, signal: AbortSign
     });
   } catch (error) {
     if (signal.aborted) throw new DeviceFlowCancelledError(DEVICE_CANCEL_MESSAGE);
-    throw new DeviceFlowFailedError(`xAI device-code request failed: ${errorMessage(error)}`);
+    throw new DeviceFlowFailedError(`xAI device-code request failed: ${failureText(error)}`);
   }
 
   if (!response.ok) {
@@ -627,7 +621,7 @@ async function requestXaiDeviceAuthorization(fetcher: Fetcher, signal: AbortSign
   try {
     payload = await response.json();
   } catch (error) {
-    throw new DeviceFlowFailedError(`xAI device-code response returned invalid JSON: ${errorMessage(error)}`);
+    throw new DeviceFlowFailedError(`xAI device-code response cannot be read: ${failureText(error)}`);
   }
   return parseXaiDeviceAuthorization(payload);
 }
@@ -665,7 +659,7 @@ async function pollXaiDeviceToken(input: {
     });
   } catch (error) {
     if (input.signal.aborted) throw new DeviceFlowCancelledError(DEVICE_CANCEL_MESSAGE);
-    return { status: "failed", message: `xAI device-code token polling failed: ${errorMessage(error)}` };
+    return { status: "failed", message: `xAI device-code token polling failed: ${failureText(error)}` };
   }
 
   let payload: unknown;
@@ -674,7 +668,7 @@ async function pollXaiDeviceToken(input: {
   } catch (error) {
     return {
       status: "failed",
-      message: `xAI device-code token polling returned invalid JSON: ${errorMessage(error)}`,
+      message: `xAI device-code token polling cannot be read: ${failureText(error)}`,
     };
   }
 

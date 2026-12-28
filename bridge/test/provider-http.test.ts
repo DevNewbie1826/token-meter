@@ -135,7 +135,7 @@ describe("callProviderHttp", () => {
         const body = await fetch(url, init);
         received.resolve(body);
         return body;
-      }, { call: { url: server.url.href }, signal: controller.signal, extraSecrets: ["token-secret"] }), expired.promise]);
+      }, { call: { url: server.url.href }, signal: controller.signal }), expired.promise]);
       const body = await received.promise;
       expect(result.status).toBe(200);
       expect(body.bodyUsed).toBe(false);
