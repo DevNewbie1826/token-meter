@@ -150,16 +150,18 @@ final class UserFacingTextTests: XCTestCase {
             text(.transport(bridgeMessage), .usage, networkAvailable: false),
             "인터넷에 연결되지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요."
         )
-        for error in [
-            BridgeServiceError.malformedPayload(bridgeMessage),
-            .partialPayload(bridgeMessage),
-            .invalidProtocol(bridgeMessage),
-        ] {
-            XCTAssertEqual(
-                text(error, .usage),
-                "응답 형식이 바뀌었습니다. 앱을 최신 버전으로 업데이트해 주세요."
-            )
-        }
+        XCTAssertEqual(
+            text(.partialPayload(bridgeMessage), .usage),
+            "서비스가 답을 보냈지만 한도를 하나도 읽지 못했습니다. 마지막으로 확인한 값은 그대로 남습니다. 잠시 후 다시 시도해 주세요."
+        )
+        XCTAssertEqual(
+            text(.malformedPayload(bridgeMessage), .usage),
+            "서비스가 보낸 응답 형식이 바뀌었습니다. 한도를 하나도 읽지 못했습니다. 마지막으로 확인한 값은 그대로 남습니다. 앱을 최신 버전으로 업데이트한 뒤 다시 시도해 주세요."
+        )
+        XCTAssertEqual(
+            text(.invalidProtocol(bridgeMessage), .usage),
+            "응답 형식이 바뀌었습니다. 앱을 최신 버전으로 업데이트해 주세요."
+        )
         XCTAssertEqual(
             text(.upstream(bridgeMessage), .usage),
             "프로바이더 서버에 문제가 있습니다. 잠시 후 다시 시도해 주세요."
@@ -179,6 +181,28 @@ final class UserFacingTextTests: XCTestCase {
                 "요청을 처리하지 못했습니다. 앱을 다시 시작해 주세요."
             )
         }
+    }
+
+    // MARK: - L130 unreadable limits and Genie changed-format answer
+
+    func testUnreadableLimitsAndChangedFormatAreDistinctFromNoData() {
+        let noData = text(.noData, .usage)
+        let unreadableLimits = text(.partialPayload(bridgeMessage), .usage)
+        let changedFormat = text(.malformedPayload(bridgeMessage), .usage)
+
+        XCTAssertEqual(
+            unreadableLimits,
+            "서비스가 답을 보냈지만 한도를 하나도 읽지 못했습니다. 마지막으로 확인한 값은 그대로 남습니다. 잠시 후 다시 시도해 주세요."
+        )
+        XCTAssertEqual(
+            changedFormat,
+            "서비스가 보낸 응답 형식이 바뀌었습니다. 한도를 하나도 읽지 못했습니다. 마지막으로 확인한 값은 그대로 남습니다. 앱을 최신 버전으로 업데이트한 뒤 다시 시도해 주세요."
+        )
+        XCTAssertNotEqual(unreadableLimits, noData)
+        XCTAssertNotEqual(changedFormat, noData)
+        XCTAssertNotEqual(unreadableLimits, changedFormat)
+        XCTAssertTrue(changedFormat.contains("응답 형식이 바뀌었습니다"))
+        XCTAssertFalse(unreadableLimits.contains("응답 형식이 바뀌었습니다"))
     }
 
     // MARK: - Login sentences (B3 key rejection included)

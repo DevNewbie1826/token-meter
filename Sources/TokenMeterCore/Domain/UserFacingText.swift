@@ -93,7 +93,19 @@ public enum UserFacingText {
                 return "프로바이더에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요."
             }
             return "인터넷에 연결되지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요."
-        case .malformedPayload, .partialPayload, .invalidProtocol:
+        case .partialPayload:
+            return textByLogin(
+                place,
+                usage: "서비스가 답을 보냈지만 한도를 하나도 읽지 못했습니다. 마지막으로 확인한 값은 그대로 남습니다. 잠시 후 다시 시도해 주세요.",
+                login: "응답 형식이 바뀌었습니다. 앱을 최신 버전으로 업데이트해 주세요."
+            )
+        case .malformedPayload:
+            return textByLogin(
+                place,
+                usage: "서비스가 보낸 응답 형식이 바뀌었습니다. 한도를 하나도 읽지 못했습니다. 마지막으로 확인한 값은 그대로 남습니다. 앱을 최신 버전으로 업데이트한 뒤 다시 시도해 주세요.",
+                login: "응답 형식이 바뀌었습니다. 앱을 최신 버전으로 업데이트해 주세요."
+            )
+        case .invalidProtocol:
             return "응답 형식이 바뀌었습니다. 앱을 최신 버전으로 업데이트해 주세요."
         case .upstream:
             return textByMethod(
