@@ -71,6 +71,128 @@ function defaultStatusKind(status: number): BridgeErrorKind {
 function retryAfterMsFrom(response: Response): number | undefined {
   const raw = response.headers.get("retry-after");
   if (raw === null) return undefined;
-  const seconds = Number(raw);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+  const value = raw.trim();
+  if (DELAY_SECONDS.test(value)) {
+    return boundedRetryAfterMs(Number(value) * 1000);
+  }
+  const nowMs = Date.now();
+  const retryAtMs = parseHttpDate(value, nowMs);
+  if (retryAtMs === undefined) return undefined;
+  return boundedRetryAfterMs(retryAtMs - nowMs);
+}
+
+const MAX_RETRY_AFTER_MS = Number.MAX_SAFE_INTEGER;
+const DELAY_SECONDS = /^\d+(?:\.\d+)?$/;
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:(\d{2})| (\d)) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+const MONTH_INDEX: ReadonlyMap<string, number> = new Map([
+  ["Jan", 0],
+  ["Feb", 1],
+  ["Mar", 2],
+  ["Apr", 3],
+  ["May", 4],
+  ["Jun", 5],
+  ["Jul", 6],
+  ["Aug", 7],
+  ["Sep", 8],
+  ["Oct", 9],
+  ["Nov", 10],
+  ["Dec", 11],
+]);
+
+type RawDateParts = {
+  readonly year: number | undefined;
+  readonly month: number | undefined;
+  readonly day: number | undefined;
+  readonly hour: number | undefined;
+  readonly minute: number | undefined;
+  readonly second: number | undefined;
+};
+
+function boundedRetryAfterMs(ms: number): number {
+  if (!Number.isFinite(ms)) return MAX_RETRY_AFTER_MS;
+  if (ms <= 0) return 0;
+  return Math.min(Math.round(ms), MAX_RETRY_AFTER_MS);
+}
+
+function parseHttpDate(value: string, nowMs: number): number | undefined {
+  const imf = IMF_FIXDATE.exec(value);
+  if (imf !== null) {
+    return utcMs({
+      year: toInt(imf[3]),
+      month: monthIndex(imf[2]),
+      day: toInt(imf[1]),
+      hour: toInt(imf[4]),
+      minute: toInt(imf[5]),
+      second: toInt(imf[6]),
+    });
+  }
+  const rfc850 = RFC850_DATE.exec(value);
+  if (rfc850 !== null) {
+    const twoDigitYear = toInt(rfc850[3]);
+    const month = monthIndex(rfc850[2]);
+    if (twoDigitYear === undefined || month === undefined) return undefined;
+    const currentYear = new Date(nowMs).getUTCFullYear();
+    const year = Math.floor(currentYear / 100) * 100 + twoDigitYear;
+    const parts = {
+      year,
+      month,
+      day: toInt(rfc850[1]),
+      hour: toInt(rfc850[4]),
+      minute: toInt(rfc850[5]),
+      second: toInt(rfc850[6]),
+    };
+    const candidate = utcMs(parts);
+    if (candidate === undefined) return undefined;
+    if (candidate > addUtcYears(nowMs, 50)) {
+      return utcMs({ ...parts, year: year - 100 });
+    }
+    return candidate;
+  }
+  const asctime = ASCTIME_DATE.exec(value);
+  if (asctime !== null) {
+    return utcMs({
+      year: toInt(asctime[7]),
+      month: monthIndex(asctime[1]),
+      day: toInt(asctime[2] ?? asctime[3]),
+      hour: toInt(asctime[4]),
+      minute: toInt(asctime[5]),
+      second: toInt(asctime[6]),
+    });
+  }
+  return undefined;
+}
+
+function utcMs(parts: RawDateParts): number | undefined {
+  const { year, month, day, hour, minute, second } = parts;
+  if (year === undefined || month === undefined || day === undefined || hour === undefined || minute === undefined || second === undefined) {
+    return undefined;
+  }
+  if (year < 0 || year > 9999 || month < 0 || month > 11 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
+    return undefined;
+  }
+  const base = new Date(0);
+  base.setUTCFullYear(year, month, day);
+  base.setUTCHours(hour, minute, 0, 0);
+  if (base.getUTCFullYear() !== year || base.getUTCMonth() !== month || base.getUTCDate() !== day || base.getUTCHours() !== hour || base.getUTCMinutes() !== minute) {
+    return undefined;
+  }
+  return base.getTime() + second * 1000;
+}
+
+function addUtcYears(ms: number, years: number): number {
+  const current = new Date(ms);
+  const shifted = new Date(0);
+  shifted.setUTCFullYear(current.getUTCFullYear() + years, current.getUTCMonth(), current.getUTCDate());
+  shifted.setUTCHours(current.getUTCHours(), current.getUTCMinutes(), current.getUTCSeconds(), current.getUTCMilliseconds());
+  return shifted.getTime();
+}
+
+function toInt(value: string | undefined): number | undefined {
+  return value === undefined ? undefined : Number(value);
+}
+
+function monthIndex(name: string | undefined): number | undefined {
+  return name === undefined ? undefined : MONTH_INDEX.get(name);
 }
