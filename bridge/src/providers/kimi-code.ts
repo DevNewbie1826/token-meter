@@ -283,6 +283,9 @@ async function exchangeKimiToken(input: {
 
 const rotateKimiToken = durableRotation(exchangeKimiToken);
 
+/** Stands for a limit that the service does not name. The reader needs one; it is taken out of the row again. */
+const NO_LIMIT = Number.MAX_SAFE_INTEGER;
+
 const FIVE_HOUR_LIMIT_USED_UP =
   /^Usage limit reached for 5 hour\. Your limit will reset at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
 
@@ -303,7 +306,7 @@ function withUsedUpLimit(fetcher: Fetcher): Fetcher {
     // Date.parse may turn 31 February into March.
     if (Number.isNaN(resetTime) || new Date(resetTime).getDate() !== Number(day?.slice(8))) return response;
     return Response.json({
-      limits: [{ window: { duration: 5, timeUnit: "HOUR" }, detail: { used: 1, limit: 1, resetTime } }],
+      limits: [{ window: { duration: 5, timeUnit: "HOUR" }, detail: { used: NO_LIMIT, limit: NO_LIMIT, resetTime } }],
     });
   };
 }
@@ -313,9 +316,6 @@ const QUOTA_FIELDS = ["usage", "totalQuota", "limits", "usages"] as const;
 function isEmpty(value: unknown): boolean {
   return value === undefined || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
 }
-
-/** Stands for the limit of a quota that names only what is left; upstream leaves such a quota out. */
-const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 
 function withLimit(quota: unknown): unknown {
   if (!isRecord(quota)) return quota;
@@ -343,7 +343,7 @@ const reader: UpstreamReader = {
     });
     return report && {
       limits: report.limits.map((limit) => limit.amount.limit === NO_LIMIT
-        ? { ...limit, amount: { unit: limit.amount.unit, ...(limit.amount.remaining === undefined ? {} : { remaining: limit.amount.remaining }) } }
+        ? { ...limit, amount: { unit: limit.amount.unit, ...(limit.amount.used === NO_LIMIT ? { usedFraction: 1 } : { remaining: limit.amount.remaining ?? 0 }) } }
         : limit),
     };
   },
