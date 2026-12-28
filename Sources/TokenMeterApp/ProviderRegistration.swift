@@ -22,7 +22,6 @@ enum ProviderRegistrationMethod: Equatable, Sendable, Identifiable {
 
 struct ProviderRegistrationCapability: Equatable, Sendable {
     let methods: [ProviderRegistrationMethod]
-    let allowsBlankAPIKey: Bool
 }
 
 // MARK: - Provider-specific login input fields
@@ -46,42 +45,35 @@ struct ProviderLoginField: Equatable, Identifiable, Sendable {
     var id: String { kind.rawValue }
 }
 
-/// The one small typed policy for provider-specific extra fields. Every
-/// provider defaults to the manifest-derived key field; Alibaba's browser
-/// session adds the cookie/base-URL inputs and GitHub's device flow adds the
-/// optional enterprise host, exactly matching the bridge auth modules.
+/// Login input fields are read from the same generated manifest as the login
+/// methods. Every API-key method starts with the secure key field; provider
+/// extra fields (Alibaba cookie/base URL, GitHub device enterprise host) come
+/// from `ProviderCapability.loginFields` in the JSON.
 enum ProviderLoginFieldPolicy {
     static func fields(for provider: ProviderCapability, method: AuthMethod) -> [ProviderLoginField] {
+        let extras = provider.loginFields
+            .filter { $0.method == method }
+            .compactMap { spec -> ProviderLoginField? in
+                guard let kind = ProviderLoginFieldKind(rawValue: spec.kind) else { return nil }
+                return ProviderLoginField(
+                    kind: kind,
+                    isOptional: spec.isOptional,
+                    isSecure: spec.isSecure,
+                    isMultiline: spec.isMultiline
+                )
+            }
         switch method {
         case .apiKey:
-            var fields = [
+            return [
                 ProviderLoginField(
                     kind: .apiKey,
-                    isOptional: provider.registrationCapability.allowsBlankAPIKey,
+                    isOptional: false,
                     isSecure: true,
                     isMultiline: false
                 ),
-            ]
-            fields.append(contentsOf: extraFields(for: provider, method: method))
-            return fields
+            ] + extras
         case .browser, .device:
-            return extraFields(for: provider, method: method)
-        }
-    }
-
-    static func extraFields(for provider: ProviderCapability, method: AuthMethod) -> [ProviderLoginField] {
-        switch (provider.id, method) {
-        case ("alibaba-token-plan", .apiKey):
-            return [
-                ProviderLoginField(kind: .cookieHeader, isOptional: true, isSecure: true, isMultiline: true),
-                ProviderLoginField(kind: .apiBaseUrl, isOptional: true, isSecure: false, isMultiline: false),
-            ]
-        case ("github-copilot", .device):
-            return [
-                ProviderLoginField(kind: .enterpriseHost, isOptional: true, isSecure: false, isMultiline: false),
-            ]
-        default:
-            return []
+            return extras
         }
     }
 
@@ -89,9 +81,8 @@ enum ProviderLoginFieldPolicy {
     ///
     /// Every present input must be a non-empty string on the wire
     /// (`field "inputs.<k>" must be a non-empty string`), so blank values
-    /// are omitted. For the local transports an omitted key is exactly the
-    /// honest no-auth request; for Alibaba an omitted cookie prompts the
-    /// duplex flow, where an empty response is the explicit skip.
+    /// are omitted. For Alibaba an omitted cookie prompts the duplex flow,
+    /// where an empty response is the explicit skip.
     static func loginInputs(from values: [ProviderLoginFieldKind: String]) -> LoginInputs {
         func trimmedNonEmpty(_ kind: ProviderLoginFieldKind) -> String? {
             guard let raw = values[kind] else { return nil }
@@ -124,13 +115,7 @@ extension ProviderCapability {
                     guard !credentialKinds.isEmpty else { return nil }
                     return .device
                 }
-            },
-            // The local Ollama transport is the sole manifest entry whose
-            // blank API-key input means local no-auth. This predicate uses
-            // capability fields rather than a registration-mode switch.
-            allowsBlankAPIKey: connectorTransport == .builtin("ollama")
-                && authorizationBasis == .deviceNone
-                && productKind == .localActivity
+            }
         )
     }
 
@@ -147,14 +132,12 @@ extension ProviderCapability {
     }
 
     /// A credential is acceptable when its kind is declared by the
-    /// manifest. The `none` credential is accepted only for the
-    /// credential-free local transport, mirroring the bridge's rule.
-    /// OAuth-family methods (browser/device) mint `oauth` credentials by
-    /// construction of the OMP flows — including GitHub's device flow,
+    /// manifest. OAuth-family methods (browser/device) mint `oauth` credentials
+    /// by construction of the OMP flows — including GitHub's device flow,
     /// whose usage-oriented registry list carries only the static arms.
     func accepts(_ credential: BridgeCredential, for method: AuthMethod? = nil) -> Bool {
         if credential == .none {
-            return registrationCapability.allowsBlankAPIKey
+            return false
         }
         if credentialKinds.contains(credential.kind) {
             return true

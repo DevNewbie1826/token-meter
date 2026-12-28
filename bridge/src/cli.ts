@@ -187,15 +187,12 @@ async function loginViaAuthModule(request: LoginRequest, events: AuthEvents): Pr
       clearTimeout(deadlineTimer);
     }
   }
-  const credential = isCredentialFreeLocal(request)
-    ? { kind: "none" as const }
-    : result.credential;
   return {
     schemaVersion: PROTOCOL_VERSION,
     providerId: request.providerId,
     status: "ok",
     completedAtMs: Date.now(),
-    credential,
+    credential: result.credential,
     ...(result.accountLabel !== undefined ? { accountLabel: result.accountLabel } : {}),
   };
 }
@@ -372,12 +369,8 @@ async function dispatch(request: BridgeRequest, fixturePath: string | undefined)
   if (connector === undefined) {
     throw new BridgeError("invalidProvider", `unknown connectorId "${request.connectorId}"`);
   }
-  let effectiveRequest = request;
-  if (request.credential?.kind === "none" && !isCredentialFreeLocal(request)) {
+  if (request.credential?.kind === "none") {
     throw new BridgeError("missingCredential", `provider "${request.providerId}" requires a credential`);
-  }
-  if (request.credential === undefined && isCredentialFreeLocal(request)) {
-    effectiveRequest = { ...request, credential: { kind: "none" } };
   }
   return await withRotationScope(
     {
@@ -385,7 +378,7 @@ async function dispatch(request: BridgeRequest, fixturePath: string | undefined)
       onRotated: credential => writeRotationNotice(request, credential),
     },
     () => connector.fetchUsage({
-      request: effectiveRequest,
+      request: request,
       fetcher: platformFetch,
       nowMs: Date.now(),
     }),
@@ -405,16 +398,6 @@ function writeRotationNotice(request: BridgeRequest, refreshedCredential: Bridge
   };
   // Synchronous: once this returns the line is in the pipe and outlives us.
   writeSync(1, `${JSON.stringify(notice)}\n`);
-}
-
-function isCredentialFreeLocal(request: Pick<LoginRequest, "providerId" | "inputs">): boolean {
-  if (request.inputs?.apiKey?.trim()) {
-    return false;
-  }
-  const capability = listProviderCapabilities().find(provider => provider.id === request.providerId);
-  return capability?.authorizationBasis === "deviceNone"
-    && capability.connectorTransport === "builtin-ollama"
-    && capability.productKind === "localActivity";
 }
 
 export function failureEnvelope(request: BridgeRequest | undefined, error: unknown): BridgeErrorResponse {

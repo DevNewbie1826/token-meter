@@ -14,13 +14,9 @@ final class ProviderManagementTests: XCTestCase {
         "anthropic",
         "cursor",
         "github-copilot",
-        "google-antigravity",
-        "google-gemini-cli",
         "kimi-code",
         "minimax-code",
         "nekos",
-        "ollama",
-        "ollama-cloud",
         "openai-codex",
         "opencode-go",
         "synthetic",
@@ -31,17 +27,9 @@ final class ProviderManagementTests: XCTestCase {
 
     // MARK: - Registry 1.2.0 and locked provider set
 
-    func testAntigravityDeclaresFiveHourDailyAndWeeklyWindows() throws {
-        let provider = try XCTUnwrap(ProviderCatalog.locked.providers.first { $0.id == "google-antigravity" })
-        XCTAssertEqual(provider.declaredWindows, [.fiveHour, .daily, .weekly])
-        XCTAssertEqual(provider.registrySupportTier, .excluded)
-        XCTAssertEqual(provider.pollingPolicy, .notPolled)
-        XCTAssertEqual(provider.authMethods, [.browser])
-    }
-
     func testLatestSourceMetadataPreservesIndependentMixedAmounts() throws {
         XCTAssertEqual(ProviderCatalog.ompPinnedSHA, Self.pinnedOMPSHA)
-        for id in ["anthropic", "cursor", "google-antigravity", "synthetic", "zai"] {
+        for id in ["anthropic", "cursor", "synthetic", "zai"] {
             let provider = try XCTUnwrap(ProviderCatalog.locked.providers.first { $0.id == id })
             XCTAssertEqual(provider.declaredUnit, .unknown, id)
             XCTAssertEqual(provider.pollingPolicy, .notPolled, id)
@@ -59,12 +47,11 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertFalse(ProviderCatalog.locked.providers.contains { ["cline-pass", "devin", "muse-code"].contains($0.id) })
     }
 
-    func testGeneratedCatalogMatchesResourceAndDiscoveryCannotDecodeAsCatalog() throws {
+    func testCatalogMatchesResourceAndDiscoveryCannotDecodeAsCatalog() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let generated = try Data(contentsOf: root.appendingPathComponent("bridge/generated/provider-capabilities.json"))
-        XCTAssertEqual(generated, try Self.registryResourceData())
-        XCTAssertEqual(try ProviderCatalog(decoding: generated), ProviderCatalog.locked)
+        let resource = try Self.registryResourceData()
+        XCTAssertEqual(try ProviderCatalog(decoding: resource), ProviderCatalog.locked)
         let discovery = try Data(contentsOf: root.appendingPathComponent("bridge/generated/provider-discovery.json"))
         XCTAssertThrowsError(try ProviderCatalog(decoding: discovery))
         let object = try jsonObject(from: discovery)
@@ -78,10 +65,10 @@ final class ProviderManagementTests: XCTestCase {
         }
     }
 
-    func testLockedProviderIDsAreExactlyTheSeventeenLockedEntries() {
+    func testLockedProviderIDsAreExactlyTheLockedEntries() {
         let ids = ProviderCatalog.lockedProviderIds
-        XCTAssertEqual(ids.count, 17)
-        XCTAssertEqual(Set(ids).count, 17, "provider ids must be unique")
+        XCTAssertEqual(ids.count, Self.lockedIDs.count)
+        XCTAssertEqual(Set(ids).count, Self.lockedIDs.count, "provider ids must be unique")
         XCTAssertEqual(ids, ids.sorted(), "provider ids must be stable and sorted")
         XCTAssertEqual(ids, Self.lockedIDs)
     }
@@ -91,7 +78,7 @@ final class ProviderManagementTests: XCTestCase {
 
         XCTAssertEqual(decoded.schemaVersion, "1.2.0")
         XCTAssertEqual(decoded.syncedFromSha, Self.pinnedOMPSHA)
-        XCTAssertEqual(decoded.providers.count, 17)
+        XCTAssertEqual(decoded.providers.count, Self.lockedIDs.count)
         XCTAssertEqual(decoded.providers.map(\.id), Self.lockedIDs)
         XCTAssertEqual(decoded, ProviderCatalog.locked)
         for provider in decoded.providers {
@@ -127,9 +114,9 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(authMethodsByID["zai"], [.apiKey, .browser])
     }
 
-    func testLockedCatalogPreservesDisplayNameMap() {
+    func testLockedCatalogCarriesDisplayNamesFromManifest() {
         let catalog = ProviderCatalog.locked
-        XCTAssertEqual(catalog.providers.count, 17)
+        XCTAssertEqual(catalog.providers.count, Self.lockedIDs.count)
         XCTAssertEqual(Set(catalog.providers.map(\.id)), Set(Self.lockedIDs))
         for provider in catalog.providers {
             XCTAssertFalse(provider.displayName.isEmpty)

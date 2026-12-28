@@ -88,20 +88,20 @@ final class LoginProtocolTests: XCTestCase {
     func testDecodesLoginSuccessWithNoneCredential() throws {
         let data = try JSONSerialization.data(withJSONObject: [
             "schemaVersion": "1.3.0",
-            "providerId": "ollama",
+            "providerId": "fixture",
             "status": "ok",
             "completedAtMs": testNowMs,
             "credential": ["kind": "none"],
-            "accountLabel": "Local (no key)",
+            "accountLabel": "Credential-free",
         ])
 
         XCTAssertEqual(
             try LoginResponseDecoder().decode(data),
             .success(LoginSuccess(
-                providerId: "ollama",
+                providerId: "fixture",
                 completedAtMs: testNowMs,
                 credential: .none,
-                accountLabel: "Local (no key)"
+                accountLabel: "Credential-free"
             ))
         )
     }

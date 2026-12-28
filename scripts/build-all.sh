@@ -150,7 +150,7 @@ import glob, json, os, sys
 providers = json.load(open(sys.argv[1]))
 ids = [p['id'] for p in providers['providers']]
 assert providers['schemaVersion'] == '1.2.0', providers['schemaVersion']
-assert len(ids) == 17 and len(set(ids)) == 17, ids
+assert len(ids) == len(set(ids)), ids
 usage = json.load(open(sys.argv[2]))
 assert usage['schemaVersion'] == '1.3.0', usage['schemaVersion']
 assert usage['requestId'] == '00000000-0000-4000-8000-000000000001'
@@ -162,6 +162,7 @@ resources = glob.glob(os.path.join(sys.argv[3], 'Contents/Resources/**/provider-
 assert len(resources) == 1, resources
 registry = json.load(open(resources[0]))
 assert registry['schemaVersion'] == providers['schemaVersion'], registry['schemaVersion']
+assert ids == [p['id'] for p in registry['providers']], (ids, [p['id'] for p in registry['providers']])
 listing_methods = {p['id']: p['authMethods'] for p in providers['providers']}
 registry_methods = {p['id']: p['authMethods'] for p in registry['providers']}
 assert listing_methods == registry_methods, (listing_methods, registry_methods)

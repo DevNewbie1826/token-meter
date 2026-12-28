@@ -85,6 +85,7 @@
  *   defaults, optional refresh_token); OMP xai's parser is stricter.
  */
 
+import type { ProviderDefinition } from "./definition";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
@@ -1171,4 +1172,21 @@ export const xaiOauthAuth: AuthModule = {
     }
     return rotateXaiToken({ credential, fetcher: platformFetch, signal, nowMs: Date.now() });
   },
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "xai-oauth",
+  displayName: "xAI OAuth",
+  supportTier: "excluded",
+  connectorTransport: "builtin-xai-oauth",
+  authMethods: ["device"],
+  credentialKinds: ["oauth"],
+  productKind: "quota",
+  sourceKind: "privateApi",
+  authorizationBasis: "subscriptionOAuth",
+  declaredUnit: "unknown",
+  declaredWindows: ["weekly","monthly"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };

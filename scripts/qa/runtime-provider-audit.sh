@@ -2,7 +2,7 @@
 # Uncredentialed runtime audit of the bundled bridge CLI.
 #
 # Runs the exact helper shipped inside the final .omo/build/TokenMeter.app:
-#   - providers listing must carry 17 unique providers whose auth methods
+#   - providers listing must carry every registry provider uniquely whose auth methods
 #     match the packaged registry resource;
 #   - every provider must be registered in the dispatch layer (a login with
 #     an unoffered method must return the typed invalidRequest, never
@@ -321,15 +321,16 @@ out(f"$ {bridge} providers --format json")
 out(f"exit_code={listing.returncode}")
 out(f"provider_count={len(ids)} provider_unique_count={len(set(ids))}")
 out(f"provider_ids={','.join(sorted(ids))}")
-out("listing_result=" + ("PASS" if listing_ok and len(ids) == 17 and len(set(ids)) == 17 else "FAIL"))
-if not (listing_ok and len(ids) == 17 and len(set(ids)) == 17):
-    failures.append("providers listing")
-
 registry = json.load(open(registry_path))
+registry_ids = [p["id"] for p in registry["providers"]]
 registry_methods = {p["id"]: p["authMethods"] for p in registry["providers"]}
 registry_source = {p["id"]: p["sourceKind"] for p in registry["providers"]}
 registry_kinds = {p["id"]: p["credentialKinds"] for p in registry["providers"]}
 listing_methods = {p["id"]: p["authMethods"] for p in listing_providers}
+listing_ok = listing_ok and sorted(ids) == sorted(registry_ids) and len(ids) == len(set(ids))
+out("listing_result=" + ("PASS" if listing_ok else "FAIL"))
+if not listing_ok:
+    failures.append("providers listing")
 methods_match = listing_methods == registry_methods and set(listing_methods) == set(registry_methods)
 out(f"registry_methods_match_packaged_resource={'PASS' if methods_match else 'FAIL'}")
 if not methods_match:
@@ -351,8 +352,8 @@ for provider in sorted(registry_methods):
     )
     if not ok:
         failures.append(f"dispatch {provider}")
-out(f"providers_registered={registered}/17")
-if registered != 17:
+out(f"providers_registered={registered}/{len(registry_methods)}")
+if registered != len(registry_methods):
     failures.append("dispatch registration incomplete")
 
 # ------------------------------------------------- browser/device cancels --
@@ -388,27 +389,20 @@ for provider in sorted(registry_methods):
             failures.append(f"cancel-hang {provider}/{method}")
         elif not saw_expected:
             failures.append(f"cancel-no-event {provider}/{method}")
-out(f"browser_device_cancel={'PASS' if all(cancel_rows) and len(cancel_rows) == 10 else 'FAIL'} "
+expected_cancel_rows = sum(1 for methods in registry_methods.values() for method in methods if method in ("browser", "device"))
+out(f"browser_device_cancel={'PASS' if all(cancel_rows) and len(cancel_rows) == expected_cancel_rows else 'FAIL'} "
     f"({sum(1 for ok in cancel_rows if ok)}/{len(cancel_rows)} rows)")
 
 # ----------------------------------------------------------- login probes --
 run_probes_section("login probes (sentinel values on stdin only; typed outcomes)")
-CREDENTIAL_FREE_LOCAL = {"ollama"}
 login_rows = []
 for provider in sorted(registry_methods):
     for method in registry_methods[provider]:
-        if provider in CREDENTIAL_FREE_LOCAL and method == "apiKey":
-            # The honest local no-auth path: empty inputs, no sentinel at all.
-            result = probe_login(provider, method, inputs={})
-            expect_ok_none = result["verdict"] == "ok" and result["kind"] == "none"
-            label = "ok:none(credential-free local)"
-            ok = expect_ok_none
-        else:
-            result = probe_login(provider, method, inputs={"apiKey": sentinel()})
-            ok = result["verdict"] in ("ok", "error")
-            label = f"{result['verdict']}:{result['kind']}"
-            if result["verdict"] == "ok":
-                label = "ok:sentinel-credential-minted"
+        result = probe_login(provider, method, inputs={"apiKey": sentinel()})
+        ok = result["verdict"] in ("ok", "error")
+        label = f"{result['verdict']}:{result['kind']}"
+        if result["verdict"] == "ok":
+            label = "ok:sentinel-credential-minted"
         if result["verdict"] == "error" and result["kind"] == "invalidProvider":
             ok = False
         login_rows.append((provider, method, ok))
@@ -426,10 +420,7 @@ out(f"login_probe_rows={'PASS' if all(ok for _, _, ok in login_rows) else 'FAIL'
 run_probes_section("usage connector probes (sentinel credential on stdin only; typed outcomes)")
 usage_rows = []
 for provider in sorted(registry_methods):
-    if provider in CREDENTIAL_FREE_LOCAL:
-        credential = None  # dispatch upgrades the local transport to {none}
-    else:
-        credential = usage_credential(provider)
+    credential = usage_credential(provider)
     started = time.monotonic()
     request = usage_request(provider, credential)
     exit_code, stdout_text, _, timed_out = run_bounded(
@@ -475,21 +466,21 @@ out(f"usage_connectors={'PASS' if all(usage_rows) else 'FAIL'} "
 # ---------------------------------------------------------------- summary --
 out("")
 out("## PASS/FAIL summary")
-out(f"providers_listing={'PASS' if len(ids) == 17 and len(set(ids)) == 17 else 'FAIL'} (17 listed, 17 unique)")
+out(f"providers_listing={'PASS' if listing_ok else 'FAIL'} ({len(ids)} listed, {len(set(ids))} unique)")
 out(f"registry_agreement={'PASS' if methods_match else 'FAIL'}")
-out(f"dispatch_registration={'PASS' if registered == 17 else 'FAIL'} (17/17 providers resolve to auth modules)")
+out(f"dispatch_registration={'PASS' if registered == len(registry_methods) else 'FAIL'} ({registered}/{len(registry_methods)} providers resolve to auth modules)")
 login_ok_count = sum(1 for _, _, ok in login_rows if ok)
 out(f"login_probes={'PASS' if login_ok_count == len(login_rows) else 'FAIL'} ({login_ok_count}/{len(login_rows)} typed outcomes; no crash/hang/invalidProvider)")
 cancel_ok_count = sum(1 for ok in cancel_rows if ok)
-out(f"browser_device_cancel={'PASS' if cancel_ok_count == len(cancel_rows) == 10 else 'FAIL'} ({cancel_ok_count}/{len(cancel_rows)} emitted the expected first event and were reaped by SIGTERM)")
+out(f"browser_device_cancel={'PASS' if cancel_ok_count == len(cancel_rows) == expected_cancel_rows else 'FAIL'} ({cancel_ok_count}/{len(cancel_rows)} emitted the expected first event and were reaped by SIGTERM)")
 usage_ok_count = sum(1 for ok in usage_rows if ok)
-out(f"usage_connectors={'PASS' if usage_ok_count == 17 else 'FAIL'} ({usage_ok_count}/17 typed sentinel outcomes; ok rows carry the registry sourceKind)")
+out(f"usage_connectors={'PASS' if usage_ok_count == len(usage_rows) else 'FAIL'} ({usage_ok_count}/{len(usage_rows)} typed sentinel outcomes; ok rows carry the registry sourceKind)")
 if any(f.startswith("login") for f in failures):
     out("note=login rows that hit the outer bound ignored their request deadlineAtMs and kept running; the app is protected by its own client-side deadline watchdog (BridgeClient reaps the helper), and the bounded-cancel section proves SIGTERM reaps every flow")
 if failures:
     out(f"OVERALL=FAIL blockers={sorted(set(failures))}")
 else:
-    out("OVERALL=PASS (uncredentialed: no authenticated success claimed; ok rows are sentinel-minted or explicit no-quota locals)")
+    out("OVERALL=PASS (uncredentialed: no authenticated success claimed; ok rows are sentinel-minted)")
 out("invalidProvider_seen=0 crash_seen=0 (every non-hang probe returned a trusted typed JSON envelope)")
 sys.exit(1 if failures else 0)
 PYAUDIT

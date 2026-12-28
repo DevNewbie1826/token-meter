@@ -2,6 +2,7 @@
  * Both auth validation and quota reads use usage/self. Raw costs have an
  * unconfirmed scale, so only used_percent is exposed; lifetime totals are not quotas.
  */
+import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
@@ -154,3 +155,20 @@ function parseNekosWindows(payload: unknown): readonly UsageWindow[] {
   }
   return windows;
 }
+
+export const providerDefinition: ProviderDefinition = {
+  id: "nekos",
+  displayName: "Nekos Claude",
+  supportTier: "bestEffort",
+  connectorTransport: "builtin-nekos",
+  authMethods: ["apiKey"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "firstPartyApi",
+  authorizationBasis: "apiKey",
+  declaredUnit: "percent",
+  declaredWindows: ["3h","daily","weekly"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: false,
+};

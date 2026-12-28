@@ -58,7 +58,7 @@ public struct UsageResponseDecoder: Sendable {
     ]
     private static let sourceKinds: Set<String> = [
         "localObserved", "documentedApi", "firstPartyApi", "privateApi",
-        "browserSession", "noQuotaApi",
+        "browserSession",
     ]
     private static let severities: Set<String> = [
         "ok", "warning", "critical", "exhausted", "unknown",

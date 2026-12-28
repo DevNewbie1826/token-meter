@@ -4,6 +4,7 @@
 	"providers": [
 		{
 			"id": "alibaba-token-plan",
+			"displayName": "Alibaba Token Plan",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-alibaba-token-plan",
 			"authMethods": [
@@ -20,10 +21,27 @@
 				"5h",
 				"7d"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": [
+				{
+					"method": "apiKey",
+					"kind": "cookieHeader",
+					"isOptional": true,
+					"isSecure": true,
+					"isMultiline": true
+				},
+				{
+					"method": "apiKey",
+					"kind": "apiBaseUrl",
+					"isOptional": true,
+					"isSecure": false,
+					"isMultiline": false
+				}
+			]
 		},
 		{
 			"id": "anthropic",
+			"displayName": "Anthropic",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-anthropic",
 			"authMethods": [
@@ -41,10 +59,12 @@
 				"7d",
 				"monthly"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "cursor",
+			"displayName": "Cursor",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-cursor",
 			"authMethods": [
@@ -62,10 +82,12 @@
 			"declaredWindows": [
 				"monthly"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "github-copilot",
+			"displayName": "GitHub Copilot",
 			"supportTier": "supported",
 			"connectorTransport": "builtin-github-billing",
 			"authMethods": [
@@ -83,48 +105,20 @@
 			"declaredWindows": [
 				"monthly"
 			],
-			"pollingPolicy": "authorizedDefault"
-		},
-		{
-			"id": "google-antigravity",
-			"supportTier": "excluded",
-			"connectorTransport": "builtin-google-antigravity",
-			"authMethods": [
-				"browser"
-			],
-			"credentialKinds": [
-				"oauth"
-			],
-			"productKind": "quota",
-			"sourceKind": "privateApi",
-			"authorizationBasis": "subscriptionOAuth",
-			"declaredUnit": "unknown",
-			"declaredWindows": [
-				"5h",
-				"daily",
-				"weekly"
-			],
-			"pollingPolicy": "notPolled"
-		},
-		{
-			"id": "google-gemini-cli",
-			"supportTier": "excluded",
-			"connectorTransport": "builtin-google-gemini-cli",
-			"authMethods": [
-				"browser"
-			],
-			"credentialKinds": [
-				"oauth"
-			],
-			"productKind": "quota",
-			"sourceKind": "privateApi",
-			"authorizationBasis": "subscriptionOAuth",
-			"declaredUnit": "percent",
-			"declaredWindows": [],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "authorizedDefault",
+			"loginFields": [
+				{
+					"method": "device",
+					"kind": "enterpriseHost",
+					"isOptional": true,
+					"isSecure": false,
+					"isMultiline": false
+				}
+			]
 		},
 		{
 			"id": "kimi-code",
+			"displayName": "Kimi Code",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-kimi-code",
 			"authMethods": [
@@ -143,10 +137,12 @@
 				"5h",
 				"7d"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "minimax-code",
+			"displayName": "MiniMax Code",
 			"supportTier": "conditional",
 			"connectorTransport": "builtin-minimax-code",
 			"authMethods": [
@@ -162,10 +158,12 @@
 			"declaredWindows": [
 				"weekly"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "nekos",
+			"displayName": "Nekos Claude",
 			"supportTier": "bestEffort",
 			"connectorTransport": "builtin-nekos",
 			"authMethods": [
@@ -183,45 +181,12 @@
 				"daily",
 				"weekly"
 			],
-			"pollingPolicy": "notPolled"
-		},
-		{
-			"id": "ollama",
-			"supportTier": "conditional",
-			"connectorTransport": "builtin-ollama",
-			"authMethods": [
-				"apiKey"
-			],
-			"credentialKinds": [
-				"apiKey",
-				"none"
-			],
-			"productKind": "localActivity",
-			"sourceKind": "noQuotaApi",
-			"authorizationBasis": "deviceNone",
-			"declaredUnit": "unknown",
-			"declaredWindows": [],
-			"pollingPolicy": "notPolled"
-		},
-		{
-			"id": "ollama-cloud",
-			"supportTier": "conditional",
-			"connectorTransport": "builtin-ollama-cloud",
-			"authMethods": [
-				"apiKey"
-			],
-			"credentialKinds": [
-				"apiKey"
-			],
-			"productKind": "localActivity",
-			"sourceKind": "noQuotaApi",
-			"authorizationBasis": "deviceNone",
-			"declaredUnit": "unknown",
-			"declaredWindows": [],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "openai-codex",
+			"displayName": "OpenAI Codex",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-openai-codex",
 			"authMethods": [
@@ -236,10 +201,12 @@
 			"authorizationBasis": "subscriptionOAuth",
 			"declaredUnit": "percent",
 			"declaredWindows": [],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "opencode-go",
+			"displayName": "OpenCode Go",
 			"supportTier": "bestEffort",
 			"connectorTransport": "builtin-opencode-go",
 			"authMethods": [
@@ -257,10 +224,12 @@
 				"7d",
 				"monthly"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "synthetic",
+			"displayName": "Synthetic",
 			"supportTier": "conditional",
 			"connectorTransport": "builtin-synthetic",
 			"authMethods": [
@@ -277,10 +246,12 @@
 				"5h",
 				"7d"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "umans",
+			"displayName": "Umans",
 			"supportTier": "conditional",
 			"connectorTransport": "builtin-umans",
 			"authMethods": [
@@ -296,10 +267,12 @@
 			"declaredWindows": [
 				"5h"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "xai-oauth",
+			"displayName": "xAI OAuth",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-xai-oauth",
 			"authMethods": [
@@ -316,10 +289,12 @@
 				"weekly",
 				"monthly"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		},
 		{
 			"id": "zai",
+			"displayName": "Z.ai",
 			"supportTier": "conditional",
 			"connectorTransport": "builtin-zai",
 			"authMethods": [
@@ -337,7 +312,8 @@
 				"5h",
 				"7d"
 			],
-			"pollingPolicy": "notPolled"
+			"pollingPolicy": "notPolled",
+			"loginFields": []
 		}
 	]
 }

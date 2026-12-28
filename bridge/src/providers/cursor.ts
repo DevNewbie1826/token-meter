@@ -85,6 +85,7 @@
  *   merged row order [...legacy, ...summary] is preserved.
  */
 
+import type { ProviderDefinition } from "./definition";
 import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
 import type { BrowserOpener } from "../auth/open-browser";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
@@ -871,3 +872,20 @@ export async function refreshCursorCredential(
   }
   return await rotateCursorToken(credential, fetcher, signal, Date.now());
 }
+
+export const providerDefinition: ProviderDefinition = {
+  id: "cursor",
+  displayName: "Cursor",
+  supportTier: "excluded",
+  connectorTransport: "builtin-cursor",
+  authMethods: ["browser","apiKey"],
+  credentialKinds: ["oauth","bearer"],
+  productKind: "quota",
+  sourceKind: "privateApi",
+  authorizationBasis: "subscriptionOAuth",
+  declaredUnit: "unknown",
+  declaredWindows: ["monthly"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
+};

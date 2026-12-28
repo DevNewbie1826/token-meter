@@ -238,45 +238,6 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertTrue(model.isRegistered("github-copilot"))
     }
 
-    // MARK: - Ollama blank key
-
-    func testOllamaBlankKeyIsOmittedOnTheWireAndStoresBridgeReturnedNoneCredential() async throws {
-        let credentials = AppTestCredentialStore()
-        let bridge = AppTestBridge()
-        bridge.stubLoginOutcome { request in
-            .success(LoginSuccess(
-                providerId: request.providerId,
-                completedAtMs: 16,
-                credential: BridgeCredential.none,
-                accountLabel: "Local (no key)"
-            ))
-        }
-        bridge.usageHandler = { request in .report(testReport(for: request)) }
-        let model = makeModel(credentials: credentials, bridge: bridge)
-
-        // A blank key must be omitted: the wire rejects present-but-empty
-        // inputs, and the helper answers the omitted key with the honest
-        // `{none}` credential.
-        await model.register(
-            providerId: "ollama",
-            method: .apiKey,
-            inputs: ProviderLoginFieldPolicy.loginInputs(from: [.apiKey: "  "])
-        )
-
-        XCTAssertEqual(bridge.loginRequests.map(\.method), [.apiKey])
-        XCTAssertNil(bridge.loginRequests.first?.inputs?.apiKey, "blank key is omitted on the wire")
-        XCTAssertTrue(model.isRegistered("ollama"))
-        XCTAssertEqual(model.card(for: "ollama")?.accountName, "Local (no key)")
-
-        let accountRef = try XCTUnwrap(model.accountRef(for: "ollama"))
-        XCTAssertNil(credentials.stored(for: accountRef), "none credential is not persisted as a secret")
-
-        XCTAssertEqual(bridge.usageRequests.count, 1)
-        XCTAssertEqual(bridge.usageRequests.first?.credential, BridgeCredential.none, "refresh uses the honest none credential")
-        XCTAssertNil(model.card(for: "ollama")?.error, "empty noQuota report is not an error")
-        XCTAssertEqual(model.card(for: "ollama")?.showsNoStandaloneUsageAPI, true)
-    }
-
     // MARK: - Bridge validation
 
     func testBridgeAPIKeyValidationFailureSurfacesTypedErrorAndPersistsNothing() async throws {
@@ -644,24 +605,81 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         )
     }
 
-    func testCredentialFreeOllamaMetadataRestoresWithoutCredentialFileEntry() throws {
+    func testAccountsOfRemovedProvidersStayStoredWhileOtherAccountsAreRefreshedAndSaved() async throws {
+        // Accounts of providers that left the catalog may already be on disk.
+        // Starting, refreshing and registering another account must show no
+        // card for them and must keep their records and logins, so an older
+        // version still finds them.
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let metadata = try ProviderManagementStore(storageDirectory: directory)
-        try metadata.upsert(account: AccountRecord(
-            providerId: "ollama",
-            accountRef: "ollama:local",
-            displayName: "Local Ollama",
-            credentialRevision: 0
-        ))
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let metadata = try ProviderManagementStore(storageDirectory: records)
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        let googleLogin = BridgeCredential.oauth(
+            access: "invented-access",
+            refresh: "invented-refresh",
+            expiresAtMs: 1_787_011_200_000,
+            identity: ["email": "old@example.com", "projectId": "invented-project"]
+        )
+        let removed: [(providerId: String, login: BridgeCredential?)] = [
+            ("google-antigravity", googleLogin),
+            ("google-gemini-cli", googleLogin),
+            ("ollama", nil),
+            ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-old-key")),
+        ]
+        for (providerId, login) in removed {
+            let accountRef = "\(providerId):old"
+            let revision = try login.map { try credentials.save(credential: $0, for: accountRef) } ?? 0
+            try metadata.upsert(account: AccountRecord(
+                providerId: providerId,
+                accountRef: accountRef,
+                displayName: "Old",
+                credentialRevision: revision
+            ))
+        }
+        let keptLogin = BridgeCredential.staticCredential(kind: .apiKey, secret: "invented-kept-key")
+        let kept = AccountRecord(
+            providerId: "minimax-code",
+            accountRef: "minimax-code:kept",
+            displayName: "Kept",
+            credentialRevision: try credentials.save(credential: keptLogin, for: "minimax-code:kept")
+        )
+        try metadata.upsert(account: kept)
+        func recordBytes() throws -> [Data] {
+            try removed.map { try Data(contentsOf: records.appendingPathComponent("\($0.providerId).json")) }
+        }
+        func storedLogins() throws -> [String: NSDictionary] {
+            let document = try JSONSerialization.jsonObject(with: Data(contentsOf: loginFile)) as? [String: Any]
+            return try XCTUnwrap(document?["credentials"] as? [String: NSDictionary])
+        }
+        let recordsBefore = try recordBytes()
+        let loginsBefore = try storedLogins()
+        XCTAssertEqual(loginsBefore.count, 4)
+        let bridge = AppTestBridge()
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 11,
+                credential: .staticCredential(kind: .apiKey, secret: "invented-new-key")
+            ))
+        }
 
-        let restored = makeModel(
-            credentials: AppTestCredentialStore(),
-            bridge: AppTestBridge(),
-            metadata: metadata
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata)
+        await model.refresh(providerId: "minimax-code")
+        await model.register(
+            providerId: "kimi-code",
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "invented-typed-key")
         )
 
-        XCTAssertTrue(restored.isRegistered("ollama"))
-        XCTAssertEqual(restored.accountRef(for: "ollama"), "ollama:local")
+        XCTAssertEqual(Set(model.cards.map(\.provider.id)), ["kimi-code", "minimax-code"])
+        XCTAssertEqual(Set(bridge.usageRequests.map(\.providerId)), ["kimi-code", "minimax-code"])
+        XCTAssertEqual(try recordBytes(), recordsBefore)
+        XCTAssertEqual(try metadata.accounts(forProvider: "minimax-code"), [kept])
+        let newRef = try XCTUnwrap(model.accountRef(for: "kimi-code"))
+        var loginsAfter = try storedLogins()
+        XCTAssertNotNil(loginsAfter.removeValue(forKey: newRef), "the new login was saved in the same file")
+        XCTAssertEqual(loginsAfter, loginsBefore)
     }
 }

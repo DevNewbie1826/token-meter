@@ -2,35 +2,30 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://token-meter.app/schemas/TokenMeter/1.2.0/registry.schema.json",
   "title": "TokenMeter/1.2.0 provider capability registry",
-  "description": "Capability metadata for the 17 reviewed implementations. Carries no model catalog, credentials or pending discovery fields. Newly discovered integrations belong exclusively to discovery.schema.json, never this shipped manifest or listing. Sync may never promote support, authorization or polling policy. declaredUnit is unknown for mixed or unspecified amounts; individual usage windows retain their actual units. Registry schemaVersion is independent from the bridge wire schemaVersion.",
+  "description": "Capability metadata for the reviewed implementations. Carries no model catalog, credentials or pending discovery fields. Newly discovered integrations belong exclusively to discovery.schema.json, never this shipped manifest or listing. Sync may never promote support, authorization or polling policy. declaredUnit is unknown for mixed or unspecified amounts; individual usage windows retain their actual units. Registry schemaVersion is independent from the bridge wire schemaVersion.",
   "$defs": {
     "supportTier": { "enum": ["supported", "bestEffort", "conditional", "excluded"] },
     "connectorTransport": {
-      "enum": [
-        "builtin-github-billing",
-        "builtin-alibaba-token-plan",
-        "builtin-anthropic",
-        "builtin-cursor",
-        "builtin-google-antigravity",
-        "builtin-google-gemini-cli",
-        "builtin-kimi-code",
-        "builtin-minimax-code",
-        "builtin-nekos",
-        "builtin-ollama",
-        "builtin-ollama-cloud",
-        "builtin-openai-codex",
-        "builtin-opencode-go",
-        "builtin-synthetic",
-        "builtin-umans",
-        "builtin-xai-oauth",
-        "builtin-zai",
-        "external"
-      ]
+      "type": "string",
+      "pattern": "^(builtin-[a-z0-9-]+|external)$"
     },
     "registryAuthMethod": { "enum": ["apiKey", "browser", "device"] },
-    "registryCredentialKind": { "enum": ["none", "bearer", "apiKey", "oauth"] },
+    "registryCredentialKind": { "enum": ["bearer", "apiKey", "oauth"] },
+    "loginFieldKind": { "enum": ["apiKey", "cookieHeader", "apiBaseUrl", "enterpriseHost"] },
+    "loginFieldSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "kind", "isOptional", "isSecure", "isMultiline"],
+      "properties": {
+        "method": { "$ref": "#/$defs/registryAuthMethod" },
+        "kind": { "$ref": "#/$defs/loginFieldKind" },
+        "isOptional": { "type": "boolean" },
+        "isSecure": { "type": "boolean" },
+        "isMultiline": { "type": "boolean" }
+      }
+    },
     "registryProductKind": {
-      "enum": ["quota", "billingUsage", "organizationUsage", "localActivity", "unreviewed"]
+      "enum": ["quota", "billingUsage", "organizationUsage", "unreviewed"]
     },
     "registrySourceKind": {
       "enum": [
@@ -38,13 +33,12 @@
         "firstPartyApi",
         "privateApi",
         "browserSession",
-        "noQuotaApi",
         "localObserved",
         "unreviewed"
       ]
     },
     "authorizationBasis": {
-      "enum": ["documentedUserBilling", "subscriptionOAuth", "apiKey", "browserSession", "deviceNone", "unreviewed"]
+      "enum": ["documentedUserBilling", "subscriptionOAuth", "apiKey", "browserSession", "unreviewed"]
     },
     "declaredWindow": { "enum": ["3h", "5h", "7d", "daily", "weekly", "monthly"] },
     "pollingPolicy": { "enum": ["authorizedDefault", "notPolled"] },
@@ -53,6 +47,7 @@
       "additionalProperties": false,
       "required": [
         "id",
+        "displayName",
         "supportTier",
         "connectorTransport",
         "authMethods",
@@ -62,10 +57,12 @@
         "authorizationBasis",
         "declaredUnit",
         "declaredWindows",
-        "pollingPolicy"
+        "pollingPolicy",
+        "loginFields"
       ],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 },
         "supportTier": { "$ref": "#/$defs/supportTier" },
         "connectorTransport": { "$ref": "#/$defs/connectorTransport" },
         "authMethods": {
@@ -87,7 +84,11 @@
           "items": { "$ref": "#/$defs/declaredWindow" },
           "uniqueItems": true
         },
-        "pollingPolicy": { "$ref": "#/$defs/pollingPolicy" }
+        "pollingPolicy": { "$ref": "#/$defs/pollingPolicy" },
+        "loginFields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/loginFieldSpec" }
+        }
       }
     },
     "providersListing": {
@@ -98,8 +99,6 @@
         "schemaVersion": { "const": "1.2.0" },
         "providers": {
           "type": "array",
-          "minItems": 17,
-          "maxItems": 17,
           "items": { "$ref": "#/$defs/providerCapability" }
         }
       }
@@ -113,8 +112,6 @@
         "syncedFromSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
         "providers": {
           "type": "array",
-          "minItems": 17,
-          "maxItems": 17,
           "items": { "$ref": "#/$defs/providerCapability" }
         }
       }

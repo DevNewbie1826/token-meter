@@ -193,7 +193,7 @@ if (import.meta.main) {
   const checkoutPath = flagValue(args, "--checkout") ?? process.env["OMP_CHECKOUT"] ?? "";
   const discovery = args.includes("--discovery");
   const outPath = flagValue(args, "--out") ?? resolve(import.meta.dir,
-    discovery ? "../generated/provider-discovery.json" : "../generated/provider-capabilities.json");
+    discovery ? "../generated/provider-discovery.json" : "../../Sources/TokenMeterCore/Resources/provider-capabilities.json");
   try {
     const manifest = discovery ? syncOmpDiscovery({ checkoutPath }) : syncOmpRegistry({ checkoutPath });
     mkdirSync(dirname(outPath), { recursive: true });

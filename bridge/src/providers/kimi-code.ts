@@ -62,6 +62,7 @@
  *   the bridge) instead of Date.now() at parse time.
  */
 
+import type { ProviderDefinition } from "./definition";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -889,4 +890,21 @@ export const kimiCodeAuth: AuthModule = {
     }
     return rotateKimiToken({ credential, fetcher: platformFetch, signal, nowMs: Date.now() });
   },
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "kimi-code",
+  displayName: "Kimi Code",
+  supportTier: "excluded",
+  connectorTransport: "builtin-kimi-code",
+  authMethods: ["device","apiKey"],
+  credentialKinds: ["oauth","apiKey"],
+  productKind: "quota",
+  sourceKind: "firstPartyApi",
+  authorizationBasis: "subscriptionOAuth",
+  declaredUnit: "unknown",
+  declaredWindows: ["5h","7d"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };
