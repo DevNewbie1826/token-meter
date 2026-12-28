@@ -271,7 +271,10 @@ function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow 
   }
   const ratio = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
   const stated = resolveUsedFraction({ id, label, amount });
-  const fraction = ratio !== undefined && ratio > 1 && stated === 1 ? ratio : stated;
+  // The app needs a finite share: recover an exact overage only from a finite
+  // ratio, and keep an overflow share at 1 (used up), as upstream caps it.
+  const exact = ratio !== undefined && Number.isFinite(ratio) && ratio > 1 && stated === 1 ? ratio : stated;
+  const fraction = exact !== undefined && !Number.isFinite(exact) ? (exact > 0 ? 1 : undefined) : exact;
   const usedFits = ratio === undefined || fraction === undefined || fractionsConsistent(fraction, ratio, 1);
   const remainingFits = usableRemaining !== undefined
     && (limit === undefined || limit <= 0 || fraction === undefined

@@ -618,6 +618,22 @@ describe("upstream connection: login and rows", () => {
       .toMatchObject({ resolvedFraction: 1.5, severity: "exhausted", used: 60, limit: 40, remaining: 0 });
   });
 
+  test("an overflow share capped by upstream stays a finite used-up limit", async () => {
+    expect(await row({ used: 1e308, limit: 1e-308, usedFraction: 1, unit: "credits" }))
+      .toEqual({
+        id: "row", label: "Row", unit: "credits", severity: "exhausted",
+        resolvedFraction: 1, limit: 1e-308,
+      });
+  });
+
+  test("an overflow ratio computed from the amounts stays a finite used-up limit", async () => {
+    expect(await row({ used: 1e308, limit: 1e-308, remaining: 0, unit: "requests" }))
+      .toEqual({
+        id: "row", label: "Row", unit: "requests", severity: "exhausted",
+        resolvedFraction: 1, limit: 1e-308, remaining: 0,
+      });
+  });
+
   test("a rounded amount that contradicts the fraction is left out", async () => {
     const window = await row({ used: 22, limit: 24, remaining: 2, usedFraction: 0.92385, unit: "usd" });
     expect(window).toEqual({
