@@ -159,6 +159,21 @@ export type BridgeErrorResponse = {
 
 export type BridgeResponse = BridgeSuccessResponse | BridgeErrorResponse;
 
+/**
+ * A line written before the response as soon as a token was rotated, so that
+ * the new credential survives even when this process never answers.
+ */
+export type BridgeRotationNotice = {
+  readonly schemaVersion: typeof PROTOCOL_VERSION;
+  readonly requestId: string;
+  readonly providerId: string;
+  readonly connectorId: string;
+  readonly accountRef: string;
+  readonly status: "rotated";
+  readonly completedAtMs: number;
+  readonly refreshedCredential: BridgeCredential;
+};
+
 /** Typed bridge failure. Messages must never embed credential material. */
 export class BridgeError extends Error {
   readonly name = "BridgeError";

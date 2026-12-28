@@ -3,7 +3,8 @@
 // Usage runs as `usage --stdin`; login runs as a duplex `login --stdin`
 // NDJSON session. Request objects — the only places credentials or login
 // inputs travel — are written to stdin, never argv or the environment. Usage
-// reads one strict response object from stdout. Login keeps stdin open for
+// reads one strict response object from stdout, preceded by a rotation line
+// when the helper renewed the token. Login keeps stdin open for
 // correlated promptResponse lines while AuthEvent NDJSON arrives on stderr.
 import Darwin
 import Foundation
@@ -43,6 +44,9 @@ public struct BridgeClient: Sendable {
     public static let maximumStderrBytes = 64 * 1024
     /// Watchdog upper bound so absurd deadlines cannot overflow the sleep.
     private static let maximumWatchdogMs: Int64 = 3_600_000
+    /// The helper stops its own requests at the deadline and then answers;
+    /// it is ended only when that answer has not come by this much later.
+    private static let answerGraceMs: Int64 = 1_000
 
     private let executableURL: URL
     private let arguments: [String]
@@ -75,6 +79,16 @@ public struct BridgeClient: Sendable {
     /// `.failure`; transport-level failures also map into the typed
     /// taxonomy, so this call never throws.
     public func fetchUsage(_ request: UsageRequest) async -> UsageResponse {
+        await fetchUsage(request) { _ in }
+    }
+
+    /// `onRotation` runs as soon as the helper renewed the token, usually long
+    /// before the usage answer. Renewing invalidates the old token, so the
+    /// caller must store the new one there. It completes before this returns.
+    public func fetchUsage(
+        _ request: UsageRequest,
+        onRotation: @escaping @Sendable (BridgeCredential) async -> Void
+    ) async -> UsageResponse {
         let encoded: Data
         do {
             encoded = try UsageRequestEncoder().encode(request)
@@ -101,18 +115,20 @@ public struct BridgeClient: Sendable {
             return .failure(.dependency("failed to launch bridge helper: \(error.localizedDescription)"))
         }
 
-        // The request deadline becomes a watchdog that terminates the helper;
-        // readers then observe EOF instead of hanging.
+        // A watchdog ends a helper that does not answer; readers then observe
+        // EOF instead of hanging.
         let remainingMs = max(0, min(request.deadlineAtMs - clock.nowMs(), Self.maximumWatchdogMs))
         let timedOut = TimeoutFlag()
         let watchdog = Task { [process] in
             do {
-                try await Task.sleep(nanoseconds: UInt64(remainingMs) * 1_000_000)
+                try await Task.sleep(
+                    nanoseconds: UInt64(remainingMs + Self.answerGraceMs) * 1_000_000
+                )
             } catch {
                 return
             }
             timedOut.set()
-            if process.isRunning { process.terminate() }
+            terminateAndEscalate(process)
         }
         defer { watchdog.cancel() }
 
@@ -127,9 +143,10 @@ public struct BridgeClient: Sendable {
         // a full pipe buffer.
         let stdoutHandle = stdoutPipe.fileHandleForReading
         let stderrHandle = stderrPipe.fileHandleForReading
-        async let stdoutData = Self.readUpTo(
+        async let answer = Self.readAnswer(
             handle: stdoutHandle,
-            limit: UsageResponseDecoder.maximumResponseBytes
+            request: request,
+            onRotation: onRotation
         )
         async let stderrData = Self.readUpTo(
             handle: stderrHandle,
@@ -137,16 +154,15 @@ public struct BridgeClient: Sendable {
         )
 
         _ = await termination.wait()
-        let (stdout, stderr) = await (stdoutData, stderrData)
+        let ((stdout, rotation), stderr) = await (answer, stderrData)
+        let secrets = (request.credential?.redactionSecrets ?? [])
+            + (rotation?.redactionSecrets ?? [])
 
         guard !stdout.isEmpty else {
-            if timedOut.isSet || remainingMs == 0 {
-                return .failure(.timeout)
-            }
-            return .failure(.transport(Self.noOutputDetail(
-                stderr: stderr,
-                secrets: request.credential?.redactionSecrets ?? []
-            )))
+            let error: BridgeServiceError = timedOut.isSet || remainingMs == 0
+                ? .timeout
+                : .transport(Self.noOutputDetail(stderr: stderr, secrets: secrets))
+            return .failure(error.attaching(refreshedCredential: rotation))
         }
         do {
             let response = try UsageResponseDecoder().decode(
@@ -157,15 +173,14 @@ public struct BridgeClient: Sendable {
                 expectingAccountRef: request.accountRef
             )
             if case .failure(let error) = response {
-                let secrets = (request.credential?.redactionSecrets ?? [])
-                    + (error.refreshedCredential?.redactionSecrets ?? [])
-                return .failure(error.redacting(secrets: secrets))
+                return .failure(Self.keeping(rotation, in: error).redacting(
+                    secrets: secrets + (error.refreshedCredential?.redactionSecrets ?? [])
+                ))
             }
             return response
         } catch let error as BridgeServiceError {
-            return .failure(error.redacting(
-                secrets: (request.credential?.redactionSecrets ?? [])
-                    + (error.refreshedCredential?.redactionSecrets ?? [])
+            return .failure(Self.keeping(rotation, in: error).redacting(
+                secrets: secrets + (error.refreshedCredential?.redactionSecrets ?? [])
             ))
         } catch {
             return .failure(.internalError("undecodable bridge response"))
@@ -325,9 +340,7 @@ public struct BridgeClient: Sendable {
     ) async {
         await Task.detached(priority: .utility) {
             var buffer = Data()
-            while true {
-                let chunk = handle.availableData
-                if chunk.isEmpty { break }
+            for await chunk in Self.chunks(of: handle) {
                 buffer.append(chunk)
                 while let newline = buffer.firstIndex(of: 0x0A) {
                     let line = buffer.subdata(in: buffer.startIndex..<newline)
@@ -351,15 +364,70 @@ public struct BridgeClient: Sendable {
         }.value
     }
 
+    // MARK: - Usage internals
+
+    /// A credential on the answer itself is newer than the rotation line.
+    private static func keeping(
+        _ rotation: BridgeCredential?,
+        in error: BridgeServiceError
+    ) -> BridgeServiceError {
+        error.refreshedCredential == nil
+            ? error.attaching(refreshedCredential: rotation)
+            : error
+    }
+
+    /// Reads stdout until EOF and returns the response bytes. A leading
+    /// rotation line is taken out and reported while the helper still runs.
+    private static func readAnswer(
+        handle: FileHandle,
+        request: UsageRequest,
+        onRotation: @escaping @Sendable (BridgeCredential) async -> Void
+    ) async -> (response: Data, rotation: BridgeCredential?) {
+        await Task.detached(priority: .utility) {
+            var data = Data()
+            var rotation: BridgeCredential?
+            for await chunk in Self.chunks(of: handle) {
+                // Too long already, the decoder rejects it: only empty the pipe.
+                if data.count > UsageResponseDecoder.maximumResponseBytes { continue }
+                data.append(chunk)
+                if rotation == nil,
+                   let newline = data.firstIndex(of: 0x0A),
+                   let credential = UsageResponseDecoder().decodeRotation(
+                       Data(data[..<newline]),
+                       for: request
+                   ) {
+                    rotation = credential
+                    data = Data(data[data.index(after: newline)...])
+                    await onRotation(credential)
+                }
+            }
+            return (data, rotation)
+        }.value
+    }
+
     // MARK: - Shared internals
+
+    /// Everything the helper writes to one pipe, until EOF. The read blocks for
+    /// as long as the helper is silent, so it stays off Swift's few shared
+    /// threads: there, 20 helpers that ignore SIGTERM were ended far too late.
+    /// It reads only when the next chunk is wanted, so nothing piles up.
+    private static func chunks(of handle: FileHandle) -> AsyncStream<Data> {
+        let queue = DispatchQueue(label: "token-meter.bridge.read", qos: .utility)
+        return AsyncStream(unfolding: {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    let chunk = handle.availableData
+                    continuation.resume(returning: chunk.isEmpty ? nil : chunk)
+                }
+            }
+        })
+    }
 
     private static func readUpTo(handle: FileHandle, limit: Int) async -> Data {
         await Task.detached(priority: .utility) { () -> Data in
             var data = Data()
             var overLimit = false
-            while true {
-                let chunk = handle.availableData
-                if chunk.isEmpty { break }
+            for await chunk in Self.chunks(of: handle) {
                 if !overLimit {
                     let remaining = max(0, limit + 1 - data.count)
                     data.append(chunk.prefix(remaining))
@@ -430,8 +498,6 @@ private final class ProcessTermination: @unchecked Sendable {
 }
 
 private final class LoginProcessControl: @unchecked Sendable {
-    private static let forceKillDelay: DispatchTimeInterval = .milliseconds(500)
-
     private let lock = NSLock()
     private let events: AsyncStream<AuthEvent>.Continuation
     private var process: Process?
@@ -515,7 +581,7 @@ private final class LoginProcessControl: @unchecked Sendable {
         try? stdin?.close()
         lock.unlock()
         if let process {
-            Self.terminateAndEscalate(process)
+            terminateAndEscalate(process)
         }
     }
 
@@ -525,7 +591,7 @@ private final class LoginProcessControl: @unchecked Sendable {
         let process = self.process
         lock.unlock()
         if shouldTerminate, let process {
-            Self.terminateAndEscalate(process)
+            terminateAndEscalate(process)
         }
     }
 
@@ -537,7 +603,7 @@ private final class LoginProcessControl: @unchecked Sendable {
         try? stdin?.close()
         lock.unlock()
         if let process {
-            Self.terminateAndEscalate(process)
+            terminateAndEscalate(process)
         }
     }
 
@@ -593,7 +659,7 @@ private final class LoginProcessControl: @unchecked Sendable {
             try? stdin.close()
             lock.unlock()
             if let process {
-                Self.terminateAndEscalate(process)
+                terminateAndEscalate(process)
             }
         }
     }
@@ -607,20 +673,20 @@ private final class LoginProcessControl: @unchecked Sendable {
         try? stdin?.close()
         lock.unlock()
         if let process {
-            Self.terminateAndEscalate(process)
+            terminateAndEscalate(process)
         }
     }
+}
 
-    private static func terminateAndEscalate(_ process: Process) {
-        guard process.isRunning else { return }
-        let processIdentifier = process.processIdentifier
-        process.terminate()
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + forceKillDelay
-        ) {
-            if process.isRunning {
-                _ = Darwin.kill(processIdentifier, SIGKILL)
-            }
+/// Ends exactly the helper this client launched, by force when it ignores the
+/// first request.
+private func terminateAndEscalate(_ process: Process) {
+    guard process.isRunning else { return }
+    let processIdentifier = process.processIdentifier
+    process.terminate()
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(500)) {
+        if process.isRunning {
+            _ = Darwin.kill(processIdentifier, SIGKILL)
         }
     }
 }

@@ -135,7 +135,7 @@ import {
 } from "../auth/loopback";
 import type { CallbackResult, LoopbackCallbackHandle } from "../auth/loopback";
 import { generatePKCE } from "../auth/pkce";
-import { rethrowWithRefreshedCredential } from "../auth/refresh";
+import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
@@ -546,7 +546,7 @@ function buildCodexWindows(parsed: ParsedUsage, nowMs: number): UsageWindow[] {
  * and expires_in. Workspace identity is never rewritten (the workspace is
  * fixed at login, OMP comment).
  */
-async function rotateCodexToken(
+async function renewCodexToken(
   credential: OAuthCredential,
   fetcher: Fetcher,
   signal: AbortSignal,
@@ -600,6 +600,8 @@ async function rotateCodexToken(
     },
   };
 }
+
+const rotateCodexToken = durableRotation(renewCodexToken);
 
 // ---------------------------------------------------------------------------
 // Usage connector (OMP packages/ai/src/usage/openai-codex.ts)

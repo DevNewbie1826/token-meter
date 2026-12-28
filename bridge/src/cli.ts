@@ -5,7 +5,8 @@
  *   token-meter-bridge usage --stdin [--fixture <path>]
  *   token-meter-bridge login --stdin
  *
- * Usage reads one JSON request and writes one JSON response. Login is a
+ * Usage reads one JSON request and writes one JSON response line, preceded by
+ * a "rotated" line when the fetch renewed the OAuth token. Login is a
  * duplex NDJSON session: the first stdin line is the login request, later
  * stdin lines are correlated promptResponse messages, progress/prompt events
  * stream to stderr, and one final response line is written to stdout. Bridge
@@ -13,7 +14,7 @@
  * to stderr and exits 2.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { Interface as ReadlineInterface } from "node:readline";
 import { fetchFixtureUsage } from "./connectors/fixture";
@@ -28,6 +29,8 @@ import {
   redactSecrets,
 } from "./protocol";
 import type { BridgeErrorResponse, BridgeErrorPayload, BridgeRequest, BridgeResponse } from "./protocol";
+import type { BridgeCredential, BridgeRotationNotice } from "./protocol-core";
+import { withRotationScope } from "./auth/refresh";
 import { lookupAuth, lookupConnector } from "./dispatch";
 import type {
   AuthEvents,
@@ -376,11 +379,32 @@ async function dispatch(request: BridgeRequest, fixturePath: string | undefined)
   if (request.credential === undefined && isCredentialFreeLocal(request)) {
     effectiveRequest = { ...request, credential: { kind: "none" } };
   }
-  return await connector.fetchUsage({
-    request: effectiveRequest,
-    fetcher: platformFetch,
-    nowMs: Date.now(),
-  });
+  return await withRotationScope(
+    {
+      deadlineAtMs: request.deadlineAtMs,
+      onRotated: credential => writeRotationNotice(request, credential),
+    },
+    () => connector.fetchUsage({
+      request: effectiveRequest,
+      fetcher: platformFetch,
+      nowMs: Date.now(),
+    }),
+  );
+}
+
+function writeRotationNotice(request: BridgeRequest, refreshedCredential: BridgeCredential): void {
+  const notice: BridgeRotationNotice = {
+    schemaVersion: PROTOCOL_VERSION,
+    requestId: request.requestId,
+    providerId: request.providerId,
+    connectorId: request.connectorId,
+    accountRef: request.accountRef,
+    status: "rotated",
+    completedAtMs: Date.now(),
+    refreshedCredential,
+  };
+  // Synchronous: once this returns the line is in the pipe and outlives us.
+  writeSync(1, `${JSON.stringify(notice)}\n`);
 }
 
 function isCredentialFreeLocal(request: Pick<LoginRequest, "providerId" | "inputs">): boolean {

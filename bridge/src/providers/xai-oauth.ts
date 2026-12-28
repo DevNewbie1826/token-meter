@@ -87,7 +87,7 @@
 
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
-import { rethrowWithRefreshedCredential } from "../auth/refresh";
+import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
@@ -728,7 +728,7 @@ function withXaiIdentity(
  * refresh_token. The response refresh token wins, the previous one is the
  * fallback; the new expiry is minted five minutes early.
  */
-async function rotateXaiToken(input: {
+async function exchangeXaiToken(input: {
   readonly credential: OAuthCredential;
   readonly fetcher: Fetcher;
   readonly signal: AbortSignal;
@@ -777,6 +777,8 @@ async function rotateXaiToken(input: {
     },
   };
 }
+
+const rotateXaiToken = durableRotation(exchangeXaiToken);
 
 // ---------------------------------------------------------------------------
 // Usage connector (OMP usage/xai-oauth.ts fetchUsage)
