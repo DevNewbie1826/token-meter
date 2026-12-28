@@ -30,7 +30,12 @@ export async function callProviderHttp(input: {
       signal: input.signal,
     });
   } catch (error) {
-    throw networkError(error, input.endpointLabel, input.extraSecrets ?? []);
+    const message = error instanceof Error ? error.message : String(error);
+    const safe = redactSecrets(message, input.extraSecrets ?? []);
+    if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+      throw new BridgeError("timeout", `${input.endpointLabel} request timed out${safe ? `: ${safe}` : ""}`);
+    }
+    throw new BridgeError("transport", `network failure contacting ${input.endpointLabel}${safe ? `: ${safe}` : ""}`);
   }
 
   if (!response.ok && !input.acceptedStatuses?.includes(response.status)) {
@@ -51,16 +56,6 @@ export async function callProviderHttp(input: {
       }
     },
   };
-}
-
-/** The error for a call that got no answer. */
-export function networkError(error: unknown, endpointLabel: string, secrets: readonly string[]): BridgeError {
-  const message = error instanceof Error ? error.message : String(error);
-  const safe = redactSecrets(message, secrets);
-  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
-    return new BridgeError("timeout", `${endpointLabel} request timed out${safe ? `: ${safe}` : ""}`);
-  }
-  return new BridgeError("transport", `network failure contacting ${endpointLabel}${safe ? `: ${safe}` : ""}`);
 }
 
 /** The error for an answer with a refusing HTTP status. */
