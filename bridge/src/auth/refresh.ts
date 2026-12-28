@@ -80,7 +80,6 @@ async function exchangeOAuthToken(input: {
     fetcher: input.fetcher,
     signal: input.signal,
     endpointLabel: "token refresh",
-    extraSecrets: [credential.secret, credential.oauth.access, credential.oauth.refresh],
   });
 
   const json = await response.json();

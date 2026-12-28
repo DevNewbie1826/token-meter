@@ -274,7 +274,6 @@ export async function fetchAlibabaTokenPlanUsage(input: {
     fetcher: sessionFetcher,
     signal,
     endpointLabel: "token-plan console session",
-    extraSecrets: [cookie],
   });
 
   const secToken = isChina ? secTokenFromChinaPage(sessionText) : await secTokenFromQwenCloudSession(session);
@@ -315,7 +314,6 @@ export async function fetchAlibabaTokenPlanUsage(input: {
     fetcher,
     signal,
     endpointLabel: "token-plan usage gateway",
-    extraSecrets: [cookie],
   });
 
   const payload = await usage.json();
@@ -575,7 +573,6 @@ async function validateApiKeyAgainstModelsEndpoint(apiKey: string, baseUrl: stri
     fetcher: VALIDATION_FETCHER,
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "QwenCloud Token Plan key validation",
-    extraSecrets: [apiKey],
   });
 }
 

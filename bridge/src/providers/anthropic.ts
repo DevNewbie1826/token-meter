@@ -240,7 +240,6 @@ async function exchangeAnthropicToken(
     fetcher,
     signal,
     endpointLabel: "Anthropic token refresh",
-    extraSecrets: [credential.secret, oauth.access, refreshToken],
   });
   const data = await response.json();
   const access = nonEmptyField(data, "access_token");
@@ -616,7 +615,6 @@ async function maybeFetchProfileBestEffort(input: {
       fetcher: input.fetcher,
       signal: input.signal,
       endpointLabel: "Anthropic profile endpoint",
-      extraSecrets: [input.credential.secret, input.credential.oauth.access],
     });
   } catch {
     // Deliberately best-effort (OMP fetchProfile swallows every failure):
@@ -638,7 +636,6 @@ async function fetchUsageOnce(
     fetcher,
     signal,
     endpointLabel: "Anthropic usage endpoint",
-    extraSecrets: [credential.secret, credential.oauth.access],
   });
 }
 
@@ -784,7 +781,6 @@ async function fetchBootstrapIdentity(
       fetcher,
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       endpointLabel: "Anthropic bootstrap identity endpoint",
-      extraSecrets: [accessToken],
     });
     const data = await response.json();
     const oauthAccount = recordField(data, "oauth_account");
