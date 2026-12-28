@@ -92,7 +92,7 @@ final class LoginProtocolTests: XCTestCase {
             "status": "ok",
             "completedAtMs": testNowMs,
             "credential": ["kind": "none"],
-            "accountLabel": "Local (no key)",
+            "accountLabel": "Credential-free",
         ])
 
         XCTAssertEqual(
