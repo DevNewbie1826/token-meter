@@ -19,6 +19,8 @@ const xaiDiscovery = {
   device_authorization_endpoint: "https://auth.x.ai/oauth2/device/code",
 };
 
+let announced = false;
+
 globalThis.fetch = Object.assign(
   async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const target = String(url instanceof Request ? url.url : url);
@@ -30,7 +32,9 @@ globalThis.fetch = Object.assign(
       }
       return Response.json(tokens);
     }
-    process.stderr.write("unanswered\n");
+    // A reader may ask several addresses at once.
+    if (!announced) process.stderr.write("unanswered\n");
+    announced = true;
     const keepAlive = setInterval(() => undefined, 1_000);
     return await new Promise((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () => {

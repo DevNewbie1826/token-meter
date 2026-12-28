@@ -1,16 +1,17 @@
 /**
- * Cursor provider module (auth + usage), hand-ported from the pinned
- * oh-my-pi checkout @ 8500092296621a6826b7136e840f8a59ea338958,
- * with used-only legacy quota parity @ d720e81fb747132f0b6c6c0f44eafc887552ec7f:
+ * Cursor provider module (auth + usage):
  *
- * - packages/ai/src/registry/oauth/cursor.ts (PKCE + UUID browser login,
- *   auth polling, token refresh, JWT subject/expiry helpers)
- * - packages/ai/src/usage/cursor.ts          (usage fetch + normalization)
- * - packages/ai/src/usage/shared.ts          (usageStatus, parseIsoTimestamp)
- * - packages/catalog/src/utils.ts            (toNumber)
+ * - Usage: the unchanged upstream copy at
+ *   bridge/upstream/copies/packages/ai/src/usage/cursor.ts, connected through
+ *   bridge/src/connectors/upstream.ts (fetchUpstreamUsage). The hand-ported
+ *   quota reader and its local parsing helpers are gone: one reader per
+ *   provider.
+ * - Auth (still ours, hand-ported from the pinned oh-my-pi checkout @
+ *   8500092296621a6826b7136e840f8a59ea338958):
+ *   packages/ai/src/registry/oauth/cursor.ts (PKCE + UUID browser login,
+ *   auth polling, token refresh, JWT subject/expiry helpers).
  *
- * Kept from the OMP sources (same endpoints, request bodies and
- * normalization boundaries):
+ * Kept from the OMP auth source:
  * - Browser login: PKCE verifier/challenge + random UUID -> open
  *   https://cursor.com/loginDeepControl?challenge=&uuid=&mode=login&redirectTarget=cli,
  *   then GET https://api2.cursor.sh/auth/poll?uuid=<uuid>&verifier=<verifier>
@@ -25,52 +26,14 @@
  *   this exact OMP request (rotation trigger/retry/refreshedCredential
  *   semantics still follow the bridge contract).
  * - Token expiry: JWT exp * 1000 - 5min, fallback now + 1h.
- * - Usage: GET https://api2.cursor.sh/auth/usage with Accept + Bearer,
- *   normalized with OMP's legacy row mapping (used from numRequests / used /
- *   amountUsed / usdUsed; limit from maxRequestUsage / limit / amountLimit /
- *   usdLimit; missing/null caps keep raw used; planUsage / *usd* / *billing* / *stripe* keys
- *   are USD, everything else requests; ids cursor:usd:<key> and
- *   cursor:requests:<lowercased key>).
- * - OAuth-backed fetches additionally synthesize the dashboard session
- *   cookie WorkosCursorSessionToken=encodeURIComponent(`${subUserId}::${token}`)
- *   (sub is the part after "|") and GET https://cursor.com/api/usage-summary,
- *   normalized with OMP's individualUsage mapping: the overall cents bucket
- *   first (used/limit/remaining in cents / 100), else the plan rails
- *   (autoPercentUsed -> "Cursor Models" percent row, apiPercentUsed ->
- *   "Other Models" USD row, totalPercentUsed or cents -> "Personal Usage"),
- *   plus the on-demand cents row when it carries a positive limit. Resets
- *   come from billingCycleEnd / endOfMonth / resetsAt / nextReset, else
- *   startOfMonth / billingCycleStart / startOfBillingCycle + 1 UTC month.
- * - Severity: shared wire bands (>=1 exhausted, >=0.95 critical,
- *   >=0.8 warning, else ok; no fraction -> unknown).
- *
- * Deviations from the OMP sources (with reasons):
- * - Reject malformed/negative legacy amounts, nonpositive caps and overflowing
- *   ratios rather than producing windows the closed Swift wire cannot accept.
- * - OMP races the /auth/usage and dashboard calls and soft-fails both
- *   (fetchCursorJson returns undefined on any error). The bridge contract
- *   requires callProviderHttp with the default status map for every call, so
- *   a primary /auth/usage failure surfaces as a typed BridgeError (401 ->
- *   authRequired, 429 -> rateLimited, non-JSON -> malformedPayload) while the
- *   dashboard usage-summary call keeps OMP's best-effort enrichment
- *   semantics (a failed summary just drops its rows).
- * - OMP's /api/auth/me email lookup is not ported: the bridge UsageReport
- *   has no metadata surface (and model fields are forbidden anyway).
- * - Bridge OAuth rotation contract: pre-rotate before the first upstream
- *   call when oauth.expiresAtMs is missing or within 60s of nowMs and a
- *   refresh token + refreshEndpoint exist; on a 401 from /auth/usage rotate
- *   once and retry once; every rotation returns refreshedCredential, and a
- *   failed usage fetch after a rotation carries it on the error envelope
- *   (the exchange can retire the old refresh token).
  * - The browser credential carries refreshEndpoint + identity { userId }
  *   (JWT sub after "|"); OMP's Cursor flow embeds no OAuth client id, so
  *   oauth.clientId stays unset rather than inventing one. accountLabel is
  *   the extracted userId (the only identity the OMP login flow yields).
- * - Browser login opens the URL through the bridge openInBrowser helper and
- *   emits openUrl + waiting auth events (OMP's onAuth/onPollStart
- *   callbacks); the poll sleeps are injectable (Bun.sleep in production) so
- *   tests never depend on wall-clock delays, and the login AbortSignal is
- *   honored between poll attempts.
+ * - Browser login emits the openUrl + waiting auth events; the poll sleeps
+ *   are injectable (Bun.sleep in production) so tests never depend on
+ *   wall-clock delays, and the login AbortSignal is honored between poll
+ *   attempts.
  * - apiKey login is a bridge addition (OMP's registry offers browser OAuth
  *   only); the pasted key becomes { kind: "bearer" } because OMP's cursor
  *   usage provider accepts api_key credentials as the plain Bearer token.
@@ -81,10 +44,24 @@
  *   credential requires a secret, so a missing accessToken is a
  *   malformedPayload failure that still counts against OMP's consecutive
  *   error budget.
- * - The legacy and dashboard fetches run sequentially (OMP races them); the
- *   merged row order [...legacy, ...summary] is preserved.
+ *
+ * Bridge usage wrapper on top of the unchanged reader:
+ * - The shared connection maps upstream limits to our wire rows, computes
+ *   wire severity, reports failed limit-carrying calls as unread rows and
+ *   keeps typed errors; no quota normalization lives in this file.
+ * - OAuth rotation stays in the bridge: pre-rotate before the first upstream
+ *   call when oauth.expiresAtMs is missing or within 60s of nowMs and a
+ *   refresh token + refreshEndpoint exist; on a 401 from the reader rotate
+ *   once and retry once; every rotation returns refreshedCredential, and a
+ *   failed usage fetch after a rotation carries it on the error envelope
+ *   (the exchange can retire the old refresh token).
+ * - One timeout signal built from request.deadlineAtMs - nowMs bounds the
+ *   whole flow (rotation, first read and retry) and is combined into every
+ *   fetch handed to the connection.
  */
 
+import type { UpstreamReader } from "#upstream/usage";
+import { cursorUsageProvider } from "#upstream/usage/cursor";
 import type { ProviderDefinition } from "./definition";
 import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
 import type { BrowserOpener } from "../auth/open-browser";
@@ -92,9 +69,11 @@ import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh
 import { generatePKCE } from "../auth/pkce";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
+import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential, UsageWindow } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
 
 const PROVIDER_ID = "cursor";
 const CONNECTOR_VERSION = "cursor-1";
@@ -105,10 +84,8 @@ const CURSOR_LOGIN_URL = "https://cursor.com/loginDeepControl";
 const CURSOR_POLL_URL = "https://api2.cursor.sh/auth/poll";
 /** CURSOR_REFRESH_URL from OMP registry/oauth/cursor.ts. */
 const CURSOR_REFRESH_URL = "https://api2.cursor.sh/auth/exchange_user_api_key";
-/** DEFAULT_CURSOR_BASE_URL + "/auth/usage" from OMP usage/cursor.ts. */
+/** Legacy Cursor usage endpoint: apiKey validation probe and the copy's primary call. */
 const AUTH_USAGE_URL = "https://api2.cursor.sh/auth/usage";
-/** Dashboard usage-summary endpoint from OMP usage/cursor.ts. */
-const USAGE_SUMMARY_URL = "https://cursor.com/api/usage-summary";
 
 /** OMP poll tuning constants. */
 const POLL_MAX_ATTEMPTS = 150;
@@ -124,31 +101,8 @@ const FALLBACK_TOKEN_LIFETIME_MS = 3600 * 1000;
 const ROTATION_WINDOW_MS = 60_000;
 
 // ---------------------------------------------------------------------------
-// Shared helpers (OMP catalog utils.ts + usage/shared.ts + oauth/cursor.ts)
+// Auth token helpers (OMP registry/oauth/cursor.ts)
 // ---------------------------------------------------------------------------
-
-/** toNumber from packages/catalog/src/utils.ts: finite number or numeric string. */
-function toNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
-/** parseIsoTimestamp from packages/ai/src/usage/shared.ts. */
-function parseIsoTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "string" || value === "") {
-    return undefined;
-  }
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
 
 /** decodeCursorAccessTokenPayload from OMP registry/oauth/cursor.ts. */
 function decodeCursorAccessTokenPayload(token: string): unknown {
@@ -193,7 +147,7 @@ function cursorTokenExpiry(token: string, nowMs: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// Usage connector (OMP packages/ai/src/usage/cursor.ts)
+// Usage connector (unchanged upstream copy via fetchUpstreamUsage)
 // ---------------------------------------------------------------------------
 
 export type CursorUsageInput = {
@@ -202,21 +156,39 @@ export type CursorUsageInput = {
   readonly nowMs: number;
 };
 
-/** OMP UsageAmount subset the bridge windows expose. */
-type CursorAmount = {
-  readonly used?: number;
-  readonly limit?: number;
-  readonly usedFraction?: number;
-  readonly unit: "usd" | "percent" | "requests";
+/**
+ * The usage question decides. The dashboard adds its limits, a weekly plan has
+ * its own meter there, and the plan information says which of them count. GetMe
+ * only names the account and is not asked. A rate limit of one holds for all.
+ */
+const LIMIT_CALLS: Readonly<Record<string, LimitCall>> = {
+  [AUTH_USAGE_URL]: { limit: "legacy", ends: "always" },
+  "https://cursor.com/api/usage-summary": { limit: "summary", ends: [429] },
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo": { ends: [429] },
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": { limit: "current-period", ends: [429] },
 };
 
-/** One OMP-normalized limit, mapped 1:1 onto a bridge UsageWindow. */
-type CursorLimit = {
-  readonly id: string;
-  readonly label: string;
-  readonly resetsAtMs?: number;
-  readonly amount: CursorAmount;
-};
+/**
+ * A good answer without a usable limit is an account with nothing to show;
+ * failed calls are named before that. The copy waits for the DashboardService
+ * before it gives out finished limits, so each call there gets a sixth of the
+ * time: 5 of the app's 30 seconds.
+ */
+function cursorReader(timeMs: number): UpstreamReader {
+  return {
+    id: cursorUsageProvider.id,
+    fetchUsage: async (params, context) => ({ limits: ((await cursorUsageProvider.fetchUsage(params, {
+      ...context,
+      fetch: (target, init) => context.fetch(target, String(target).includes("DashboardService")
+        ? { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, timeMs / 6))]) }
+        : init),
+    }))?.limits ?? [])
+      // On-demand use that is off comes as 0 of 0: no limit, and not one that could not be read.
+      .filter(({ amount: { used = 0, limit = 1 } }) => used >= 0 && limit > 0) }),
+  };
+}
+
+type UsableCredential = Exclude<BridgeCredential, { kind: "none" }>;
 
 export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeSuccessResponse> {
   const { request, fetcher, nowMs } = input;
@@ -224,78 +196,39 @@ export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeS
     throw new BridgeError("invalidProvider", `cursor connector received providerId "${request.providerId}"`);
   }
   const originalCredential = request.credential;
-  if (originalCredential === undefined) {
+  if (originalCredential === undefined || originalCredential.kind === "none") {
     throw new BridgeError("missingCredential", "cursor usage requires a credential");
   }
   const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
 
   let refreshed: OAuthCredential | undefined;
   try {
-    // Bridge rotation contract: rotate before the first upstream call when the
-    // access token is expired/expiring (OMP tracks this via
-    // isCursorTokenExpiringSoon on every request).
-    let credential = originalCredential;
+    let credential: UsableCredential = originalCredential;
     if (needsCursorRotation(credential, nowMs)) {
       credential = await rotateCursorToken(credential, fetcher, signal, nowMs);
       refreshed = credential;
     }
-    const token = credential.kind === "oauth" ? credential.oauth.access : credential.secret;
 
-    let usagePayload: unknown;
-    try {
-      usagePayload = await fetchCursorAuthUsage(token, fetcher, signal);
-    } catch (error) {
-      // Bridge rotation contract: one rotate + retry on a 401 mid-flow.
-      if (
-        error instanceof BridgeError &&
-        error.kind === "authRequired" &&
-        credential.kind === "oauth" &&
-        refreshed === undefined &&
-        canRotate(credential)
-      ) {
-        credential = await rotateCursorToken(credential, fetcher, signal, nowMs);
-        refreshed = credential;
-        usagePayload = await fetchCursorAuthUsage(credential.oauth.access, fetcher, signal);
-      } else {
-        throw error;
-      }
-    }
+    const readUsage = (active: UsableCredential) => fetchUpstreamUsage({
+      reader: cursorReader(request.deadlineAtMs - nowMs),
+      request: { ...request, credential: active },
+      fetcher,
+      signal,
+      nowMs,
+      connectorVersion: CONNECTOR_VERSION,
+      sourceKind: "privateApi",
+      endpointLabel: "Cursor quota",
+      limitCall: (url) => LIMIT_CALLS[url],
+    });
 
-    const legacyLimits = parseCursorUsage(usagePayload);
-
-    // OMP: the dashboard summary only rides OAuth credentials on the default
-    // base URL, gated on the JWT subject; failures just drop the rows.
-    let summaryLimits: readonly CursorLimit[] = [];
-    if (credential.kind === "oauth") {
-      const userId = extractCursorAccessTokenUserId(credential.oauth.access);
-      if (userId !== undefined) {
-        const cookie = `WorkosCursorSessionToken=${encodeURIComponent(`${userId}::${credential.oauth.access}`)}`;
-        summaryLimits = await fetchCursorSummaryLimits(cookie, fetcher, signal);
-      }
-    }
-
-    const limits = [...legacyLimits, ...summaryLimits];
-    if (limits.length === 0) {
-      throw new BridgeError("noData", "cursor usage payload contained no usable quota rows");
-    }
-
-    return {
-      schemaVersion: PROTOCOL_VERSION,
-      requestId: request.requestId,
-      providerId: request.providerId,
-      connectorId: request.connectorId,
-      accountRef: request.accountRef,
-      status: "ok",
-      completedAtMs: nowMs,
-      report: {
-        productKind: "quota",
-        sourceKind: "privateApi",
-        fetchedAtMs: nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        windows: limits.map(cursorWindowFromLimit),
-      },
-      ...(refreshed !== undefined ? { refreshedCredential: refreshed } : {}),
-    };
+    const response = await readUsage(credential).catch(async (error: unknown) => {
+      // Bridge rotation contract: one rotate + retry on a 401 from /auth/usage.
+      if (!(error instanceof BridgeError) || error.kind !== "authRequired"
+        || credential.kind !== "oauth" || refreshed !== undefined || !canRotate(credential)) throw error;
+      refreshed = await rotateCursorToken(credential, fetcher, signal, nowMs);
+      return await readUsage(refreshed);
+    });
+    return refreshed === undefined ? response : { ...response, refreshedCredential: refreshed };
   } catch (error) {
     // Rotation durability: Cursor's exchange can retire the old refresh
     // token, so a rotated bundle must reach the caller even when the retried
@@ -320,298 +253,6 @@ function needsCursorRotation(credential: BridgeCredential, nowMs: number): crede
   }
   const expiresAtMs = credential.oauth.expiresAtMs;
   return expiresAtMs === undefined || expiresAtMs - nowMs <= ROTATION_WINDOW_MS;
-}
-
-async function fetchCursorAuthUsage(token: string, fetcher: Fetcher, signal: AbortSignal): Promise<unknown> {
-  const response = await callProviderHttp({
-    call: {
-      url: AUTH_USAGE_URL,
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-    },
-    fetcher,
-    signal,
-    endpointLabel: "cursor auth usage",
-  });
-  return await response.json();
-}
-
-/** Dashboard usage-summary via the synthesized session cookie; best-effort per OMP fetchCursorJson. */
-async function fetchCursorSummaryLimits(
-  cookie: string,
-  fetcher: Fetcher,
-  signal: AbortSignal,
-): Promise<readonly CursorLimit[]> {
-  try {
-    const response = await callProviderHttp({
-      call: {
-        url: USAGE_SUMMARY_URL,
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Cookie: cookie,
-        },
-      },
-      fetcher,
-      signal,
-      endpointLabel: "cursor usage summary",
-    });
-    return parseCursorIndividualUsage(await response.json());
-  } catch (error) {
-    if (signal.aborted && error instanceof BridgeError) {
-      throw error;
-    }
-    return [];
-  }
-}
-
-/** parseCursorUsage from OMP usage/cursor.ts: legacy /auth/usage row mapping. */
-function parseCursorUsage(payload: unknown): CursorLimit[] {
-  if (!isRecord(payload)) {
-    return [];
-  }
-  const resetsAtMs = deriveCursorResetsAt(payload);
-  const limits: CursorLimit[] = [];
-  for (const [key, value] of Object.entries(payload)) {
-    if (!isRecord(value)) {
-      continue;
-    }
-    // OMP used chain: numRequests, used, amountUsed, usdUsed.
-    const usedVal =
-      toNumber(value["numRequests"]) ?? toNumber(value["used"]) ?? toNumber(value["amountUsed"]) ?? toNumber(value["usdUsed"]);
-    // OMP limit chain: maxRequestUsage, limit, amountLimit, usdLimit.
-    const limitVal =
-      toNumber(value["maxRequestUsage"]) ??
-      toNumber(value["limit"]) ??
-      toNumber(value["amountLimit"]) ??
-      toNumber(value["usdLimit"]);
-    if (usedVal === undefined || usedVal < 0) {
-      continue;
-    }
-    // A genuinely absent cap is not the same as an explicitly malformed one.
-    if (limitVal === undefined && ["maxRequestUsage", "limit", "amountLimit", "usdLimit"].some(
-      key => value[key] !== undefined && value[key] !== null,
-    )) {
-      continue;
-    }
-    if (limitVal !== undefined && (limitVal <= 0 || !Number.isFinite(usedVal / limitVal))) {
-      continue;
-    }
-    const lower = key.toLowerCase();
-    const isUsd = key === "planUsage" || lower.includes("usd") || lower.includes("billing") || lower.includes("stripe");
-    limits.push({
-      id: isUsd ? `cursor:usd:${lower.trim()}` : `cursor:requests:${lower.trim()}`,
-      label: isUsd ? `${key} spend` : `${key} requests`,
-      ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-      amount: {
-        used: usedVal,
-        ...(limitVal !== undefined ? { limit: limitVal, usedFraction: usedVal / limitVal } : {}),
-        unit: isUsd ? "usd" : "requests",
-      },
-    });
-  }
-  return limits;
-}
-
-/** parseTimestamp from OMP usage/cursor.ts: numeric seconds/ms, else ISO. */
-function parseCursorTimestamp(value: unknown): number | undefined {
-  const numeric = toNumber(value);
-  if (numeric !== undefined) {
-    return numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
-  }
-  return parseIsoTimestamp(value);
-}
-
-/** deriveResetsAt from OMP usage/cursor.ts. */
-function deriveCursorResetsAt(payload: Readonly<Record<string, unknown>>): number | undefined {
-  for (const key of ["billingCycleEnd", "endOfMonth", "resetsAt", "nextReset"]) {
-    const parsed = parseCursorTimestamp(payload[key]);
-    if (parsed !== undefined) {
-      return parsed;
-    }
-  }
-  for (const key of ["startOfMonth", "billingCycleStart", "startOfBillingCycle"]) {
-    const parsed = parseCursorTimestamp(payload[key]);
-    if (parsed !== undefined) {
-      const date = new Date(parsed);
-      date.setUTCMonth(date.getUTCMonth() + 1);
-      return date.getTime();
-    }
-  }
-  return undefined;
-}
-
-/**
- * parseCursorCentsBucket from OMP usage/cursor.ts: `used`/`limit`/`remaining`
- * in USD cents; null for disabled or malformed buckets; limit-less buckets
- * stay usage-only (no invented fraction).
- */
-function parseCursorCentsBucket(bucket: Readonly<Record<string, unknown>>): CursorAmount | null {
-  if (bucket["enabled"] === false) {
-    return null;
-  }
-  const reportedUsed = toNumber(bucket["used"]);
-  const reportedRemaining = toNumber(bucket["remaining"]);
-  const hasValidUsed = reportedUsed !== undefined && reportedUsed >= 0;
-  const hasValidRemaining = reportedRemaining !== undefined && reportedRemaining >= 0;
-  const limit = toNumber(bucket["limit"]);
-
-  if (bucket["limit"] === null || bucket["limit"] === undefined) {
-    if (!hasValidUsed) {
-      return null;
-    }
-    return { used: reportedUsed / 100, unit: "usd" };
-  }
-  if (limit === undefined || limit <= 0) {
-    return null;
-  }
-  let used: number;
-  if (reportedUsed !== undefined && reportedUsed > 0) {
-    used = reportedUsed;
-  } else if (hasValidRemaining && reportedRemaining < limit) {
-    used = Math.max(0, limit - reportedRemaining);
-  } else if (hasValidUsed) {
-    used = reportedUsed;
-  } else {
-    return null;
-  }
-  return {
-    used: used / 100,
-    limit: limit / 100,
-    usedFraction: used / limit,
-    unit: "usd",
-  };
-}
-
-/**
- * parseCursorPlanDashboardAmounts from OMP usage/cursor.ts: Pro+ exposes
- * separate auto/api percent pools instead of one shared percent; percent-only
- * rows never invent a limit.
- */
-function parseCursorPlanDashboardAmounts(bucket: Readonly<Record<string, unknown>>): {
-  auto?: CursorAmount;
-  api?: CursorAmount;
-  fallback?: CursorAmount;
-} {
-  if (bucket["enabled"] === false) {
-    return {};
-  }
-  const limitCents = toNumber(bucket["limit"]);
-  const limitUsd = limitCents !== undefined && limitCents > 0 ? limitCents / 100 : undefined;
-  const autoPct = toNumber(bucket["autoPercentUsed"]);
-  const apiPct = toNumber(bucket["apiPercentUsed"]);
-  const totalPct = toNumber(bucket["totalPercentUsed"]);
-
-  const fromPercent = (pct: number, withLimit: boolean): CursorAmount => {
-    const usedFraction = Math.max(0, pct) / 100;
-    if (withLimit && limitUsd !== undefined) {
-      return { used: limitUsd * usedFraction, limit: limitUsd, usedFraction, unit: "usd" };
-    }
-    return { used: usedFraction * 100, usedFraction, unit: "percent" };
-  };
-
-  const result: { auto?: CursorAmount; api?: CursorAmount; fallback?: CursorAmount } = {};
-  if (autoPct !== undefined) {
-    result.auto = fromPercent(autoPct, false);
-  }
-  if (apiPct !== undefined) {
-    result.api = fromPercent(apiPct, true);
-  }
-  if (result.auto === undefined && result.api === undefined) {
-    if (totalPct !== undefined) {
-      result.fallback = fromPercent(totalPct, true);
-    } else {
-      const cents = parseCursorCentsBucket(bucket);
-      if (cents !== null) {
-        result.fallback = cents;
-      }
-    }
-  }
-  return result;
-}
-
-/** pushCursorPlanRails + parseCursorIndividualUsage from OMP usage/cursor.ts. */
-function parseCursorIndividualUsage(payload: unknown): CursorLimit[] {
-  if (!isRecord(payload) || !isRecord(payload["individualUsage"])) {
-    return [];
-  }
-  const individual = payload["individualUsage"];
-  const resetsAtMs = deriveCursorResetsAt(payload);
-  const limits: CursorLimit[] = [];
-
-  // Prefer a usable overall bucket; fall through to plan rails otherwise.
-  const overall = isRecord(individual["overall"]) ? individual["overall"] : undefined;
-  const plan = isRecord(individual["plan"]) ? individual["plan"] : undefined;
-  let usedOverall = false;
-  if (overall !== undefined) {
-    const amount = parseCursorCentsBucket(overall);
-    if (amount !== null) {
-      usedOverall = true;
-      limits.push({
-        id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
-        ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-        amount,
-      });
-    }
-  }
-  if (!usedOverall && plan !== undefined) {
-    const rails = parseCursorPlanDashboardAmounts(plan);
-    if (rails.auto !== undefined) {
-      limits.push({
-        id: "cursor:usd:individual-auto",
-        label: "Cursor Models",
-        ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-        amount: rails.auto,
-      });
-    }
-    if (rails.api !== undefined) {
-      limits.push({
-        id: "cursor:usd:individual-api",
-        label: "Other Models",
-        ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-        amount: rails.api,
-      });
-    }
-    if (rails.fallback !== undefined) {
-      limits.push({
-        id: "cursor:usd:individual-plan",
-        label: "Personal Usage",
-        ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-        amount: rails.fallback,
-      });
-    }
-  }
-
-  // On-demand rides along even when the included bucket is absent/unusable.
-  if (isRecord(individual["onDemand"])) {
-    const amount = parseCursorCentsBucket(individual["onDemand"]);
-    if (amount !== null && amount.limit !== undefined && amount.limit > 0) {
-      limits.push({
-        id: "cursor:usd:individual-ondemand",
-        label: "On-Demand Usage",
-        ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-        amount,
-      });
-    }
-  }
-  return limits;
-}
-
-function cursorWindowFromLimit(limit: CursorLimit): UsageWindow {
-  return {
-    id: limit.id,
-    label: limit.label,
-    unit: limit.amount.unit,
-    ...(limit.amount.usedFraction !== undefined ? { resolvedFraction: limit.amount.usedFraction } : {}),
-    severity: severityForFraction(limit.amount.usedFraction),
-    ...(limit.amount.used !== undefined ? { used: limit.amount.used } : {}),
-    ...(limit.amount.limit !== undefined ? { limit: limit.amount.limit } : {}),
-    ...(limit.resetsAtMs !== undefined ? { resetsAtMs: limit.resetsAtMs } : {}),
-  };
 }
 
 // ---------------------------------------------------------------------------

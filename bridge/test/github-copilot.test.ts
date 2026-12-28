@@ -31,6 +31,7 @@ const BILLING_BODY = {
       sku: "Copilot Premium Request",
       model: "GPT-5",
       unitType: "requests",
+      grossQuantity: 25,
       netQuantity: 25,
     },
     {
@@ -38,6 +39,7 @@ const BILLING_BODY = {
       sku: "Copilot Premium Request",
       model: "Claude Sonnet 4.5",
       unitType: "requests",
+      grossQuantity: 20,
       netQuantity: 20,
     },
   ],
@@ -114,6 +116,7 @@ function billingFetcher() {
   return mockFetcher({
     [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
     [`GET ${BILLING_URL}`]: { status: 200, body: BILLING_BODY },
+    [`GET ${QUOTA_URL}`]: { status: 404, body: { message: "Not Found" } },
   });
 }
 
@@ -169,7 +172,7 @@ async function expectKind(actions: () => Promise<unknown>, kind: BridgeErrorKind
 }
 
 describe("githubCopilotConnector", () => {
-  test("delegates the documented billing route to premium-requests-monthly", async () => {
+  test("delegates the documented billing route to the upstream premium and model rows", async () => {
     expect(githubCopilotConnector.providerId).toBe("github-copilot");
     expect(githubCopilotConnector.connectorVersion).toBe("github-copilot-1");
 
@@ -178,18 +181,18 @@ describe("githubCopilotConnector", () => {
     const response = await githubCopilotConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${QUOTA_URL}`,
       `GET ${USER_URL}`,
       `GET ${BILLING_URL}`,
     ]);
-    const identityHeaders = new Headers(fetcher.calls[0]?.init.headers);
-    const billingHeaders = new Headers(fetcher.calls[1]?.init.headers);
+    const identityHeaders = new Headers(fetcher.calls[1]?.init.headers);
+    const billingHeaders = new Headers(fetcher.calls[2]?.init.headers);
     expect(identityHeaders.get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(billingHeaders.get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(Object.fromEntries(billingHeaders)).toEqual({
       authorization: `Bearer ${TOKEN}`,
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
-      "user-agent": "token-meter-bridge/1.0.0",
     });
     expect(Object.fromEntries(identityHeaders)).toEqual(Object.fromEntries(billingHeaders));
 
@@ -197,39 +200,50 @@ describe("githubCopilotConnector", () => {
     expect(response.providerId).toBe("github-copilot");
     expect(response.report.productKind).toBe("billingUsage");
     expect(response.report.sourceKind).toBe("documentedApi");
-    expect(response.report.connectorVersion).toBe("github-billing-1");
+    expect(response.report.connectorVersion).toBe("github-copilot-1");
     expect(response.report.windows).toEqual([
       {
-        id: "premium-requests-monthly",
-        label: "Premium requests (monthly)",
+        id: "copilot:premium",
+        label: "Premium Requests (monthly)",
         unit: "requests",
         used: 45,
         severity: "unknown",
       },
+      {
+        id: "copilot:model:GPT-5",
+        label: "Model GPT-5 (monthly)",
+        unit: "requests",
+        used: 25,
+        severity: "unknown",
+      },
+      {
+        id: "copilot:model:Claude Sonnet 4.5",
+        label: "Model Claude Sonnet 4.5 (monthly)",
+        unit: "requests",
+        used: 20,
+        severity: "unknown",
+      },
     ]);
     expect(JSON.stringify(response)).not.toContain(TOKEN);
-    expect(JSON.stringify(response)).not.toContain("GPT-5");
     expectNoModelFields(response);
   });
 
-  test("routes an apiKey-kind credential to the documented billing connector", async () => {
+  test("an API key that the quota address does not serve gets the documented billing answer", async () => {
     const fetcher = billingFetcher();
     const response = await githubCopilotConnector.fetchUsage({
       request: usageRequest({ credential: { kind: "apiKey", secret: TOKEN } }),
       fetcher,
       nowMs: NOW_MS,
     });
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, BILLING_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL, BILLING_URL]);
     expect(response.report.productKind).toBe("billingUsage");
     expect(response.report.sourceKind).toBe("documentedApi");
-    expect(response.report.windows[0]?.id).toBe("premium-requests-monthly");
+    expect(response.report.windows[0]?.id).toBe("copilot:premium");
     expectNoModelFields(response);
   });
 
-  test("falls back from billing failure to the Copilot quota endpoint for a real token", async () => {
+  test("asks nothing else when the quota address has limits", async () => {
     const fetcher = mockFetcher({
-      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
-      [`GET ${BILLING_URL}`]: { status: 500, body: { message: "billing unavailable" } },
       [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY },
     });
 
@@ -239,11 +253,7 @@ describe("githubCopilotConnector", () => {
       nowMs: NOW_MS,
     });
 
-    expect(fetcher.calls.map((call) => call.url)).toEqual([
-      USER_URL,
-      BILLING_URL,
-      QUOTA_URL,
-    ]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
     expect(response.status).toBe("ok");
     expect(response.report.productKind).toBe("quota");
     expect(response.report.sourceKind).toBe("privateApi");
@@ -289,7 +299,7 @@ describe("githubCopilotConnector", () => {
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "authRequired",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL]);
     expect(error.message).not.toContain(TOKEN);
   });
 
@@ -302,7 +312,7 @@ describe("githubCopilotConnector", () => {
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "rateLimited",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL]);
     expect(error.retryAfterMs).toBe(30_000);
   });
 
@@ -324,20 +334,25 @@ describe("githubCopilotConnector", () => {
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "noData",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, BILLING_URL, QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL, BILLING_URL]);
   });
 });
 
 describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/user)", () => {
   test("normalizes quota snapshots over the exact upstream call and headers", async () => {
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY } });
+    const fetcher = mockFetcher({
+      [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY },
+      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
+    });
     const response = await githubCopilotConnector.fetchUsage({
       request: usageRequest({ credential: oauthCredential() }),
       fetcher,
       nowMs: NOW_MS,
     });
 
-    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${QUOTA_URL}`]);
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${QUOTA_URL}`,
+    ]);
     const headers = new Headers(fetcher.calls[0]?.init.headers);
     // OMP fetchInternalUsage: the GitHub token (refresh ?? access) rides Bearer
     // with the OpenCode UA and JSON accepts.
@@ -369,6 +384,7 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
         severity: "ok",
         used: 180,
         limit: 300,
+        remaining: 120,
         resetsAtMs: Date.parse("2026-09-01T00:00:00Z"),
       },
       {
@@ -379,6 +395,7 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
         severity: "ok",
         used: 500,
         limit: 2000,
+        remaining: 1500,
         resetsAtMs: Date.parse("2026-09-01T00:00:00Z"),
       },
     ]);
@@ -388,8 +405,9 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
     expect(JSON.stringify(response)).not.toContain("gho_oauth_access_unit");
   });
 
-  test("omits unmetered unlimited snapshots and uses closed-wire bands", async () => {
+  test("omits unlimited premium and uses closed-wire bands", async () => {
     const fetcher = mockFetcher({
+      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
       [`GET ${QUOTA_URL}`]: {
         status: 200,
         body: {
@@ -435,9 +453,8 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
       fetcher,
       nowMs: NOW_MS,
     });
-    // Unlimited has no measurable amount; do not emit an undecodable empty row.
-    const premium = response.report.windows.find((window) => window.id === "copilot:premium");
-    expect(premium).toBeUndefined();
+    // A row without an amount would be counted as a limit that could not be read.
+    expect(response.report.windows.map((window) => window.id)).toEqual(["copilot:chat", "copilot:completions"]);
     // 97% used -> critical; 100% used -> exhausted.
     const completions = response.report.windows.find((window) => window.id === "copilot:completions");
     expect(completions?.severity).toBe("critical");
@@ -446,13 +463,16 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
     expect(chat?.resolvedFraction).toBe(1);
   });
 
-  test("returns typed noData rather than an empty meter for unlimited-only quotas", async () => {
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: { quota_snapshots: {
-      premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
-    } } } });
-    await expectKind(() => githubCopilotConnector.fetchUsage({
+  test("reports an unlimited-only quota as noData", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${QUOTA_URL}`]: { status: 200, body: { quota_snapshots: {
+        premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
+      } } },
+      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
+    });
+    await expect(githubCopilotConnector.fetchUsage({
       request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS,
-    }), "noData");
+    })).rejects.toMatchObject({ kind: "noData" });
   });
 
   test("derives the enterprise API base URL from the credential identity", async () => {
@@ -493,6 +513,7 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
 
     const empty = mockFetcher({
       [`GET ${QUOTA_URL}`]: { status: 200, body: { copilot_plan: "pro", quota_snapshots: {} } },
+      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
     });
     await expectKind(
       () =>
@@ -528,10 +549,14 @@ describe("Copilot compatibility controls", () => {
     "preserves the enterprise URL rule for %s and expired old-app tokens", async enterpriseUrl => {
       const expectedBase = enterpriseUrl.startsWith("http://")
         ? "http://api.ghe.corp.example" : "https://api.ghe.corp.example";
-      const fetcher = mockFetcher({ [`GET ${expectedBase}/copilot_internal/user`]: { status: 200, body: QUOTA_BODY } });
+      const fetcher = mockFetcher({
+        [`GET ${expectedBase}/copilot_internal/user`]: { status: 200, body: QUOTA_BODY },
+      });
       const credential = oauthCredential({ clientId: OLD_CLIENT_ID, expiresAtMs: 1, identity: { enterpriseUrl } });
       const response = await githubCopilotConnector.fetchUsage({ request: usageRequest({ credential }), fetcher, nowMs: NOW_MS });
-      expect(fetcher.calls).toHaveLength(1);
+      expect(fetcher.calls.map((call) => call.url)).toEqual([
+        `${expectedBase}/copilot_internal/user`,
+      ]);
       expect(new Headers(fetcher.calls[0]?.init.headers).get("authorization")).toBe(`Bearer ${credential.oauth.refresh}`);
       expect(response.refreshedCredential).toBeUndefined();
       expect(credential.oauth.clientId).toBe(OLD_CLIENT_ID);
@@ -540,9 +565,12 @@ describe("Copilot compatibility controls", () => {
 
   test("uses an old stored access-only token without exchange", async () => {
     const credential: OAuthCredential = { kind: "oauth", secret: TOKEN, oauth: { access: TOKEN, clientId: OLD_CLIENT_ID, expiresAtMs: 1 } };
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY } });
+    const fetcher = mockFetcher({
+      [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY },
+      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
+    });
     const response = await githubCopilotConnector.fetchUsage({ request: usageRequest({ credential }), fetcher, nowMs: NOW_MS });
-    expect(fetcher.calls).toHaveLength(1);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
     expect(new Headers(fetcher.calls[0]?.init.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(response.refreshedCredential).toBeUndefined();
   });

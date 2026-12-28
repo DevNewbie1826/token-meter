@@ -1,46 +1,37 @@
 /**
- * GitHub Copilot auth and quota port, source-only OMP
- * d720e81fb747132f0b6c6c0f44eafc887552ec7f:
- * - packages/ai/src/registry/oauth/github-copilot.ts: official Copilot CLI
- *   OAuth app, form-encoded device/token requests, OAuth headers and cadence.
- * - packages/ai/src/usage/github-copilot.ts: internal quota normalization and
- *   enterprise API URL resolution.
- * - packages/catalog/src/wire/github-copilot.ts: COPILOT_GITHUB_HEADERS only;
- *   inference/CAPI identity and version headers do not belong on GitHub REST.
+ * GitHub Copilot auth and usage.
  *
- * OAuth uses refresh ?? access directly, including former OpenCode-app tokens;
- * no expiry-triggered exchange or forced migration. Newly minted tokens double
- * as access/refresh, with the existing ten-year expiry and enterprise identity.
- * PATs retain the documented billing connector and internal-quota fallback.
- * Enterprise login uses inputs.enterpriseHost; usage keeps http(s) URLs
- * verbatim, api.* hosts intact, otherwise prefixes api., default api.github.com.
- *
- * Deliberate bridge differences: no model discovery/policy/catalog calls;
- * typed errors instead of null reports; shared wire severity bands, not OMP's
- * ladder. Unlimited snapshots have no measurable utilization and are omitted
- * (including premium); an entirely unmetered response is typed noData. Login
- * waits and requests retain the existing abortable cadence/race and injected
- * clock/sleep seams. No OMP runtime or shared credential-store dependency.
+ * Usage reader: unchanged upstream copy
+ * `packages/ai/src/usage/github-copilot.ts` through `fetchUpstreamUsage`.
+ * Login stays ours from OMP d720e81fb747132f0b6c6c0f44eafc887552ec7f:
+ * official Copilot CLI OAuth app, form-encoded device/token requests, OAuth
+ * headers and cadence. OAuth uses refresh ?? access directly, including former
+ * OpenCode-app tokens; no expiry-triggered exchange or forced migration. Newly
+ * minted tokens double as access/refresh, with the existing ten-year expiry
+ * and enterprise identity. Enterprise login uses inputs.enterpriseHost.
+ * Login waits and requests retain the existing abortable cadence/race and
+ * injected clock/sleep seams. No OMP runtime or shared credential-store
+ * dependency.
  */
 
 import type { ProviderDefinition } from "./definition";
 import { scheduler } from "node:timers/promises";
+import type { UpstreamReader } from "#upstream/usage";
+import { githubCopilotUsageProvider } from "#upstream/usage/github-copilot";
 import { verificationUriWithUserCode } from "../auth/device";
-import { fetchGitHubCopilotUsage } from "../connectors/github-copilot";
+import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { LimitCall } from "../connectors/upstream";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type { BridgeCredential, BridgeSuccessResponse, UsageReport, UsageWindow } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeCredential, BridgeRequest, OAuthCredential } from "../protocol";
 
 const PROVIDER_ID = "github-copilot";
 const CONNECTOR_VERSION = "github-copilot-1";
 
 /** Official Copilot CLI OAuth app; existing credentials keep their original clientId. */
 const CLIENT_ID = "Ov23ctDVkRmgkPke0Mmm";
-
-/** COPILOT_GITHUB_HEADERS from the pinned catalog wire source (not CAPI headers). */
-const COPILOT_GITHUB_USER_AGENT = "copilot/1.0.82";
 
 const DEVICE_SCOPE = "read:user";
 const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
@@ -58,9 +49,6 @@ const DEVICE_FLOW_SLOW_DOWN_TIMEOUT_MESSAGE =
 /** OMP FAR_FUTURE_MS: GitHub OAuth tokens are long-lived (10 years). */
 const FAR_FUTURE_MS = 10 * 365.25 * 24 * 60 * 60 * 1000;
 
-/** OMP default GitHub API base for the quota route. */
-const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
-
 const OAUTH_HEADERS: Readonly<Record<string, string>> = {
   Accept: "application/json",
   "Content-Type": "application/x-www-form-urlencoded",
@@ -75,6 +63,119 @@ export type GitHubCopilotLoginDeps = {
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
 
+const ENDPOINT_LABEL = "GitHub Copilot usage";
+
+/** What one refresh has seen. */
+type Seen = {
+  /** Whether the quota address took this key, or does not serve it at all. */
+  quota?: "served" | "refused";
+  billing: boolean;
+};
+
+/**
+ * Billing takes the place of a quota address that does not serve the key.
+ * Beside one that only failed, the quota stays a limit that could not be read.
+ * One that took the key has proved the login: billing only adds then, and of
+ * its failures only a waiting time counts. Billing needs the login name, so
+ * that lookup belongs to it.
+ */
+function limitCallFor(seen: Seen): (url: string) => LimitCall {
+  return (url) => {
+    if (url.endsWith("/copilot_internal/user")) return { limit: "quota" };
+    if (seen.quota === "served") return { ends: [429] };
+    if (!url.endsWith("/user")) return { limit: "billing", ...(seen.quota === "refused" ? { insteadOf: "quota" } : {}) };
+    return {
+      limit: "billing",
+      problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
+    };
+  };
+}
+
+/** Usage of the current month as the billing address states it, gross or net. */
+function measuredItems(answer: unknown): Readonly<Record<string, unknown>>[] {
+  if (!isRecord(answer) || !Array.isArray(answer["usageItems"])) return [];
+  return answer["usageItems"].flatMap((item: unknown) => {
+    if (!isRecord(item)) return [];
+    const grossQuantity = [item["grossQuantity"], item["netQuantity"]].find((value) => typeof value === "number" && Number.isFinite(value));
+    return grossQuantity === undefined ? [] : [{ sku: "Copilot Premium Request", ...item, grossQuantity }];
+  });
+}
+
+/**
+ * The quota address knows every limit with its reset, so it is asked first,
+ * for an API key too. Billing only knows what was used in a month: it is asked
+ * when no limit came, and a silent quota address leaves it half of the time.
+ */
+function copilotReader(seen: Seen, timeMs: number): UpstreamReader {
+  const { id } = githubCopilotUsageProvider;
+  return {
+    id,
+    async fetchUsage(params, context) {
+      const { apiKey } = params.credential;
+      const quota = await githubCopilotUsageProvider.fetchUsage(
+        apiKey === undefined ? params : { ...params, credential: { type: "oauth", accessToken: apiKey } },
+        {
+          ...context,
+          fetch: async (target, init) => {
+            // The login name is not shown.
+            if (!String(target).endsWith("/copilot_internal/user")) return new Response(null, { status: 404 });
+            const response = await context.fetch(target, apiKey === undefined ? init : {
+              ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, timeMs / 2))]),
+            });
+            if (response.ok) seen.quota = "served";
+            else if ([401, 403, 404].includes(response.status)) seen.quota = "refused";
+            return response;
+          },
+        },
+      ).catch(() => null);
+      // An unlimited quota is a row without amounts: no limit to show.
+      const limits = quota?.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined) ?? [];
+      if (apiKey === undefined || limits.length > 0) return quota && { limits };
+
+      let items: ReturnType<typeof measuredItems> = [];
+      const billing = await githubCopilotUsageProvider.fetchUsage(params, {
+        ...context,
+        fetch: async (target, init) => {
+          if (String(target).endsWith("/copilot_internal/user")) return new Response(null, { status: 404 });
+          const response = await context.fetch(target, init);
+          if (!response.ok || !String(target).includes("/settings/billing/")) return response;
+          const answer: unknown = await response.json().catch(() => undefined);
+          items = measuredItems(answer);
+          if (!isRecord(answer) || items.length === 0) return new Response(null, { status: 404 });
+          return Response.json({ ...answer, timePeriod: answer["timePeriod"] ?? {}, usageItems: items });
+        },
+      }).catch(() => null);
+      if (billing === null) return quota && { limits };
+      seen.billing = true;
+      // Upstream adds a total of 0 when no item belongs to it.
+      const total = items.some(({ sku }) => String(sku).includes("Premium"));
+      return {
+        limits: billing.limits.filter((limit) => total || limit.id !== "copilot:premium")
+          .map((limit) => ({ ...limit, label: `${limit.label} (monthly)` })),
+      };
+    },
+  };
+}
+
+function oauthRequest(request: BridgeRequest, credential: OAuthCredential): {
+  readonly request: BridgeRequest;
+  readonly credentialFields?: { readonly enterpriseUrl: string };
+} {
+  const token = credential.oauth.refresh ?? credential.oauth.access;
+  if (token === "") {
+    throw new BridgeError("missingCredential", "github-copilot oauth credential carries no GitHub token");
+  }
+  const enterpriseUrl = credential.oauth.identity?.["enterpriseUrl"]?.trim();
+  const nextCredential: OAuthCredential = {
+    ...credential,
+    oauth: { ...credential.oauth, access: token },
+  };
+  return {
+    request: { ...request, credential: nextCredential },
+    ...(enterpriseUrl ? { credentialFields: { enterpriseUrl } } : {}),
+  };
+}
+
 export const githubCopilotConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
@@ -86,17 +187,23 @@ export const githubCopilotConnector: ConnectorModule = {
     if (credential === undefined) {
       throw new BridgeError("missingCredential", "github-copilot usage requires a credential");
     }
-    if (credential.kind === "oauth") {
-      return await fetchCopilotQuotaUsage(credential, input);
-    }
-    // OMP PAT path: prefer the documented billing endpoint, then fall back
-    // to the Copilot quota endpoint when billing is unavailable for this
-    // otherwise-authenticated GitHub token.
-    try {
-      return await fetchGitHubCopilotUsage(input);
-    } catch {
-      return await fetchCopilotQuotaUsage(credential, input);
-    }
+    const oauth = credential.kind === "oauth" ? oauthRequest(input.request, credential) : undefined;
+    const seen: Seen = { billing: false };
+    const response = await fetchUpstreamUsage({
+      reader: copilotReader(seen, input.request.deadlineAtMs - input.nowMs),
+      request: oauth?.request ?? input.request,
+      fetcher: input.fetcher,
+      nowMs: input.nowMs,
+      connectorVersion: CONNECTOR_VERSION,
+      sourceKind: "privateApi",
+      endpointLabel: ENDPOINT_LABEL,
+      ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
+      limitCall: limitCallFor(seen),
+    });
+    // What was used in a month is not a quota.
+    return seen.billing
+      ? { ...response, report: { ...response.report, productKind: "billingUsage", sourceKind: "documentedApi" } }
+      : response;
   },
 };
 
@@ -419,174 +526,6 @@ function awaitGitHubDeviceStep<T>(
       },
     );
   });
-}
-
-// ---------------------------------------------------------------------------
-// OAuth usage route (OMP packages/ai/src/usage/github-copilot.ts)
-// ---------------------------------------------------------------------------
-
-/** OMP pi-catalog toNumber. */
-function toNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
-/** OMP parseIsoTimestamp. */
-function parseIsoTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "string" || value === "") {
-    return undefined;
-  }
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/** OMP CopilotQuotaDetail (minus the note-only overage fields). */
-type CopilotQuotaDetail = {
-  readonly entitlement: number;
-  readonly remaining: number;
-  readonly unlimited: boolean;
-};
-
-/** OMP parseQuotaDetail: every driver field must parse or the snapshot drops. */
-function parseCopilotQuotaDetail(value: unknown): CopilotQuotaDetail | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const entitlement = toNumber(value["entitlement"]);
-  const remaining = toNumber(value["remaining"]);
-  const percentRemaining = toNumber(value["percent_remaining"]);
-  const unlimited = value["unlimited"];
-  if (
-    entitlement === undefined ||
-    remaining === undefined ||
-    percentRemaining === undefined ||
-    typeof unlimited !== "boolean"
-  ) {
-    return null;
-  }
-  return { entitlement, remaining, unlimited };
-}
-
-/** OMP buildLimitFromQuota mapped onto a bridge UsageWindow. */
-function buildCopilotQuotaWindow(args: {
-  readonly id: string;
-  readonly label: string;
-  readonly quota: CopilotQuotaDetail;
-  readonly resetsAtMs: number | undefined;
-}): UsageWindow {
-  const used = args.quota.unlimited ? undefined : Math.max(0, args.quota.entitlement - args.quota.remaining);
-  const limit = args.quota.unlimited ? undefined : args.quota.entitlement;
-  const resolvedFraction =
-    used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
-  return {
-    id: args.id,
-    label: args.label,
-    unit: "requests",
-    ...(resolvedFraction !== undefined ? { resolvedFraction } : {}),
-    severity: severityForFraction(resolvedFraction),
-    ...(used !== undefined ? { used } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(args.resetsAtMs !== undefined ? { resetsAtMs: args.resetsAtMs } : {}),
-  };
-}
-
-/** OMP resolveGitHubApiBaseUrl (enterprise branch; bridge has no config baseUrl). */
-function resolveCopilotApiBaseUrl(identity: Readonly<Record<string, string>> | undefined): string {
-  const enterpriseUrl = identity?.["enterpriseUrl"]?.trim();
-  if (enterpriseUrl === undefined || enterpriseUrl === "") {
-    return DEFAULT_GITHUB_API_BASE;
-  }
-  if (enterpriseUrl.startsWith("http://") || enterpriseUrl.startsWith("https://")) {
-    return enterpriseUrl.replace(/\/$/, "");
-  }
-  if (enterpriseUrl.startsWith("api.")) {
-    return `https://${enterpriseUrl}`;
-  }
-  return `https://api.${enterpriseUrl}`;
-}
-
-async function fetchCopilotQuotaUsage(
-  credential: BridgeCredential,
-  input: { readonly request: Parameters<ConnectorModule["fetchUsage"]>[0]["request"]; readonly fetcher: Fetcher; readonly nowMs: number },
-): Promise<BridgeSuccessResponse> {
-  const oauth = credential.kind === "oauth" ? credential.oauth : undefined;
-  const token = oauth === undefined
-    ? (credential.kind === "none" ? "" : credential.secret)
-    : (oauth.refresh ?? oauth.access);
-  if (token === "") {
-    throw new BridgeError("missingCredential", "github-copilot oauth credential carries no GitHub token");
-  }
-  const signal = AbortSignal.timeout(Math.max(1, input.request.deadlineAtMs - input.nowMs));
-  const baseUrl = resolveCopilotApiBaseUrl(oauth?.identity);
-
-  // GitHub REST quota headers, deliberately separate from OAuth and billing.
-  const response = await callProviderHttp({
-    call: {
-      url: `${baseUrl}/copilot_internal/user`,
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        "User-Agent": COPILOT_GITHUB_USER_AGENT,
-      },
-    },
-    fetcher: input.fetcher,
-    signal,
-    endpointLabel: "GitHub Copilot quota endpoint",
-  });
-  const data = await response.json();
-  if (!isRecord(data)) {
-    throw new BridgeError("malformedPayload", "Invalid Copilot usage response");
-  }
-
-  // OMP normalizeQuotaSnapshots: reset window shared by every limit.
-  const resetsAtMs = parseIsoTimestamp(data["quota_reset_date"]);
-  const snapshots = isRecord(data["quota_snapshots"]) ? data["quota_snapshots"] : {};
-  const windows: UsageWindow[] = [];
-  const premium = parseCopilotQuotaDetail(snapshots["premium_interactions"]);
-  if (premium !== null && !premium.unlimited) {
-    windows.push(buildCopilotQuotaWindow({ id: "copilot:premium", label: "Premium Requests", quota: premium, resetsAtMs }));
-  }
-  const chat = parseCopilotQuotaDetail(snapshots["chat"]);
-  if (chat !== null && !chat.unlimited) {
-    windows.push(buildCopilotQuotaWindow({ id: "copilot:chat", label: "Chat Requests", quota: chat, resetsAtMs }));
-  }
-  const completions = parseCopilotQuotaDetail(snapshots["completions"]);
-  if (completions !== null && !completions.unlimited) {
-    windows.push(
-      buildCopilotQuotaWindow({ id: "copilot:completions", label: "Completions", quota: completions, resetsAtMs }),
-    );
-  }
-  if (windows.length === 0) {
-    throw new BridgeError("noData", "github-copilot usage response contained no usable quota snapshots");
-  }
-
-  const report: UsageReport = {
-    productKind: "quota",
-    sourceKind: "privateApi",
-    fetchedAtMs: input.nowMs,
-    connectorVersion: CONNECTOR_VERSION,
-    windows,
-  };
-  return {
-    schemaVersion: PROTOCOL_VERSION,
-    requestId: input.request.requestId,
-    providerId: input.request.providerId,
-    connectorId: input.request.connectorId,
-    accountRef: input.request.accountRef,
-    status: "ok",
-    completedAtMs: input.nowMs,
-    report,
-  };
 }
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);

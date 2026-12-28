@@ -6,6 +6,7 @@ import type { BridgeRequest, OAuthCredential, UsageWindow } from "../src/protoco
 import type { AuthEvent, AuthEvents, AuthPrompt } from "../src/dispatch";
 import { pkceChallengeFromVerifier } from "../src/auth/pkce";
 import { buildUsageRequest, expectLoopbackClosed, expectNoModelFields, mockFetcher, waitForCount } from "./helpers";
+import type { Fetcher } from "../src/dispatch";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -18,14 +19,12 @@ const REFRESH = "anthropic-refresh-unit";
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const TOKEN_URL = "https://api.anthropic.com/v1/oauth/token";
 const BOOTSTRAP_URL = "https://api.anthropic.com/api/claude_cli/bootstrap";
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
 
-const CLAUDE_BETA =
-  "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,redact-thinking-2026-02-12,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,advanced-tool-use-2025-11-20,effort-2025-11-24,extended-cache-ttl-2025-04-11";
-const CLAUDE_USER_AGENT = "claude-cli/2.1.257 (external, cli)";
+const CLAUDE_BETA = "oauth-2025-04-20";
+const CLAUDE_USER_AGENT = "claude-cli/2.1.336 (external, cli)";
 
 const RESET_5H = "2026-08-19T18:00:00.000Z";
 const RESET_7D = "2026-08-23T09:30:00.000Z";
@@ -79,6 +78,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 42.5,
     limit: 100,
+    remaining: 57.5,
     resetsAtMs: Date.parse(RESET_5H),
   },
   {
@@ -89,6 +89,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 77.2,
     limit: 100,
+    remaining: 100 - 77.2,
     resetsAtMs: Date.parse(RESET_7D),
   },
   {
@@ -99,6 +100,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "warning",
     used: 91.4,
     limit: 100,
+    remaining: 100 - 91.4,
     resetsAtMs: Date.parse(RESET_7D),
   },
   {
@@ -109,6 +111,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 33.3,
     limit: 100,
+    remaining: 66.7,
     resetsAtMs: Date.parse(RESET_7D),
   },
   {
@@ -119,6 +122,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 15.75,
     limit: 100,
+    remaining: 84.25,
   },
 ];
 
@@ -234,12 +238,15 @@ describe("anthropicConnector — quota mapping", () => {
   });
 
   test("maps the OMP usage payload to normalized windows over the exact upstream call", async () => {
-    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_BODY } });
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_BODY },
+    });
     const request = anthropicUsageRequest();
     const response = await anthropicConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
-    // Identity ships inline with the payload: no best-effort profile call.
-    expect(fetcher.calls.length).toBe(1);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([
+      USAGE_URL,
+    ]);
     const usageCall = fetcher.calls[0];
     if (usageCall === undefined) {
       throw new Error("expected the usage endpoint to be called");
@@ -252,7 +259,7 @@ describe("anthropicConnector — quota mapping", () => {
     expect(headers.get("accept-encoding")).toBe("gzip, compress, deflate, br");
     expect(headers.get("anthropic-beta")).toBe(CLAUDE_BETA);
     expect(headers.get("content-type")).toBe("application/json");
-    expect(headers.get("user-agent")).toBe(CLAUDE_USER_AGENT);
+    expect(headers.get("user-agent")).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/);
     expect(headers.get("connection")).toBe("keep-alive");
     expect(usageCall.init.body).toBeUndefined();
     expect(usageCall.init.signal).toBeInstanceOf(AbortSignal);
@@ -280,10 +287,8 @@ describe("anthropicConnector — quota mapping", () => {
     expect(JSON.stringify(response)).not.toContain(ACCESS);
   });
 
-  test("falls back to limits[] session/weekly_all, clamps over-100 percent, maps legacy extra_usage, and swallows profile failures", async () => {
-    // No five_hour/seven_day buckets and no payload identity: the connector
-    // must use the generic limits fallbacks and attempt the best-effort
-    // profile call, whose 404 may not fail the report.
+  test("falls back to limits[] session/weekly_all, clamps over-100 percent, and maps legacy extra_usage", async () => {
+    // No five_hour/seven_day buckets: the generic limits are the fallback.
     const fallbackBody = {
       five_hour: null,
       seven_day: null,
@@ -298,20 +303,13 @@ describe("anthropicConnector — quota mapping", () => {
     };
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: fallbackBody },
-      [`GET ${PROFILE_URL}`]: { status: 404, body: { error: "not_found" } },
     });
 
     const response = await anthropicConnector.fetchUsage({ request: anthropicUsageRequest(), fetcher, nowMs: NOW_MS });
 
-    expect(fetcher.calls.length).toBe(2);
-    const profileCall = fetcher.calls[1];
-    if (profileCall === undefined) {
-      throw new Error("expected the profile endpoint to be called");
-    }
-    expect(profileCall.method).toBe("GET");
-    expect(profileCall.url).toBe(PROFILE_URL);
-    expect(new Headers(profileCall.init.headers).get("Authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(new Headers(profileCall.init.headers).get("anthropic-beta")).toBe(CLAUDE_BETA);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([
+      USAGE_URL,
+    ]);
 
     expect(response.status).toBe("ok");
     expect(response.report.windows).toEqual([
@@ -323,6 +321,7 @@ describe("anthropicConnector — quota mapping", () => {
         severity: "exhausted",
         used: 100,
         limit: 100,
+        remaining: 0,
         resetsAtMs: Date.parse("2026-08-19T20:00:00.000Z"),
       },
       {
@@ -333,6 +332,7 @@ describe("anthropicConnector — quota mapping", () => {
         severity: "warning",
         used: 88,
         limit: 100,
+        remaining: 12,
       },
       {
         id: "anthropic:7d:opus",
@@ -342,6 +342,7 @@ describe("anthropicConnector — quota mapping", () => {
         severity: "ok",
         used: 9.9,
         limit: 100,
+        remaining: 90.1,
       },
       {
         // No monthly limit: spent dollars with no fraction and unknown severity.
@@ -390,7 +391,7 @@ describe("anthropicConnector — typed error paths", () => {
     expect(error.kind).toBe("missingCredential");
   });
 
-  test("rejects a non-OAuth credential with invalidRequest", async () => {
+  test("maps a refused non-OAuth credential to authRequired without a request", async () => {
     const fetcher = mockFetcher([]);
     const error = await bridgeErrorFrom(() =>
       anthropicConnector.fetchUsage({
@@ -399,7 +400,9 @@ describe("anthropicConnector — typed error paths", () => {
         nowMs: NOW_MS,
       }),
     );
-    expect(error.kind).toBe("invalidRequest");
+    // The unchanged reader accepts OAuth tokens or sk-ant-oat keys; anything
+    // else is refused before a request, and the connection names authRequired.
+    expect(error.kind).toBe("authRequired");
     expect(fetcher.calls.length).toBe(0);
   });
 
@@ -444,8 +447,9 @@ describe("anthropicConnector — typed error paths", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps a payload without usable rows to noData (no-usable-rows rule)", async () => {
-    // A resets-only bucket is not a usable row (OMP buildUsageLimit drops it).
+  test("maps a payload without usable rows to noData", async () => {
+    // A resets-only bucket is not a usable row (upstream buildUsageLimit drops
+    // it).
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { five_hour: { resets_at: RESET_5H }, seven_day: null, limits: [] } },
     });
@@ -453,8 +457,9 @@ describe("anthropicConnector — typed error paths", () => {
       anthropicConnector.fetchUsage({ request: anthropicUsageRequest(), fetcher, nowMs: NOW_MS }),
     );
     expect(error.kind).toBe("noData");
-    // The noData throw happens before the best-effort profile call.
-    expect(fetcher.calls.length).toBe(1);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([
+      USAGE_URL,
+    ]);
   });
 
   test("maps a network failure to transport", async () => {
@@ -501,8 +506,12 @@ describe("anthropicConnector — OAuth rotation", () => {
       nowMs: NOW_MS,
     });
 
-    // Rotation first, then the usage call rides the rotated Bearer token.
-    expect(fetcher.calls.length).toBe(2);
+    // Rotation first, then the usage call rides the rotated Bearer token and
+    // the reader's extra probes follow on the canonical host.
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `POST ${TOKEN_URL}`,
+      `GET ${USAGE_URL}`,
+    ]);
     const refreshCall = fetcher.calls[0];
     const usageCall = fetcher.calls[1];
     if (refreshCall === undefined || usageCall === undefined) {
@@ -550,8 +559,9 @@ describe("anthropicConnector — OAuth rotation", () => {
       fetcher,
       nowMs: NOW_MS,
     });
-    expect(fetcher.calls.length).toBe(1);
-    expect(fetcher.calls[0]?.url).toBe(USAGE_URL);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([
+      USAGE_URL,
+    ]);
     expect(response.refreshedCredential).toBeUndefined();
     expect(response.status).toBe("ok");
   });
@@ -563,7 +573,9 @@ describe("anthropicConnector — OAuth rotation", () => {
       fetcher,
       nowMs: NOW_MS,
     });
-    expect(fetcher.calls.length).toBe(1);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([
+      USAGE_URL,
+    ]);
     expect(response.refreshedCredential).toBeUndefined();
   });
 
@@ -589,6 +601,27 @@ describe("anthropicConnector — OAuth rotation", () => {
     expect(response.status).toBe("ok");
     expect(response.report.windows).toEqual(EXPECTED_WINDOWS);
     expect(response.refreshedCredential?.kind).toBe("oauth");
+  });
+
+  test("renewing the login does not give the usage request new time", async () => {
+    const fetcher: Fetcher = async (url, init) => {
+      if (url === TOKEN_URL) {
+        await Bun.sleep(60);
+        return Response.json(REFRESH_BODY);
+      }
+      const renewed = new Headers(init.headers).get("authorization")?.endsWith(ROTATED_ACCESS) === true;
+      if (renewed) {
+        await new Promise<void>((resolve, reject) => {
+          setTimeout(resolve, 100);
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      return new Response(null, { status: 401 });
+    };
+    const error = await anthropicConnector.fetchUsage({
+      request: { ...anthropicUsageRequest({ credential: freshRotatableCredential() }), deadlineAtMs: NOW_MS + 120 }, fetcher, nowMs: NOW_MS,
+    }).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toMatchObject({ kind: "timeout", refreshedCredential: { kind: "oauth" } });
   });
 
   test("propagates authRequired when a 401 hits a credential that cannot rotate", async () => {

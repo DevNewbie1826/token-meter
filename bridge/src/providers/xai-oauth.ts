@@ -1,107 +1,71 @@
 /**
- * xAI SuperGrok (xai-oauth) provider module (device-flow auth + usage
- * connector), hand-ported from the pinned oh-my-pi checkout @
- * 8500092296621a6826b7136e840f8a59ea338958:
- * Reviewed against d720e81fb747132f0b6c6c0f44eafc887552ec7f: billing
- * normalization is unchanged upstream; retain the stricter pinned device flow.
+ * xAI SuperGrok (xai-oauth) provider module: device-flow login, token refresh
+ * and usage connector.
  *
- * - packages/ai/src/registry/oauth/xai-oauth.ts (OIDC discovery, RFC 8628
- *   device authorization + token polling, token refresh, x.ai/grok.com
- *   endpoint pinning, JWT subject parsing, userinfo identity)
- * - packages/ai/src/usage/xai-oauth.ts          (billing fetch + normalization)
- * - packages/ai/src/usage/shared.ts             (usageStatus bands, parseIsoTimestamp)
- * - packages/catalog/src/utils.ts               (toNumber)
+ * Quota reading is the unchanged upstream copy
+ * packages/ai/src/usage/xai-oauth.ts (with
+ * packages/ai/src/registry/oauth/xai-oauth.ts for billing URL/headers, JWT
+ * subject and userinfo identity) through the shared connection in
+ * ../connectors/upstream. Auth stays ours, hand-ported from OMP
+ * registry/oauth/xai-oauth.ts @ 8500092 (reviewed at d720e81):
+ * - GET https://auth.x.ai/.well-known/openid-configuration discovery with
+ *   token_endpoint pinned to https on x.ai / *.x.ai.
+ * - RFC 8628 device flow against https://auth.x.ai/oauth2/device/code with
+ *   client id b1a00492-073a-47ea-816f-4c329264a828 and scope
+ *   "openid profile email offline_access grok-cli:access api:access",
+ *   strict device-code parsing (all fields required, both verification URIs
+ *   pinned to x.ai), authorization_pending / slow_down polling.
+ * - Refresh re-runs discovery, then POSTs grant_type=refresh_token +
+ *   client_id + refresh_token; the response refresh token wins, the previous
+ *   one is the fallback; expiry minted five minutes early (SKEW_MS).
+ * - Best-effort https://auth.x.ai/oauth2/userinfo identity (sub/email, email
+ *   lowercased), stored with the credential and merged into a rotated bundle.
  *
- * Kept from the OMP sources (same endpoints, client id, scopes, request
- * bodies and normalization boundaries):
- * - Auth: GET https://auth.x.ai/.well-known/openid-configuration discovery
- *   (token_endpoint pinned to https on x.ai / *.x.ai), RFC 8628 device flow
- *   against https://auth.x.ai/oauth2/device/code with client id
- *   b1a00492-073a-47ea-816f-4c329264a828 and scope "openid profile email
- *   offline_access grok-cli:access api:access" (verbatim), strict device-code
- *   response parsing (device_code / user_code / verification_uri /
- *   verification_uri_complete / expires_in > 0 / interval > 0 all required,
- *   both verification URIs pinned to x.ai), token polling with
- *   authorization_pending / slow_down handling, refresh_token required in
- *   token responses (with the previous refresh token as fallback), the
- *   5-minute ACCESS_TOKEN_CLIENT_SKEW_MS on absolute expiries, and the
- *   best-effort https://auth.x.ai/oauth2/userinfo identity (sub/email,
- *   email lowercased) stored with the credential.
- * - Refresh: re-runs OIDC discovery, then POSTs grant_type=refresh_token +
- *   client_id + refresh_token to the discovered token endpoint.
- * - Usage: GET https://cli-chat-proxy.grok.com/v1/billing?format=credits
- *   (legacy weekly shape) with Authorization Bearer + Accept +
- *   X-XAI-Token-Auth: xai-grok-cli, probing the paramless monthly shape for
- *   unified-billing accounts; normalization emits xai-oauth:credits:1w
- *   (creditUsagePercent), xai-oauth:product:<slug>:1w rows (unit "percent",
- *   used = percent, limit = 100), xai-oauth:included:1mo (monthlyLimit/used,
- *   unit "unknown" — xAI does not label it) and the optional
- *   xai-oauth:on-demand row (unit "unknown"), with the unified-account
- *   inferred-weekly / confirmsNoMonthlyQuota resolution, weekly periods
- *   defaulting an omitted creditUsagePercent to 0 while still active, and
- *   dedup by id (keep first). Severity uses shared bridge/Swift bands instead
- *   of OMP's incompatible ladder. API-key credentials are rejected outright:
- *   paid xAI API keys are a separate product and must
- *   never be sent to the CLI billing proxy (OMP supports() gate).
- *
- * Deviations from the OMP sources (with reasons):
- * - OMP UsageLimit scope/metadata/raw, window durationMs and monthly labels
- *   have no bridge equivalents. Derived remaining amounts are not duplicated;
- *   the bridge retains the source used/limit values and exact finite ratios,
- *   including overage, rather than OMP's upper-clamped display fractions.
- *   Window ids keep OMP's limit
- *   ids verbatim. OMP's fetchUsage userinfo enrichment feeds only that
- *   metadata; the bridge surfaces identity solely through
- *   refreshedCredential, so the userinfo result (fetched only when the
- *   stored credential lacks an email, exactly like OMP) is merged into a
- *   rotated credential's identity — OMP's refresh-time withXAIOAuthIdentity
- *   outcome — and otherwise discarded.
- * - OMP's null-report outcomes become typed BridgeErrors: HTTP failures map
- *   through callProviderHttp (401 -> authRequired, 429 -> rateLimited, ...),
- *   unusable billing shapes -> noData. Independent transport/upstream/body
- *   failures permit useful weekly/monthly fallback; with no usable rows the
- *   original error survives. Auth, permission, rate-limit and parent deadline
- *   failures remain fatal. OMP's expired-token skip probe is
- *   replaced by the bridge rotation contract: rotate before the first call
- *   when expiresAtMs is missing or within 60s (and refresh material exists),
- *   rotate once and retry once on a mid-flow 401. A successful rotation is
- *   never dropped: when the retried billing probe fails, the failure carries
- *   refreshedCredential on the error envelope so the caller persists the
- *   rotated bundle before surfacing the error.
- * - The weekly inferred-percent default compares the period end against the
- *   fetch's nowMs (not Date.now()) so bridge responses are deterministic;
- *   rotation likewise mints expiresAtMs from nowMs.
- * - OMP's per-request 15s (discovery/userinfo) and 20s (token) timeouts are
- *   kept on the auth path, combined with the login AbortSignal via
- *   AbortSignal.any. Usage identity has its own optional 15s bound within the
- *   bridge deadline; remaining connector calls use the bridge deadline.
- *   Parent cancellation never becomes optional identity success.
- * - Credential-bearing userinfo, token polling, refresh and billing calls
- *   reject redirects, including calls through callProviderHttp.
- * - The device flow drives the shared poll engine in ../auth/device
- *   (pollOAuthDeviceCodeFlow) with OMP xai's own request/parse boundaries
- *   instead of runDeviceAuthorizationFlow, whose parser applies kimi's
- *   looser defaults (verification_uri_complete fallback, 15-min/5-s
- *   defaults, optional refresh_token); OMP xai's parser is stricter.
+ * Bridge contracts kept around the copy:
+ * - Only OAuth credentials reach the billing proxy; paid API keys are a
+ *   separate product (invalidPolicy).
+ * - Rotation is ours: pre-rotate when expiresAtMs is missing or within 60s
+ *   and refresh material exists; rotate once and retry once on a mid-flow
+ *   401. A rotated bundle rides every success and error envelope
+ *   (rethrowWithRefreshedCredential) because the refresh grant retires the old
+ *   token.
+ * - Typed errors come from the shared connection: 401 authRequired, 403
+ *   permissionDenied, 429 rateLimited with Retry-After, deadline timeout,
+ *   malformed/invalid answer malformedPayload, upstreamError and transport.
+ *   A credential the copy skips (expired token, no request) is authRequired.
+ * - A refusal (401, 403, 429) at either billing address fails the refresh. When
+ *   one of the two fails otherwise and the other yields limits, the
+ *   connection appends an unread row instead of dropping or zeroing it; both
+ *   /v1/billing addresses carry limits, userinfo does not.
+ * - Identity enrichment runs here once (15s bound inside the bridge deadline;
+ *   parent cancellation is timeout, never optional success) and is merged
+ *   into a rotated credential; the copy's duplicate lookup gets an empty
+ *   answer. Billing calls keep the request deadline and reject redirects.
+ * - The copy compares expiresAt and the inferred-weekly period with
+ *   Date.now(); the credential expiry is handed over on that clock (same
+ *   remaining lifetime as nowMs) so expired tokens are still skipped.
+ * - Wire severity uses shared bridge bands (severityForFraction via the
+ *   connection), window ids/labels stay the copy's limit id/label, and 1.3.0
+ *   has no metadata or notes field (upstream billingKind, endpoint, advisory
+ *   note and raw payload are not on the wire).
  */
 
+import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { ProviderDefinition } from "./definition";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
-import { callProviderHttp, failureText } from "../connectors/provider-http";
+import { callProviderHttp, failureText, statusError } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
+import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type {
-  BridgeSuccessResponse,
-  OAuthCredential,
-  UsageReport,
-  UsageWindow,
-} from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
 
 const PROVIDER_ID = "xai-oauth";
 const CONNECTOR_VERSION = "xai-oauth-1";
+const ENDPOINT_LABEL = "xAI CLI billing";
 
 // Fixed xAI OAuth constants, verbatim from OMP registry/oauth/xai-oauth.ts @ 8500092.
 const XAI_OAUTH_ISSUER = "https://auth.x.ai";
@@ -110,9 +74,6 @@ const XAI_OAUTH_DEVICE_CODE_URL = `${XAI_OAUTH_ISSUER}/oauth2/device/code`;
 const XAI_OAUTH_USERINFO_URL = `${XAI_OAUTH_ISSUER}/oauth2/userinfo`;
 const XAI_OAUTH_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828";
 const XAI_OAUTH_SCOPE = "openid profile email offline_access grok-cli:access api:access";
-const XAI_CLI_BILLING_BASE_URL = "https://cli-chat-proxy.grok.com";
-const XAI_CLI_BILLING_PATH = "/v1/billing";
-const XAI_CLI_BILLING_FORMAT = "credits";
 
 /** OMP ACCESS_TOKEN_CLIENT_SKEW_MS: mint absolute expiries five minutes early. */
 const ACCESS_TOKEN_CLIENT_SKEW_MS = 5 * 60 * 1000;
@@ -129,31 +90,8 @@ const DEVICE_CANCEL_MESSAGE = "Login cancelled";
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
 
 // ---------------------------------------------------------------------------
-// Shared helpers (OMP usage/shared.ts + catalog/src/utils.ts toNumber)
+// Shared helpers
 // ---------------------------------------------------------------------------
-
-/** OMP toNumber (pi-catalog/utils): finite numbers and numeric strings. */
-function toNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
-/** OMP usage/shared.ts parseIsoTimestamp. */
-function parseIsoTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "string" || value === "") {
-    return undefined;
-  }
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
 
 async function readErrorDetail(response: Response): Promise<string> {
   try {
@@ -165,17 +103,12 @@ async function readErrorDetail(response: Response): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Endpoint pinning (OMP validateXAIEndpoint / validateXAIBillingEndpoint)
+// Endpoint pinning (OMP validateXAIEndpoint)
 // ---------------------------------------------------------------------------
 
 /** Auth endpoints live on the OIDC issuer, not the billing proxy host. */
 function isXaiAuthHostname(host: string): boolean {
   return host === "x.ai" || host.endsWith(".x.ai");
-}
-
-/** SuperGrok CLI billing proxy host, intentionally not on *.x.ai. */
-function isXaiBillingHostname(host: string): boolean {
-  return host === "grok.com" || host.endsWith(".grok.com");
 }
 
 function isXaiEndpoint(url: string, field: string, isHostAllowed: (host: string) => boolean): string {
@@ -198,11 +131,6 @@ function isXaiEndpoint(url: string, field: string, isHostAllowed: (host: string)
 /** OMP validateXAIEndpoint: HTTPS on x.ai / *.x.ai. */
 function validateXaiAuthEndpoint(url: string, field: string): string {
   return isXaiEndpoint(url, field, isXaiAuthHostname);
-}
-
-/** OMP validateXAIBillingEndpoint: HTTPS on grok.com / *.grok.com. */
-function validateXaiBillingEndpoint(url: string, field: string = "billing_url"): string {
-  return isXaiEndpoint(url, field, isXaiBillingHostname);
 }
 
 // ---------------------------------------------------------------------------
@@ -304,354 +232,6 @@ async function fetchXaiIdentity(
     if (error instanceof BridgeError) return null;
     throw error;
   }
-}
-
-// ---------------------------------------------------------------------------
-// Billing endpoint helpers (OMP buildXAICliBillingUrl / getXAICliBillingHeaders)
-// ---------------------------------------------------------------------------
-
-/** SuperGrok CLI billing URL; format "" omits the param (unified monthly payload). */
-export function buildXaiCliBillingUrl(format: string = XAI_CLI_BILLING_FORMAT): string {
-  const url = new URL(XAI_CLI_BILLING_PATH, XAI_CLI_BILLING_BASE_URL);
-  if (format !== "") url.searchParams.set("format", format);
-  return validateXaiBillingEndpoint(url.toString());
-}
-
-const CREDITS_BILLING_URL = buildXaiCliBillingUrl();
-const MONTHLY_BILLING_URL = buildXaiCliBillingUrl("");
-
-/**
- * Headers for cli-chat-proxy.grok.com: the official Grok CLI also sends
- * X-XAI-Token-Auth so billing stays on the same product gate as chat.
- */
-function getXaiCliBillingHeaders(accessToken: string): Readonly<Record<string, string>> {
-  return {
-    Authorization: `Bearer ${accessToken}`,
-    Accept: "application/json",
-    "X-XAI-Token-Auth": "xai-grok-cli",
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Billing normalization (OMP usage/xai-oauth.ts parse* + buildLimits)
-// ---------------------------------------------------------------------------
-
-interface XaiBillingPeriod {
-  readonly start: string;
-  readonly end: string;
-  readonly type: string;
-}
-
-interface XaiProductUsage {
-  readonly product: string;
-  readonly usagePercent: number;
-}
-
-/** Legacy SuperGrok weekly credits (?format=credits). */
-interface XaiWeeklyBillingConfig {
-  readonly kind: "weekly";
-  readonly currentPeriod: XaiBillingPeriod;
-  readonly creditUsagePercent: number;
-  readonly productUsage: readonly XaiProductUsage[];
-  readonly onDemandCap?: number;
-  readonly onDemandUsed?: number;
-  readonly inferredPercent: boolean;
-}
-
-/** Unified-billing monthly included quota (default billing URL). */
-interface XaiMonthlyBillingConfig {
-  readonly kind: "monthly";
-  readonly periodStart: string;
-  readonly periodEnd: string;
-  readonly used: number;
-  readonly limit: number;
-  readonly onDemandCap?: number;
-  readonly onDemandUsed?: number;
-}
-
-function parsePercent(value: unknown): number | undefined {
-  const percent = toNumber(value);
-  return percent !== undefined && percent >= 0 && percent <= 100 ? percent : undefined;
-}
-
-/** OMP parseOnDemandAmount: { val: number } records, non-negative. */
-function parseOnDemandAmount(value: unknown): number | undefined {
-  if (!isRecord(value)) return undefined;
-  const amount = toNumber(value["val"]);
-  return amount !== undefined && amount >= 0 ? amount : undefined;
-}
-
-function slugifyProduct(product: string): string {
-  return product
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function parseWeeklyBillingConfig(raw: Record<string, unknown>, nowMs: number): XaiWeeklyBillingConfig | null {
-  const currentPeriod = raw["currentPeriod"];
-  if (!isRecord(currentPeriod)) return null;
-
-  const start = typeof currentPeriod["start"] === "string" ? parseIsoTimestamp(currentPeriod["start"]) : undefined;
-  const end = typeof currentPeriod["end"] === "string" ? parseIsoTimestamp(currentPeriod["end"]) : undefined;
-  const type = typeof currentPeriod["type"] === "string" ? currentPeriod["type"] : "";
-  // Keep recently-ended weekly windows so usage still renders across period
-  // rollover while the billing API is mid-refresh (OMP rule). Reject only
-  // inverted ranges and non-weekly period types.
-  if (start === undefined || end === undefined || end <= start || !type.toUpperCase().includes("WEEK")) {
-    return null;
-  }
-
-  // Fresh weekly periods (or accounts with 0 usage) omit creditUsagePercent;
-  // default to 0 only while the weekly period is active. Expired periods
-  // without explicit usage data are rejected to retain last good cache.
-  const inferredPercent = raw["creditUsagePercent"] === undefined || raw["creditUsagePercent"] === null;
-  let creditUsagePercent: number | undefined;
-  if (inferredPercent) {
-    creditUsagePercent = end > nowMs ? 0 : undefined;
-  } else {
-    creditUsagePercent = parsePercent(raw["creditUsagePercent"]);
-  }
-  if (creditUsagePercent === undefined) return null;
-
-  const productUsage: XaiProductUsage[] = [];
-  if (raw["productUsage"] !== undefined) {
-    if (!Array.isArray(raw["productUsage"])) return null;
-    for (const item of raw["productUsage"]) {
-      if (!isRecord(item)) continue;
-      const product = typeof item["product"] === "string" ? item["product"].trim() : "";
-      const usagePercent =
-        item["usagePercent"] === undefined || item["usagePercent"] === null
-          ? 0
-          : parsePercent(item["usagePercent"]);
-      if (product === "" || usagePercent === undefined) continue;
-      productUsage.push({ product, usagePercent });
-    }
-  }
-
-  const onDemandCap = parseOnDemandAmount(raw["onDemandCap"]);
-  const onDemandUsed = parseOnDemandAmount(raw["onDemandUsed"]);
-  return {
-    kind: "weekly",
-    currentPeriod: {
-      start: currentPeriod["start"] as string,
-      end: currentPeriod["end"] as string,
-      type,
-    },
-    creditUsagePercent,
-    productUsage,
-    ...(onDemandCap !== undefined ? { onDemandCap } : {}),
-    ...(onDemandUsed !== undefined ? { onDemandUsed } : {}),
-    inferredPercent,
-  };
-}
-
-function parseMonthlyBillingConfig(raw: Record<string, unknown>): XaiMonthlyBillingConfig | null {
-  const periodStart = typeof raw["billingPeriodStart"] === "string" ? raw["billingPeriodStart"] : "";
-  const periodEnd = typeof raw["billingPeriodEnd"] === "string" ? raw["billingPeriodEnd"] : "";
-  const startMs = parseIsoTimestamp(periodStart);
-  const endMs = parseIsoTimestamp(periodEnd);
-  if (periodStart === "" || periodEnd === "" || startMs === undefined || endMs === undefined || endMs <= startMs) {
-    return null;
-  }
-
-  const limit = parseOnDemandAmount(raw["monthlyLimit"]);
-  const used = parseOnDemandAmount(raw["used"]);
-  // Require a positive included quota; zero/missing is not a usable report.
-  if (limit === undefined || limit <= 0 || used === undefined) return null;
-
-  const onDemandCap = parseOnDemandAmount(raw["onDemandCap"]);
-  const onDemandUsed = parseOnDemandAmount(raw["onDemandUsed"]);
-  return {
-    kind: "monthly",
-    periodStart,
-    periodEnd,
-    used,
-    limit,
-    ...(onDemandCap !== undefined ? { onDemandCap } : {}),
-    ...(onDemandUsed !== undefined ? { onDemandUsed } : {}),
-  };
-}
-
-/** OMP confirmsNoMonthlyQuota: an explicit zero cap, or an inferred weekly shape. */
-function confirmsNoMonthlyQuota(raw: Record<string, unknown>, nowMs: number): boolean {
-  const limit = parseOnDemandAmount(raw["monthlyLimit"]);
-  if (limit !== undefined) return limit === 0;
-  // Some weekly accounts return the credits shape from the default endpoint too.
-  return parseWeeklyBillingConfig(raw, nowMs)?.inferredPercent === true;
-}
-
-/** OMP buildPercentAmount: used = percent, limit = 100, fraction = percent/100. */
-function percentWindow(id: string, label: string, usagePercent: number, resetsAtMs: number | undefined): UsageWindow {
-  const resolvedFraction = usagePercent / 100;
-  return {
-    id,
-    label,
-    unit: "percent",
-    resolvedFraction,
-    severity: severityForFraction(resolvedFraction),
-    used: usagePercent,
-    limit: 100,
-    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-  };
-}
-
-/** OMP product label mapping: GrokBuild -> "Grok Build", Api -> "API". */
-function productLabel(product: string): string {
-  if (product === "GrokBuild") return "Grok Build";
-  if (product === "Api") return "API";
-  return product;
-}
-
-/** OMP buildOnDemandLimit: cap must be positive and used known; unit unknown. */
-function buildOnDemandWindow(onDemandCap: number | undefined, onDemandUsed: number | undefined): UsageWindow | undefined {
-  if (onDemandCap === undefined || onDemandCap <= 0 || onDemandUsed === undefined) return undefined;
-  const resolvedFraction = onDemandUsed / onDemandCap;
-  if (!Number.isFinite(resolvedFraction)) return undefined;
-  return {
-    id: `${PROVIDER_ID}:on-demand`,
-    label: "On-demand",
-    unit: "unknown",
-    resolvedFraction,
-    severity: severityForFraction(resolvedFraction),
-    used: onDemandUsed,
-    limit: onDemandCap,
-  };
-}
-
-function buildWeeklyWindows(config: XaiWeeklyBillingConfig): UsageWindow[] {
-  const resetsAtMs = parseIsoTimestamp(config.currentPeriod.end);
-  const windows: UsageWindow[] = [
-    percentWindow(`${PROVIDER_ID}:credits:1w`, "SuperGrok Weekly Credits", config.creditUsagePercent, resetsAtMs),
-  ];
-  for (const item of config.productUsage) {
-    const slug = slugifyProduct(item.product);
-    if (slug === "") continue;
-    windows.push(
-      percentWindow(
-        `${PROVIDER_ID}:product:${slug}:1w`,
-        `${productLabel(item.product)} (Weekly)`,
-        item.usagePercent,
-        resetsAtMs,
-      ),
-    );
-  }
-  const onDemand = buildOnDemandWindow(config.onDemandCap, config.onDemandUsed);
-  if (onDemand !== undefined) windows.push(onDemand);
-  return windows;
-}
-
-function buildMonthlyWindows(config: XaiMonthlyBillingConfig): UsageWindow[] {
-  const startMs = parseIsoTimestamp(config.periodStart);
-  const endMs = parseIsoTimestamp(config.periodEnd);
-  // parseMonthlyBillingConfig already rejected inverted/unparseable ranges.
-  if (startMs === undefined || endMs === undefined || endMs <= startMs) return [];
-  const resolvedFraction = config.used / config.limit;
-  // Finite amounts can overflow on division; retain any valid on-demand sibling.
-  const windows: UsageWindow[] = Number.isFinite(resolvedFraction) ? [
-    {
-      id: `${PROVIDER_ID}:included:1mo`,
-      label: "SuperGrok Monthly Included",
-      // xAI does not label the unit; amounts match the dashboard quota points.
-      unit: "unknown",
-      resolvedFraction,
-      severity: severityForFraction(resolvedFraction),
-      used: config.used,
-      limit: config.limit,
-      resetsAtMs: endMs,
-    },
-  ] : [];
-  const onDemand = buildOnDemandWindow(config.onDemandCap, config.onDemandUsed);
-  if (onDemand !== undefined) windows.push(onDemand);
-  return windows;
-}
-
-function billingConfig(payload: unknown): Record<string, unknown> | null {
-  return isRecord(payload) && isRecord(payload["config"]) ? payload["config"] : null;
-}
-
-/**
- * Probe the CLI billing endpoint and normalize to bridge windows (OMP
- * fetchUsage body): always weekly credits first, then the monthly shape when
- * credits are missing/unusable or the account is marked unified, with the
- * unified-account inferred-weekly resolution and id dedup (keep first).
- */
-async function fetchBillingWindows(
-  accessToken: string,
-  fetcher: Fetcher,
-  signal: AbortSignal,
-  nowMs: number,
-): Promise<UsageWindow[]> {
-  let recoverableError: BridgeError | undefined;
-  const fetchBillingPayload = async (url: string): Promise<unknown> => {
-    try {
-      const response = await callProviderHttp({
-        call: { url, method: "GET", headers: getXaiCliBillingHeaders(accessToken), redirect: "error" },
-        fetcher,
-        signal,
-        endpointLabel: "xAI CLI billing",
-      });
-      return await response.json();
-    } catch (error) {
-      // Only independent endpoint failures permit fallback. In particular,
-      // 401 must reach the one-rotation retry, and parent cancellation is fatal.
-      if (!(error instanceof BridgeError) || signal.aborted || ![
-        "upstreamError", "transport", "malformedPayload", "timeout",
-      ].includes(error.kind)) {
-        throw error;
-      }
-      recoverableError ??= error;
-      return null;
-    }
-  };
-
-  // Always probe weekly credits first (legacy SuperGrok shape).
-  const creditsPayload = await fetchBillingPayload(CREDITS_BILLING_URL);
-  const creditsConfig = billingConfig(creditsPayload);
-  const weekly = creditsConfig === null ? null : parseWeeklyBillingConfig(creditsConfig, nowMs);
-  const creditsLooksUnified = creditsConfig !== null && creditsConfig["isUnifiedBillingUser"] === true;
-
-  // Unified accounts expose a separate monthly included-quota payload on the
-  // default billing URL. Fetch it when credits are missing/unusable, or when
-  // credits itself marks the account unified (live responses sometimes
-  // include both shapes). OMP's monthlyUrl !== creditsUrl guard is trivially
-  // true for the pinned format values.
-  let monthlyPayload: unknown = null;
-  let monthly: XaiMonthlyBillingConfig | null = null;
-  if (!weekly || creditsLooksUnified) {
-    monthlyPayload = await fetchBillingPayload(MONTHLY_BILLING_URL);
-    const monthlyConfig = billingConfig(monthlyPayload);
-    monthly = monthlyConfig === null ? null : parseMonthlyBillingConfig(monthlyConfig);
-  }
-
-  // When an account is marked unified billing and weekly credits were only
-  // inferred from an omitted percentage field: a positive monthly quota wins
-  // outright; a valid monthly config that confirms no monthly quota keeps the
-  // weekly reset cycle; anything else drops the inferred weekly.
-  let effectiveWeekly = weekly;
-  if (weekly !== null && weekly.inferredPercent && creditsLooksUnified) {
-    if (monthly !== null) {
-      effectiveWeekly = null;
-    } else {
-      const monthlyConfig = billingConfig(monthlyPayload);
-      if (monthlyConfig === null || !confirmsNoMonthlyQuota(monthlyConfig, nowMs)) {
-        effectiveWeekly = null;
-      }
-    }
-  }
-
-  const windows: UsageWindow[] = [];
-  if (effectiveWeekly !== null) windows.push(...buildWeeklyWindows(effectiveWeekly));
-  if (monthly !== null) windows.push(...buildMonthlyWindows(monthly));
-  if (windows.length === 0 && recoverableError !== undefined) throw recoverableError;
-  // Deduplicate on-demand if both shapes carried the same cap (keep first).
-  const seen = new Set<string>();
-  return windows.filter((window) => {
-    if (seen.has(window.id)) return false;
-    seen.add(window.id);
-    return true;
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -775,8 +355,83 @@ async function exchangeXaiToken(input: {
 const rotateXaiToken = durableRotation(exchangeXaiToken);
 
 // ---------------------------------------------------------------------------
-// Usage connector (OMP usage/xai-oauth.ts fetchUsage)
+// Usage connector (unchanged upstream copy through fetchUpstreamUsage)
 // ---------------------------------------------------------------------------
+
+function amountValue(value: unknown): number | undefined {
+  if (!isRecord(value)) return undefined;
+  const raw = value["val"];
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw >= 0 ? raw : undefined;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return undefined;
+}
+
+function isoMs(value: unknown): number | undefined {
+  if (typeof value !== "string" || value === "") return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** What a monthly HTTP 200 answer means to the reader (upstream answers). */
+function monthlyProblem(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer)) return "malformedPayload";
+  const config = isRecord(answer["config"]) ? answer["config"] : {};
+  const limit = amountValue(config["monthlyLimit"]);
+  if (limit === 0) return "noData";
+  if (limit !== undefined && limit > 0) {
+    const used = amountValue(config["used"]);
+    const start = isoMs(config["billingPeriodStart"]);
+    const end = isoMs(config["billingPeriodEnd"]);
+    return used !== undefined && start !== undefined && end !== undefined && end > start
+      ? undefined
+      : "malformedPayload";
+  }
+  return config["monthlyLimit"] !== undefined || config["used"] !== undefined ? "malformedPayload" : "noData";
+}
+
+/** The two billing addresses have different limit names; userinfo is extra. */
+function xaiLimitCall(url: string): LimitCall | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname !== "cli-chat-proxy.grok.com" ||
+    parsed.pathname !== "/v1/billing"
+  ) {
+    return undefined;
+  }
+  // A refusal at one billing address holds for both, as does its waiting time.
+  const ends = [401, 403, 429];
+  if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends };
+  return { limit: "monthly", ends, problem: monthlyProblem };
+}
+
+/**
+ * The copied reader compares expiresAt with the wall clock (Date.now()), while
+ * the bridge decides freshness against the request's nowMs. Pass the same
+ * remaining lifetime on the reader's clock so an expired token stays skipped
+ * and a fresh one is still sent.
+ */
+function readerRequest(request: BridgeRequest, credential: OAuthCredential, nowMs: number): BridgeRequest {
+  const expiresAtMs = credential.oauth.expiresAtMs;
+  if (expiresAtMs === undefined) {
+    return { ...request, credential };
+  }
+  return {
+    ...request,
+    credential: {
+      ...credential,
+      oauth: { ...credential.oauth, expiresAtMs: Date.now() + (expiresAtMs - nowMs) },
+    },
+  };
+}
 
 /** Provider-local clock seam; the registered connector uses native deadlines. */
 export const createXaiOauthConnector = (
@@ -814,12 +469,18 @@ export const createXaiOauthConnector = (
         refreshedCredential = oauth;
       }
 
-      // Best-effort identity per OMP fetchUsage: query userinfo only when the
+      // Best-effort identity (OMP fetchUsage): query userinfo only when the
       // stored credential lacks an email, then resolve the account id from the
       // response, the stored identity or the access-token JWT subject.
       let email = oauth.oauth.identity?.["email"]?.trim().toLowerCase();
       let accountId = oauth.oauth.identity?.["accountId"];
-      if (email === undefined) {
+      // An expired token with no refresh material is skipped by the copy before
+      // any request; do not spend an identity lookup on it either.
+      const expiredWithoutRefresh =
+        oauth.oauth.expiresAtMs !== undefined &&
+        oauth.oauth.expiresAtMs <= nowMs &&
+        !hasRefreshMaterial(oauth.oauth);
+      if (!expiredWithoutRefresh && email === undefined) {
         const identity = await fetchXaiIdentity(oauth.oauth.access, fetcher, signal, timeoutSignal);
         if (identity !== null) {
           accountId = identity.accountId ?? accountId;
@@ -830,9 +491,25 @@ export const createXaiOauthConnector = (
         accountId = extractXaiAccessTokenSubject(oauth.oauth.access);
       }
 
-      let windows: UsageWindow[];
+      const read = () => fetchUpstreamUsage({
+        reader: xaiOauthUsageProvider,
+        request: readerRequest(request, oauth, nowMs),
+        fetcher,
+        signal,
+        nowMs,
+        connectorVersion: CONNECTOR_VERSION,
+        sourceKind: "privateApi",
+        endpointLabel: ENDPOINT_LABEL,
+        limitCall: xaiLimitCall,
+        credentialFields: {
+          ...(accountId !== undefined ? { accountId } : {}),
+          ...(email !== undefined ? { email } : {}),
+        },
+      });
+
+      let response: BridgeSuccessResponse;
       try {
-        windows = await fetchBillingWindows(oauth.oauth.access, fetcher, signal, nowMs);
+        response = await read();
       } catch (error) {
         const retryWithRotation =
           error instanceof BridgeError &&
@@ -845,35 +522,13 @@ export const createXaiOauthConnector = (
         // 401 mid-flow: rotate once, retry the billing probe once.
         oauth = await rotateXaiToken({ credential: oauth, fetcher, signal, nowMs });
         refreshedCredential = oauth;
-        windows = await fetchBillingWindows(oauth.oauth.access, fetcher, signal, nowMs);
+        response = await read();
       }
 
-      if (windows.length === 0) {
-        throw new BridgeError("noData", "xAI billing response contained no usable quota rows");
+      if (refreshedCredential === undefined) {
+        return response;
       }
-
-      if (refreshedCredential !== undefined) {
-        refreshedCredential = withXaiIdentity(refreshedCredential, accountId, email);
-      }
-
-      const report: UsageReport = {
-        productKind: "quota",
-        sourceKind: "privateApi",
-        fetchedAtMs: nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        windows,
-      };
-      return {
-        schemaVersion: PROTOCOL_VERSION,
-        requestId: request.requestId,
-        providerId: request.providerId,
-        connectorId: request.connectorId,
-        accountRef: request.accountRef,
-        status: "ok",
-        completedAtMs: nowMs,
-        report,
-        ...(refreshedCredential !== undefined ? { refreshedCredential } : {}),
-      };
+      return { ...response, refreshedCredential: withXaiIdentity(refreshedCredential, accountId, email) };
     } catch (error) {
       // Rotation durability: xAI's refresh grant retires the old refresh
       // token, so a rotated bundle must reach the caller even when the

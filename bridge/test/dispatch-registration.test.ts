@@ -47,14 +47,19 @@ describe("provider registration", () => {
     }
   });
 
-  test("dispatches github-copilot usage to the billing window via the registered connector", async () => {
+  test("dispatches github-copilot usage to the upstream premium row via the registered connector", async () => {
     const connector = lookupConnector("github-copilot");
     if (connector === undefined) {
       throw new Error("github-copilot did not register a connector");
     }
     const fetcher = mockFetcher({
+      "GET https://api.github.com/copilot_internal/user": { status: 404, body: {} },
       [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
-      [`GET ${BILLING_URL}`]: { status: 200, body: { usageItems: [{ unitType: "requests", netQuantity: 45 }] } },
+      [`GET ${BILLING_URL}`]: { status: 200, body: {
+        timePeriod: { year: 2026, month: 8 },
+        user: "octocat",
+        usageItems: [{ sku: "Copilot Premium Request", unitType: "requests", grossQuantity: 45 }],
+      } },
     });
     const response = await connector.fetchUsage({
       request: buildUsageRequest({
@@ -70,8 +75,8 @@ describe("provider registration", () => {
     expect(response.providerId).toBe("github-copilot");
     expect(response.report.windows).toEqual([
       {
-        id: "premium-requests-monthly",
-        label: "Premium requests (monthly)",
+        id: "copilot:premium",
+        label: "Premium Requests (monthly)",
         unit: "requests",
         used: 45,
         severity: "unknown",
