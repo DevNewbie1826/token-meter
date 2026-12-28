@@ -5,7 +5,13 @@
 // exclusively in the credential file `auth.json` managed by
 // `AuthFileCredentialStore` under `Application Support/TokenMeter`; nothing in
 // this store is secret or secret-derived. Documents are written atomically
-// (temporary file + rename).
+// (temporary file + rename). The storage directory (and the TokenMeter parent
+// when the directory is ProviderAccounts) is kept at 0700.
+//
+// Loading is per-file: one damaged provider document is recorded as a typed
+// `ProviderManagementStoreError` naming that file while every healthy file is
+// still available; replacing or removing a damaged file first keeps one
+// byte-identical 0600 backup next to it (named `*.json.backup`).
 import Foundation
 
 public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
@@ -23,9 +29,32 @@ public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
 }
 
 public struct ProviderManagementStoreError: Error, Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
+        case unreadableFile
+        case corruptFile
+        case storage
+    }
+
+    public let kind: Kind
+    /// The damaged file's name (for load errors), never a full path.
+    public let fileName: String?
+    /// Provider id derived from the damaged file name, when identifiable.
+    public let providerId: String?
     public let message: String
 
     public init(message: String) {
+        self.init(kind: .storage, fileName: nil, providerId: nil, message: message)
+    }
+
+    public init(
+        kind: Kind,
+        fileName: String? = nil,
+        providerId: String? = nil,
+        message: String
+    ) {
+        self.kind = kind
+        self.fileName = fileName
+        self.providerId = providerId
         self.message = message
     }
 }
@@ -34,6 +63,7 @@ public final class ProviderManagementStore: @unchecked Sendable {
     private let storageDirectory: URL
     private let lock = NSLock()
     private var accountsByProvider: [String: [AccountRecord]]
+    private var loadErrorsStorage: [ProviderManagementStoreError]
 
     private struct ProviderAccountsDocument: Codable {
         let accounts: [AccountRecord]
@@ -41,8 +71,25 @@ public final class ProviderManagementStore: @unchecked Sendable {
 
     public init(storageDirectory: URL) throws {
         self.storageDirectory = storageDirectory
-        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
-        self.accountsByProvider = try Self.loadAccounts(from: storageDirectory)
+        self.accountsByProvider = [:]
+        self.loadErrorsStorage = []
+        try Self.prepareStorageDirectory(storageDirectory)
+        let loaded = try Self.loadAccounts(from: storageDirectory)
+        self.accountsByProvider = loaded.accounts
+        self.loadErrorsStorage = loaded.errors
+    }
+
+    /// Damaged account files found during loading, each with a typed kind and
+    /// the damaged file/provider name. Healthy files remain in the store.
+    public var loadErrors: [ProviderManagementStoreError] {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadErrorsStorage
+    }
+
+    /// Fixed single 0600 backup path for a provider file (`<provider>.json.backup`).
+    public func backupFileURL(forProvider providerId: String) -> URL {
+        OwnerOnlyStoreFile.backupURL(for: fileURL(forProvider: providerId))
     }
 
     // MARK: - Accounts
@@ -57,23 +104,45 @@ public final class ProviderManagementStore: @unchecked Sendable {
             accounts.append(account)
         }
         accounts.sort { $0.accountRef < $1.accountRef }
-        accountsByProvider[account.providerId] = accounts
         try persist(providerId: account.providerId, accounts: accounts)
+        accountsByProvider[account.providerId] = accounts
+        clearLoadErrors(forFileName: fileURL(forProvider: account.providerId).lastPathComponent)
     }
 
     public func removeAccount(providerId: String, accountRef: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        var accounts = accountsByProvider[providerId] ?? []
-        accounts.removeAll { $0.accountRef == accountRef }
-        accountsByProvider[providerId] = accounts
-        if accounts.isEmpty {
-            accountsByProvider.removeValue(forKey: providerId)
-            // Idempotent cleanup: the file may never have existed.
-            try? FileManager.default.removeItem(at: fileURL(forProvider: providerId))
-        } else {
-            try persist(providerId: providerId, accounts: accounts)
+        let destination = fileURL(forProvider: providerId)
+        let fileName = destination.lastPathComponent
+        let existingAccounts = accountsByProvider[providerId] ?? []
+        let accountWasPresent = existingAccounts.contains { $0.accountRef == accountRef }
+        if isDamagedFile(destination) && !accountWasPresent {
+            // A damaged file cannot prove this account is absent; never
+            // discard its bytes for a removal that matches nothing in memory.
+            return
         }
+        var accounts = existingAccounts
+        accounts.removeAll { $0.accountRef == accountRef }
+        if accounts.isEmpty {
+            // Idempotent cleanup: the file may never have existed.
+            try backUpDamagedFileIfNeeded(for: destination, providerId: providerId)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                do {
+                    try FileManager.default.removeItem(at: destination)
+                } catch {
+                    throw ProviderManagementStoreError(
+                        kind: .storage,
+                        message: "failed to remove accounts for \(providerId)"
+                    )
+                }
+            }
+            accountsByProvider.removeValue(forKey: providerId)
+        } else {
+            accounts.sort { $0.accountRef < $1.accountRef }
+            try persist(providerId: providerId, accounts: accounts)
+            accountsByProvider[providerId] = accounts
+        }
+        clearLoadErrors(forFileName: fileName)
     }
 
     public func accounts(forProvider providerId: String) throws -> [AccountRecord] {
@@ -104,23 +173,108 @@ public final class ProviderManagementStore: @unchecked Sendable {
         do {
             data = try encoder.encode(document)
         } catch {
-            throw ProviderManagementStoreError(message: "failed to encode accounts for \(providerId)")
+            throw ProviderManagementStoreError(
+                kind: .storage,
+                message: "failed to encode accounts for \(providerId)"
+            )
         }
         let destination = fileURL(forProvider: providerId)
-        let temporary = storageDirectory
-            .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        try backUpDamagedFileIfNeeded(for: destination, providerId: providerId)
+        try ensureStorageDirectory()
         do {
-            try data.write(to: temporary)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
-            } else {
-                try FileManager.default.moveItem(at: temporary, to: destination)
+            try OwnerOnlyStoreFile.writeAtomically(data, to: destination)
+        } catch {
+            throw ProviderManagementStoreError(
+                kind: .storage,
+                message: "failed to persist accounts for \(providerId)"
+            )
+        }
+    }
+
+    private func ensureStorageDirectory() throws {
+        try Self.prepareStorageDirectory(storageDirectory)
+    }
+
+    private static func prepareStorageDirectory(_ directory: URL) throws {
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory) {
+            guard isDirectory.boolValue else {
+                throw ProviderManagementStoreError(
+                    kind: .storage,
+                    message: "failed to prepare provider store directory"
+                )
+            }
+        } else {
+            do {
+                try fileManager.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+                )
+            } catch {
+                throw ProviderManagementStoreError(
+                    kind: .storage,
+                    message: "failed to prepare provider store directory"
+                )
+            }
+        }
+        do {
+            try fileManager.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o700))],
+                ofItemAtPath: directory.path
+            )
+            if directory.lastPathComponent == "ProviderAccounts" {
+                let tokenMeterDirectory = directory.deletingLastPathComponent()
+                try fileManager.setAttributes(
+                    [.posixPermissions: NSNumber(value: Int16(0o700))],
+                    ofItemAtPath: tokenMeterDirectory.path
+                )
             }
         } catch {
             throw ProviderManagementStoreError(
-                message: "failed to persist accounts for \(providerId): \(error.localizedDescription)"
+                kind: .storage,
+                message: "failed to prepare provider store directory"
             )
         }
+    }
+
+    /// Looks at the file itself too: it can be damaged after it was loaded.
+    private func isDamagedFile(_ file: URL) -> Bool {
+        if loadErrorsStorage.contains(where: { $0.fileName == file.lastPathComponent }) { return true }
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        guard let data = try? Data(contentsOf: file) else { return true }
+        return (try? JSONDecoder().decode(ProviderAccountsDocument.self, from: data)) == nil
+    }
+
+    private func backUpDamagedFileIfNeeded(for destination: URL, providerId: String) throws {
+        let fileName = destination.lastPathComponent
+        guard isDamagedFile(destination) else { return }
+        try ensureStorageDirectory()
+        do {
+            try OwnerOnlyStoreFile.backupDamagedFile(
+                at: destination,
+                to: OwnerOnlyStoreFile.backupURL(for: destination)
+            )
+        } catch OwnerOnlyStoreFile.BackupFailure.unreadableSource {
+            throw ProviderManagementStoreError(
+                kind: .unreadableFile,
+                fileName: fileName,
+                providerId: providerId,
+                message: "failed to read provider store file \(fileName) for backup"
+            )
+        } catch {
+            throw ProviderManagementStoreError(
+                kind: .storage,
+                fileName: fileName,
+                providerId: providerId,
+                message: "failed to back up provider store file \(fileName)"
+            )
+        }
+    }
+
+    private func clearLoadErrors(forFileName fileName: String) {
+        loadErrorsStorage.removeAll { $0.fileName == fileName }
     }
 
     private func fileURL(forProvider providerId: String) -> URL {
@@ -136,22 +290,62 @@ public final class ProviderManagementStore: @unchecked Sendable {
         return providerId.addingPercentEncoding(withAllowedCharacters: allowed) ?? providerId
     }
 
-    private static func loadAccounts(from directory: URL) throws -> [String: [AccountRecord]] {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        )) ?? []
+    private static func providerId(fromFileName fileName: String) -> String? {
+        let suffix = ".json"
+        guard fileName.hasSuffix(suffix) else { return nil }
+        let stem = String(fileName.dropLast(suffix.count))
+        return stem.removingPercentEncoding ?? stem
+    }
+
+    private static func loadAccounts(
+        from directory: URL
+    ) throws -> (accounts: [String: [AccountRecord]], errors: [ProviderManagementStoreError]) {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            )
+        } catch {
+            throw ProviderManagementStoreError(
+                kind: .storage,
+                message: "failed to list provider store directory"
+            )
+        }
         var result: [String: [AccountRecord]] = [:]
-        for file in files where file.pathExtension == "json" {
+        var errors: [ProviderManagementStoreError] = []
+        let jsonFiles = files
+            .filter { $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for file in jsonFiles {
+            let fileName = file.lastPathComponent
+            let damagedProviderId = Self.providerId(fromFileName: fileName)
             let data: Data
-            let document: ProviderAccountsDocument
             do {
                 data = try Data(contentsOf: file)
+            } catch {
+                errors.append(ProviderManagementStoreError(
+                    kind: .unreadableFile,
+                    fileName: fileName,
+                    providerId: damagedProviderId,
+                    message: "unreadable provider store file \(fileName)"
+                ))
+                continue
+            }
+            // 1.0.0 set no permissions. The folder is owner-only already, so a
+            // failure here must not hide the accounts.
+            try? OwnerOnlyStoreFile.setOwnerOnlyPermissions(at: file)
+            let document: ProviderAccountsDocument
+            do {
                 document = try JSONDecoder().decode(ProviderAccountsDocument.self, from: data)
             } catch {
-                throw ProviderManagementStoreError(
-                    message: "corrupt provider store file \(file.lastPathComponent): \(error.localizedDescription)"
-                )
+                errors.append(ProviderManagementStoreError(
+                    kind: .corruptFile,
+                    fileName: fileName,
+                    providerId: damagedProviderId,
+                    message: "corrupt provider store file \(fileName)"
+                ))
+                continue
             }
             for account in document.accounts {
                 result[account.providerId, default: []].append(account)
@@ -160,6 +354,6 @@ public final class ProviderManagementStore: @unchecked Sendable {
         for providerId in result.keys {
             result[providerId]?.sort { $0.accountRef < $1.accountRef }
         }
-        return result
+        return (result, errors)
     }
 }
