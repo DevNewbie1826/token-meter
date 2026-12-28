@@ -60,6 +60,7 @@
  *   fetch handed to the connection.
  */
 
+import type { UpstreamReader } from "#upstream/usage";
 import { cursorUsageProvider } from "#upstream/usage/cursor";
 import type { ProviderDefinition } from "./definition";
 import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
@@ -173,6 +174,12 @@ function cursorLimitCall(url: string): LimitCall | undefined {
   return limit === undefined ? undefined : { limit };
 }
 
+/** A good answer without a usable limit is an account with nothing to show; failed calls are named before that. */
+const reader: UpstreamReader = {
+  id: cursorUsageProvider.id,
+  fetchUsage: async (params, context) => (await cursorUsageProvider.fetchUsage(params, context)) ?? { limits: [] },
+};
+
 type UsableCredential = Exclude<BridgeCredential, { kind: "none" }>;
 
 export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeSuccessResponse> {
@@ -213,7 +220,7 @@ export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeS
       let failed: unknown;
       try {
         response = await fetchUpstreamUsage({
-          reader: cursorUsageProvider,
+          reader,
           request: { ...request, credential: active },
           fetcher: observingFetcher,
           nowMs,

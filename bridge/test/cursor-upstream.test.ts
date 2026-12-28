@@ -212,10 +212,10 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
     ["an array", []],
     ["no recognized quota", { someOtherField: "hello", startOfMonth: "2026-07-01" }],
     ["an empty object", {}],
-  ])("returns malformedPayload for %s", async (_name, payload) => {
+  ])("has nothing to show for %s", async (_name, payload) => {
     const client = recorder({ [`GET ${AUTH_USAGE_URL}`]: jsonResponse(payload) });
     const error = await errorFrom(client.fetch, bearerCredential("invented-token"));
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("noData");
   });
 
   test("emits an uncapped used-only gpt-4 bucket when maxRequestUsage is null", async () => {
@@ -370,7 +370,6 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
       `GET ${AUTH_USAGE_URL}`,
       `GET ${USAGE_SUMMARY_URL}`,
       `POST ${GET_PLAN_INFO_URL}`,
-      `POST ${GET_ME_URL}`,
     ]);
   });
 
@@ -492,7 +491,7 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
     const client = recorder(oauthRoutes({ summary: { individualUsage } }));
     if (ids === null) {
       const error = await errorFrom(client.fetch, oauthCredential(OAUTH_TOKEN));
-      expect(error.kind).toBe("malformedPayload");
+      expect(error.kind).toBe("noData");
     } else {
       const response = await runCursor(client.fetch, oauthCredential(OAUTH_TOKEN));
       expect(response.report.windows.map((window) => window.id)).toEqual([...ids]);
@@ -702,10 +701,9 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       `GET ${AUTH_USAGE_URL}`,
       `GET ${USAGE_SUMMARY_URL}`,
       `POST ${GET_PLAN_INFO_URL}`,
-      `POST ${GET_ME_URL}`,
       `POST ${GET_CURRENT_PERIOD_USAGE_URL}`,
     ]);
-    const currentPeriod = client.calls[4];
+    const currentPeriod = client.calls[3];
     if (currentPeriod === undefined) {
       throw new Error("expected a current-period call");
     }
@@ -815,44 +813,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       `GET ${AUTH_USAGE_URL}`,
       `GET ${USAGE_SUMMARY_URL}`,
       `POST ${GET_PLAN_INFO_URL}`,
-      `POST ${GET_ME_URL}`,
     ]);
-  });
-
-  test("ignores a profile email returned for a different subject", async () => {
-    const client = recorder(
-      oauthRoutes({
-        authUsage: {},
-        summary: {
-          individualUsage: { overall: { used: 2000, limit: 10000, remaining: 8000 } },
-        },
-        planInfo: { email: "other@example.com", authId: "auth0|different_user" },
-        profile: { email: "other@example.com", authId: "auth0|different_user" },
-      }),
-    );
-    const response = await runCursor(
-      client.fetch,
-      oauthCredential(OAUTH_TOKEN, { email: "stored@example.com" }),
-    );
-    expect(response.report.windows).toEqual([
-      {
-        id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
-        unit: "usd",
-        used: 20,
-        limit: 100,
-        remaining: 80,
-        resolvedFraction: 0.2,
-        severity: "ok",
-      },
-    ]);
-    expect(client.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
-      `GET ${AUTH_USAGE_URL}`,
-      `GET ${USAGE_SUMMARY_URL}`,
-      `POST ${GET_PLAN_INFO_URL}`,
-      `POST ${GET_ME_URL}`,
-    ]);
-    expectNoSecret(response, "other@example.com", "stored@example.com");
   });
 
   test("returns legacy usage when the personal summary request fails", async () => {
@@ -885,12 +846,11 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       `GET ${AUTH_USAGE_URL}`,
       `GET ${USAGE_SUMMARY_URL}`,
       `POST ${GET_PLAN_INFO_URL}`,
-      `POST ${GET_ME_URL}`,
     ]);
     expectNoSecret(response, "fallback@example.com", "auth0|user_789");
   });
 
-  test("keeps rows when optional plan-info and profile probes fail", async () => {
+  test("counts failed plan information as one that could not be read", async () => {
     const client = recorder(
       oauthRoutes({
         authUsage: {},
@@ -907,7 +867,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
     );
     const response = await runCursor(client.fetch, oauthCredential(OAUTH_TOKEN));
     expect(response.report.windows.map((window) => window.id)).toEqual(["cursor:usd:individual-overall", "unread:1"]);
-    expect(client.calls).toHaveLength(4);
+    expect(client.calls).toHaveLength(3);
   });
 });
 
@@ -1057,7 +1017,7 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
     }
   });
 
-  test("fetches personal usage with the WorkOS cookie, plan info and profile requests", async () => {
+  test("fetches personal usage with the WorkOS cookie and plan info requests", async () => {
     const accessToken = OAUTH_TOKEN;
     const authUsagePayload = {
       "gpt-4": { numRequests: 0, maxRequestUsage: null },
@@ -1090,14 +1050,12 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
       `GET ${AUTH_USAGE_URL}`,
       `GET ${USAGE_SUMMARY_URL}`,
       `POST ${GET_PLAN_INFO_URL}`,
-      `POST ${GET_ME_URL}`,
     ]);
     const authUsageCall = client.calls[0];
     const summaryCall = client.calls[1];
     const planInfoCall = client.calls[2];
-    const profileCall = client.calls[3];
-    if (authUsageCall === undefined || summaryCall === undefined || planInfoCall === undefined || profileCall === undefined) {
-      throw new Error("expected all four Cursor requests");
+    if (authUsageCall === undefined || summaryCall === undefined || planInfoCall === undefined) {
+      throw new Error("expected all three Cursor requests");
     }
     expect(authUsageCall.headers.get("Authorization")).toBe(`Bearer ${accessToken}`);
     expect(authUsageCall.headers.get("Accept")).toBe("application/json");
@@ -1107,14 +1065,12 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
       `WorkosCursorSessionToken=${encodeURIComponent(`user_123::${accessToken}`)}`,
     );
     expect(summaryCall.headers.get("Authorization")).toBeNull();
-    for (const call of [planInfoCall, profileCall]) {
-      expect(call.headers.get("Accept")).toBe("application/json");
-      expect(call.headers.get("Authorization")).toBe(`Bearer ${accessToken}`);
-      expect(call.headers.get("Connect-Protocol-Version")).toBe("1");
-      expect(call.headers.get("Content-Type")).toBe("application/json");
-      expect(call.headers.get("Cookie")).toBeNull();
-      expect(call.body).toBe("{}");
-    }
+    expect(planInfoCall.headers.get("Accept")).toBe("application/json");
+    expect(planInfoCall.headers.get("Authorization")).toBe(`Bearer ${accessToken}`);
+    expect(planInfoCall.headers.get("Connect-Protocol-Version")).toBe("1");
+    expect(planInfoCall.headers.get("Content-Type")).toBe("application/json");
+    expect(planInfoCall.headers.get("Cookie")).toBeNull();
+    expect(planInfoCall.body).toBe("{}");
 
     expect(response.report.windows).toEqual([
       {
