@@ -344,6 +344,7 @@ extension BridgeClientIntegrationTests {
 
 extension BridgeClientIntegrationTests {
     /// The helper renews the token, then hangs and ignores the polite stop.
+    /// Many at once: silent helpers must not keep the watchdogs from running.
     func testRenewedTokenIsStoredWhenTheHelperHangsUntilItIsKilled() async throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

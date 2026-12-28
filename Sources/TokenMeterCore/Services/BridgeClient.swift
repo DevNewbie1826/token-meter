@@ -340,9 +340,7 @@ public struct BridgeClient: Sendable {
     ) async {
         await Task.detached(priority: .utility) {
             var buffer = Data()
-            while true {
-                let chunk = handle.availableData
-                if chunk.isEmpty { break }
+            for await chunk in Self.chunks(of: handle) {
                 buffer.append(chunk)
                 while let newline = buffer.firstIndex(of: 0x0A) {
                     let line = buffer.subdata(in: buffer.startIndex..<newline)
@@ -390,9 +388,7 @@ public struct BridgeClient: Sendable {
             let limit = UsageResponseDecoder.maximumResponseBytes + 1
             var data = Data()
             var rotation: BridgeCredential?
-            while true {
-                let chunk = handle.availableData
-                if chunk.isEmpty { break }
+            for await chunk in Self.chunks(of: handle) {
                 data.append(chunk.prefix(max(0, limit - data.count)))
                 if rotation == nil,
                    let newline = data.firstIndex(of: 0x0A),
@@ -411,13 +407,28 @@ public struct BridgeClient: Sendable {
 
     // MARK: - Shared internals
 
+    /// Everything the helper writes to one pipe, until EOF. The read blocks for
+    /// as long as the helper is silent, so it has a thread of its own: on
+    /// Swift's few shared threads some silent helpers would stop every other
+    /// task, including the watchdog that ends them.
+    private static func chunks(of handle: FileHandle) -> AsyncStream<Data> {
+        AsyncStream { continuation in
+            DispatchQueue(label: "token-meter.bridge.read", qos: .utility).async {
+                while true {
+                    let chunk = handle.availableData
+                    if chunk.isEmpty { break }
+                    continuation.yield(chunk)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
     private static func readUpTo(handle: FileHandle, limit: Int) async -> Data {
         await Task.detached(priority: .utility) { () -> Data in
             var data = Data()
             var overLimit = false
-            while true {
-                let chunk = handle.availableData
-                if chunk.isEmpty { break }
+            for await chunk in Self.chunks(of: handle) {
                 if !overLimit {
                     let remaining = max(0, limit + 1 - data.count)
                     data.append(chunk.prefix(remaining))
