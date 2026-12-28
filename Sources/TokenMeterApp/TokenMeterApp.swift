@@ -302,6 +302,8 @@ struct ProviderQuotaCard: Identifiable {
     let nextRefreshAtMs: Int64?
     /// Absolute clock time named by a 429, when the account is rate limited.
     let rateLimitUntilMs: Int64?
+    /// Clock time the row reset deltas were projected at.
+    let projectedAtMs: Int64?
     /// Distinguishes an actual zero-window report from an account that has
     /// not been manually fetched yet.
     let hasUsageReport: Bool
@@ -323,6 +325,7 @@ struct ProviderQuotaCard: Identifiable {
         lastSuccessAtMs: Int64? = nil,
         nextRefreshAtMs: Int64? = nil,
         rateLimitUntilMs: Int64? = nil,
+        projectedAtMs: Int64? = nil,
         hasUsageReport: Bool = false
     ) {
         self.provider = provider
@@ -335,6 +338,7 @@ struct ProviderQuotaCard: Identifiable {
         self.lastSuccessAtMs = lastSuccessAtMs
         self.nextRefreshAtMs = nextRefreshAtMs
         self.rateLimitUntilMs = rateLimitUntilMs
+        self.projectedAtMs = projectedAtMs
         self.hasUsageReport = hasUsageReport
     }
 }

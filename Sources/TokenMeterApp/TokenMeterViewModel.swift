@@ -555,6 +555,37 @@ final class TokenMeterViewModel: ObservableObject {
         return formatter.string(from: date)
     }
 
+    /// Time elapsed since a card's rows were projected.
+    func elapsedMs(since projectedAtMs: Int64?) -> Int64 {
+        guard let projectedAtMs else { return 0 }
+        return max(0, clock.nowMs() - projectedAtMs)
+    }
+
+    /// Freshness at the current clock, so opening the panel never shows an
+    /// old value as fresh before the async re-projection finishes.
+    func displayedFreshness(for card: ProviderQuotaCard) -> QuotaFreshness? {
+        let fetchedAt: Int64?
+        if let lastSuccess = card.lastSuccessAtMs {
+            fetchedAt = lastSuccess
+        } else {
+            switch card.freshness {
+            case .some(.fresh(let fetchedAtMs)):
+                fetchedAt = fetchedAtMs
+            case .some(.stale(let lastGoodAtMs)):
+                fetchedAt = lastGoodAtMs
+            default:
+                fetchedAt = nil
+            }
+        }
+        guard let fetchedAt else { return card.freshness }
+        let base = QuotaProjector().freshness(fetchedAtMs: fetchedAt, nowMs: clock.nowMs())
+        if case .expired = base { return .expired }
+        if card.error != nil, case .fresh(let lastGoodAtMs) = base {
+            return .stale(lastGoodAtMs: lastGoodAtMs)
+        }
+        return base
+    }
+
     // MARK: - Bridge login
 
     private func performBridgeLogin(
@@ -815,7 +846,8 @@ final class TokenMeterViewModel: ObservableObject {
                 accountName: account.accountLabel,
                 rows: [],
                 freshness: nil,
-                error: loginError
+                error: loginError,
+                projectedAtMs: clock.nowMs()
             ))
             if loginError == nil {
                 automaticProviders.append(provider.id)
@@ -878,6 +910,7 @@ final class TokenMeterViewModel: ObservableObject {
             lastSuccessAtMs: lastSuccess,
             nextRefreshAtMs: nextDue,
             rateLimitUntilMs: snapshot.error?.isRateLimited == true ? nextDue : nil,
+            projectedAtMs: clock.nowMs(),
             hasUsageReport: snapshot.freshness != nil
         )
         cards.removeAll { $0.provider.id == provider.id && $0.accountRef == key.accountRef }

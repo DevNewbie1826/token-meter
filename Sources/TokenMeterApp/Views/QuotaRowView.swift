@@ -9,6 +9,9 @@ extension QuotaRow {
 
 struct QuotaRowView: View {
     let row: QuotaRow
+    /// Time since the row was projected, so a reset time is judged against
+    /// the clock while the panel stays open.
+    var elapsedMs: Int64 = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -124,17 +127,18 @@ struct QuotaRowView: View {
         guard let milliseconds = row.resetsInMs else {
             return nil
         }
-        if milliseconds <= 0 {
+        let remaining = milliseconds - elapsedMs
+        if remaining <= 0 {
             return "리셋됨, 확인 중"
         }
-        let hours = milliseconds / 3_600_000
+        let hours = remaining / 3_600_000
         if hours >= 48 {
             return "\(hours / 24)일 후 리셋"
         }
         if hours > 0 {
             return "\(hours)시간 후 리셋"
         }
-        return "\(max(milliseconds / 60_000, 1))분 후 리셋"
+        return "\(max(remaining / 60_000, 1))분 후 리셋"
     }
 
     private var severityColor: Color {

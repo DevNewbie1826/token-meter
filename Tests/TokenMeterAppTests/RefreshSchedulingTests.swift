@@ -188,6 +188,13 @@ final class RefreshSchedulingTests: XCTestCase {
         XCTAssertEqual(model.card(for: "github-copilot")?.freshness, .fresh(fetchedAtMs: t0))
 
         clock.advance(byMilliseconds: 16 * 60_000)
+        let beforeReprojection = try XCTUnwrap(model.card(for: "github-copilot"))
+        let immediate = MenuPanelView(model: model, openManagement: {}, version: "1.0")
+            .providerCard(beforeReprojection)
+        let immediateTexts = renderedParts(of: immediate, as: String.self)
+        XCTAssertFalse(immediateTexts.contains("최신"))
+        XCTAssertTrue(immediateTexts.contains("오래됨"))
+
         model.panelDidAppear()
         await model.updateDisplayedCards()
         model.panelDidDisappear()
@@ -218,6 +225,12 @@ final class RefreshSchedulingTests: XCTestCase {
         XCTAssertEqual(initialCard.nextRefreshAtMs, resetAt)
 
         clock.advance(byMilliseconds: 60_000)
+        let beforeReprojection = try XCTUnwrap(model.card(for: "github-copilot"))
+        let immediateCard = MenuPanelView(model: model, openManagement: {}, version: "1.0")
+            .providerCard(beforeReprojection)
+        XCTAssertTrue(
+            renderedParts(of: immediateCard, as: String.self).contains("리셋됨, 확인 중")
+        )
         await model.updateDisplayedCards()
         let dueCard = try XCTUnwrap(model.card(for: "github-copilot"))
         let row = try XCTUnwrap(dueCard.rows.first)

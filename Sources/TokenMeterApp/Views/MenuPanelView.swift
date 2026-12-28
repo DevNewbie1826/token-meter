@@ -99,7 +99,10 @@ struct MenuPanelView: View {
             }
 
             ForEach(card.rows, id: \.limitId) { row in
-                QuotaRowView(row: row)
+                QuotaRowView(
+                    row: row,
+                    elapsedMs: model.elapsedMs(since: card.projectedAtMs)
+                )
             }
 
             if card.skippedLimits > 0 {
@@ -136,7 +139,7 @@ struct MenuPanelView: View {
 
     @ViewBuilder
     private func freshnessLabel(_ card: ProviderQuotaCard) -> some View {
-        switch card.freshness {
+        switch model.displayedFreshness(for: card) {
         case .fresh:
             // The limit that could not be read may be the one that is used up.
             let isComplete = card.skippedLimits == 0
