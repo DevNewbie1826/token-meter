@@ -63,7 +63,8 @@ for (const file of readdirSync(join(import.meta.dir, "today"))) {
         installationIdPath: join(tmpdir(), "token-meter-today", "opencode-install-id"),
       };
       const now = await connector.fetchUsage(input).then(
-        ({ report }): Case["gives"] => ({ report }),
+        // As it travels: a share that is no number arrives as null, and the app refuses the row.
+        ({ report }): Case["gives"] => ({ report: JSON.parse(JSON.stringify(report)) }),
         (error: unknown): Case["gives"] => {
           if (!(error instanceof BridgeError)) throw error;
           return { error: error.kind, retryAfterMs: error.retryAfterMs ?? null };
