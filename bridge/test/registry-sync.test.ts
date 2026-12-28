@@ -38,7 +38,7 @@ const LOCKED_OMP = [
   "zai",
 ] as const;
 
-const LOCKED_ALL = [...LOCKED_OMP, "nekos" as const].sort();
+const LOCKED_ALL = [...LOCKED_OMP, "nekos", "thefarmer" as const].sort();
 
 const ALLOWED_CAPABILITY_KEYS = [
   "authMethods",

@@ -250,6 +250,28 @@
 			"loginFields": []
 		},
 		{
+			"id": "thefarmer",
+			"displayName": "TheFarmer",
+			"supportTier": "bestEffort",
+			"connectorTransport": "builtin-thefarmer",
+			"authMethods": [
+				"apiKey"
+			],
+			"credentialKinds": [
+				"apiKey"
+			],
+			"productKind": "quota",
+			"sourceKind": "firstPartyApi",
+			"authorizationBasis": "apiKey",
+			"declaredUnit": "percent",
+			"declaredWindows": [
+				"5h",
+				"weekly"
+			],
+			"pollingPolicy": "notPolled",
+			"loginFields": []
+		},
+		{
 			"id": "umans",
 			"displayName": "Umans",
 			"supportTier": "conditional",

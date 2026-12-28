@@ -1,0 +1,56 @@
+{
+  "generated_at": "2026-12-28T09:55:00Z",
+  "key": {
+    "prefix": "tm-fixture",
+    "rate_limit": { "limit": 120, "remaining": 118, "reset_at": "2026-12-28T10:00:00Z" }
+  },
+  "farms": [
+    {
+      "farm": "North Field",
+      "sessions": { "active": 2, "max": 4, "window_minutes": 300 },
+      "weekly": {
+        "remaining_percent": 37,
+        "remaining_usd_estimate": 12.5,
+        "usable_percent": 80,
+        "usable_usd_estimate": 10,
+        "next_reset_at": "2027-01-04T00:00:00Z",
+        "seats": [
+          { "seat": "seat-a", "remaining_percent": 37, "resets_at": "2027-01-04T00:00:00Z", "reset_estimated": false }
+        ]
+      },
+      "five_hour": {
+        "remaining_percent": 62,
+        "best_seat_remaining_percent": 75,
+        "best_seat_resets_at": "2026-12-28T14:00:00Z"
+      },
+      "team_limits": null,
+      "serving_now": true,
+      "blocked_until": null,
+      "weekly_cap_percent": 100
+    },
+    {
+      "farm": "South Field",
+      "sessions": { "active": 1, "max": 2, "window_minutes": 300 },
+      "weekly": {
+        "remaining_percent": 80,
+        "remaining_usd_estimate": 4,
+        "usable_percent": 40,
+        "usable_usd_estimate": 2,
+        "next_reset_at": "2027-01-04T09:00:00+09:00",
+        "seats": [
+          { "seat": "seat-b", "remaining_percent": 80, "resets_at": "2027-01-04T09:00:00+09:00", "reset_estimated": true }
+        ]
+      },
+      "five_hour": {
+        "remaining_percent": 5,
+        "best_seat_remaining_percent": 5,
+        "best_seat_resets_at": "2026-12-28T14:30:00+09:00"
+      },
+      "team_limits": { "max_sessions": 2 },
+      "serving_now": false,
+      "blocked_until": "2026-12-28T11:00:00Z",
+      "weekly_cap_percent": null
+    }
+  ],
+  "totals": { "weekly_usable_usd_estimate": 12, "earliest_reset_at": "2026-12-28T14:00:00Z" }
+}

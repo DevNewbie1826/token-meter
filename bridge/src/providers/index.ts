@@ -21,6 +21,7 @@ import { nekosAuth, nekosConnector, providerDefinition as nekosDefinition } from
 import { openaiCodexAuth, openaiCodexConnector, providerDefinition as openaiCodexDefinition } from "./openai-codex";
 import { opencodeGoAuth, opencodeGoConnector, providerDefinition as opencodeGoDefinition } from "./opencode-go";
 import { syntheticAuth, syntheticConnector, providerDefinition as syntheticDefinition } from "./synthetic";
+import { thefarmerAuth, thefarmerConnector, providerDefinition as thefarmerDefinition } from "./thefarmer";
 import { umansAuth, umansConnector, providerDefinition as umansDefinition } from "./umans";
 import { xaiOauthAuth, xaiOauthConnector, providerDefinition as xaiOauthDefinition } from "./xai-oauth";
 import { zaiAuth, zaiConnector, providerDefinition as zaiDefinition } from "./zai";
@@ -42,6 +43,7 @@ const PROVIDER_MODULES: readonly ProviderModule[] = [
   { definition: openaiCodexDefinition, connector: openaiCodexConnector, auth: openaiCodexAuth },
   { definition: opencodeGoDefinition, connector: opencodeGoConnector, auth: opencodeGoAuth },
   { definition: syntheticDefinition, connector: syntheticConnector, auth: syntheticAuth },
+  { definition: thefarmerDefinition, connector: thefarmerConnector, auth: thefarmerAuth },
   { definition: umansDefinition, connector: umansConnector, auth: umansAuth },
   { definition: xaiOauthDefinition, connector: xaiOauthConnector, auth: xaiOauthAuth },
   { definition: zaiDefinition, connector: zaiConnector, auth: zaiAuth },
