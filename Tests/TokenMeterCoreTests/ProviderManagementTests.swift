@@ -264,6 +264,138 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try reloaded.accounts(forProvider: "github-copilot"), [])
     }
 
+    func testDamagedAccountFileDoesNotHideHealthyAccountsAndNamesTheFile() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let providerIds = [
+            "anthropic", "cursor", "github-copilot", "kimi-code",
+            "minimax-code", "xai-oauth", "zai",
+        ]
+        let store = try ProviderManagementStore(storageDirectory: directory)
+        var expected: [String: AccountRecord] = [:]
+        for providerId in providerIds {
+            let account = AccountRecord(
+                providerId: providerId,
+                accountRef: "account-\(providerId)",
+                displayName: "Account \(providerId)",
+                credentialRevision: 1
+            )
+            expected[providerId] = account
+            try store.upsert(account: account)
+        }
+
+        let damagedProviderId = "cursor"
+        let damagedFileName = "\(damagedProviderId).json"
+        try Data("{not-json".utf8).write(
+            to: directory.appendingPathComponent(damagedFileName)
+        )
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        for providerId in providerIds where providerId != damagedProviderId {
+            let expectedAccount = try XCTUnwrap(expected[providerId])
+            XCTAssertEqual(
+                try reloaded.accounts(forProvider: providerId),
+                [expectedAccount],
+                providerId
+            )
+        }
+        XCTAssertEqual(try reloaded.accounts(forProvider: damagedProviderId), [])
+
+        let errors = reloaded.loadErrors
+        XCTAssertEqual(errors.count, 1)
+        let error = try XCTUnwrap(errors.first)
+        XCTAssertEqual(error.kind, .corruptFile)
+        XCTAssertEqual(error.fileName, damagedFileName)
+        XCTAssertEqual(error.providerId, damagedProviderId)
+        XCTAssertTrue(error.message.contains(damagedFileName))
+    }
+
+    func testSavesAfterDamagedLoadReplaceDamagedFileAndClearItsError() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let healthy = AccountRecord(
+            providerId: "anthropic",
+            accountRef: "healthy",
+            displayName: "Healthy",
+            credentialRevision: 2
+        )
+        let damagedProviderId = "cursor"
+        let seed = try ProviderManagementStore(storageDirectory: directory)
+        try seed.upsert(account: healthy)
+        try seed.upsert(account: AccountRecord(
+            providerId: damagedProviderId,
+            accountRef: "broken",
+            displayName: "Broken",
+            credentialRevision: 1
+        ))
+        try Data("not json".utf8).write(
+            to: directory.appendingPathComponent("\(damagedProviderId).json")
+        )
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "anthropic"), [healthy])
+        XCTAssertEqual(reloaded.loadErrors.map(\.fileName), ["\(damagedProviderId).json"])
+
+        let replacement = AccountRecord(
+            providerId: damagedProviderId,
+            accountRef: "new-account",
+            displayName: "New",
+            credentialRevision: 4
+        )
+        try reloaded.upsert(account: replacement)
+        XCTAssertEqual(try reloaded.accounts(forProvider: damagedProviderId), [replacement])
+        XCTAssertEqual(reloaded.loadErrors, [])
+
+        let afterSave = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(try afterSave.accounts(forProvider: "anthropic"), [healthy])
+        XCTAssertEqual(try afterSave.accounts(forProvider: damagedProviderId), [replacement])
+        XCTAssertEqual(afterSave.loadErrors, [])
+    }
+
+    func testStoreDirectoryAndProviderAccountsParentHaveOwnerOnlyPermissions() throws {
+        let root = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tokenMeterDirectory = root.appendingPathComponent("TokenMeter", isDirectory: true)
+        let accountsDirectory = tokenMeterDirectory.appendingPathComponent(
+            "ProviderAccounts",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: accountsDirectory,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o755))],
+            ofItemAtPath: tokenMeterDirectory.path
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o755))],
+            ofItemAtPath: accountsDirectory.path
+        )
+
+        let store = try ProviderManagementStore(storageDirectory: accountsDirectory)
+        XCTAssertEqual(try permissions(at: tokenMeterDirectory), 0o700)
+        XCTAssertEqual(try permissions(at: accountsDirectory), 0o700)
+
+        try store.upsert(account: AccountRecord(
+            providerId: "github-copilot",
+            accountRef: testAccountRef,
+            displayName: "Work PAT",
+            credentialRevision: 1
+        ))
+        _ = try ProviderManagementStore(storageDirectory: accountsDirectory)
+        XCTAssertEqual(try permissions(at: tokenMeterDirectory), 0o700)
+        XCTAssertEqual(try permissions(at: accountsDirectory), 0o700)
+    }
+
+    private func permissions(at url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let permissions = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber)
+        return permissions.intValue
+    }
+
     private static func registryResourceData() throws -> Data {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
