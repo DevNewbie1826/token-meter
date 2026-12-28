@@ -145,6 +145,7 @@ private struct KimiLiveAcceptanceHostView: View {
 }
 #endif
 
+@MainActor
 final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var managementWindow = ManagementWindowPresenter()
 

@@ -47,16 +47,22 @@ final class ManagementWindowPresenter: NSObject, NSWindowDelegate {
     private(set) var isOpen = false
 
     init(
-        app: ManagementWindowApp = NSApplication.shared,
-        makeWindow: @escaping @MainActor (AnyView) -> ManagementWindow
-            = ManagementWindowPresenter.makeAppKitWindow,
+        app: ManagementWindowApp,
+        makeWindow: @escaping @MainActor (AnyView) -> ManagementWindow,
         pressedScreenArea: @escaping @MainActor () -> NSRect?
-            = ManagementWindowPresenter.currentPressedScreenArea
     ) {
         self.app = app
         self.makeWindow = makeWindow
         self.pressedScreenArea = pressedScreenArea
         super.init()
+    }
+
+    override convenience init() {
+        self.init(
+            app: NSApplication.shared,
+            makeWindow: Self.makeAppKitWindow,
+            pressedScreenArea: Self.currentPressedScreenArea
+        )
     }
 
     /// Opens the window on the display where the user asked for it, or raises
