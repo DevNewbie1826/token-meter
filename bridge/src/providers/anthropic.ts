@@ -3,10 +3,8 @@
  *
  * Usage is the unchanged upstream reader packages/ai/src/usage/claude.ts at
  * the pin in bridge/upstream/pin.json, connected through the shared adapter
- * in ../connectors/upstream.ts: one GET to /api/oauth/usage plus Claude's
- * reset-credit, profile and fast-mode probes; five_hour/seven_day, legacy
- * opus/sonnet, limits[] scoped rows, spend/extra_usage USD; typed BridgeErrors,
- * request deadline and TokenMeter/1.3.0 envelope come from the adapter.
+ * in ../connectors/upstream.ts: one GET to /api/oauth/usage. The copy's
+ * reset-credit, profile and fast-mode calls carry no limit and are not asked.
  *
  * Browser login and token refresh stay ours, hand-ported from the pinned
  * oh-my-pi checkout @ 8500092296621a6826b7136e840f8a59ea338958:
@@ -239,7 +237,7 @@ export type AnthropicUsageInput = {
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
-/** Limits come from the plain usage answer; reset/profile/fast-mode probes are extra calls. */
+/** Limits come from the plain usage answer; the reset, profile and fast-mode calls are not asked. */
 function limitCall(url: string): LimitCall | undefined {
   return url === USAGE_URL ? { limit: "usage", problem: usageProblem } : undefined;
 }
