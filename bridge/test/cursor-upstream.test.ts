@@ -560,7 +560,7 @@ const UNIFIED_POOL: Readonly<
     }
   >
 > = {
-  0: { used: 0, limit: 553.95, remaining: 553.95, resolvedFraction: 0, remainingFraction: 1, severity: "ok" },
+  0: { used: 0, limit: 553.95, remaining: 553.95, resolvedFraction: 0, severity: "ok" },
   10: {
     used: 55.400000000000006,
     limit: 553.95,
@@ -582,7 +582,7 @@ const UNIFIED_POOL: Readonly<
     resolvedFraction: 0.9000090260853868,
     severity: "warning",
   },
-  100: { used: 553.95, limit: 553.95, remaining: 0, resolvedFraction: 1, remainingFraction: 0, severity: "exhausted" },
+  100: { used: 553.95, limit: 553.95, remaining: 0, resolvedFraction: 1, severity: "exhausted" },
 };
 
 const PREPAID_OFF = {

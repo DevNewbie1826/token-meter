@@ -22,6 +22,12 @@ const USAGE_SUMMARY_URL = "https://cursor.com/api/usage-summary";
 const REFRESH_URL = "https://api2.cursor.sh/auth/exchange_user_api_key";
 const LOGIN_URL = "https://cursor.com/loginDeepControl";
 const POLL_URL = "https://api2.cursor.sh/auth/poll";
+const GET_PLAN_INFO_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
+const GET_ME_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetMe";
+const UPSTREAM_PROBES = {
+  [`POST ${GET_PLAN_INFO_URL}`]: { status: 200, body: {} },
+  [`POST ${GET_ME_URL}`]: { status: 200, body: {} },
+} as const;
 
 function cursorJwt(payload: Record<string, unknown>): string {
   return [
@@ -55,9 +61,10 @@ const SUMMARY_BODY = {
   },
 };
 
-// OMP normalization: legacy rows first (requests + planUsage-as-USD), then
-// the dashboard rails (auto percent row never invents a limit; api row
-// resolves its percent against the cents limit; on-demand is cents/100).
+// Upstream normalization: legacy rows first (requests + planUsage-as-USD), then
+// the dashboard rails (both auto and api rows stay percent and never invent a
+// limit; on-demand is cents/100). remainingFraction is not mapped by the shared
+// connection.
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:requests:corerequests",
@@ -67,6 +74,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 120,
     limit: 500,
+    remaining: 380,
     resetsAtMs: SEP_1_MS,
   },
   {
@@ -77,6 +85,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 2400,
     limit: 20000,
+    remaining: 17600,
     resetsAtMs: SEP_1_MS,
   },
   {
@@ -99,11 +108,10 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:usd:individual-api",
     label: "Other Models",
-    unit: "usd",
+    unit: "percent",
     resolvedFraction: 15 / 100,
     severity: "ok",
-    used: 200 * (15 / 100),
-    limit: 200,
+    used: (15 / 100) * 100,
     resetsAtMs: SEP_1_MS,
   },
   {
@@ -114,6 +122,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 7,
     limit: 30,
+    remaining: 23,
     resetsAtMs: SEP_1_MS,
   },
 ];
@@ -213,13 +222,19 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
     const fetcher = mockFetcher({
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: AUTH_USAGE_BODY },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: SUMMARY_BODY },
+      ...UPSTREAM_PROBES,
     });
     const request = usageRequest({ credential: oauthCredential({ expiresAtMs: NOW_MS + 3_600_000 }) });
 
     const response = await cursorConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
     // Primary call: GET api2.cursor.sh/auth/usage with the Bearer access token.
-    expect(fetcher.calls.length).toBe(2);
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${AUTH_USAGE_URL}`,
+      `GET ${USAGE_SUMMARY_URL}`,
+      `POST ${GET_PLAN_INFO_URL}`,
+      `POST ${GET_ME_URL}`,
+    ]);
     const usageCall = fetcher.calls[0];
     if (usageCall === undefined) {
       throw new Error("expected an auth usage call");
@@ -279,6 +294,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
     const fetcher = mockFetcher({
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: {} },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: summaryBody },
+      ...UPSTREAM_PROBES,
     });
     const response = await cursorConnector.fetchUsage({
       request: usageRequest({ credential: oauthCredential({ expiresAtMs: NOW_MS + 3_600_000 }) }),
@@ -294,6 +310,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
         severity: "ok",
         used: 15,
         limit: 100,
+        remaining: 85,
         resetsAtMs: SEP_1_MS,
       },
       {
@@ -304,6 +321,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
         severity: "ok",
         used: 2,
         limit: 20,
+        remaining: 18,
         resetsAtMs: SEP_1_MS,
       },
     ]);
@@ -313,6 +331,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
     const fetcher = mockFetcher({
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: AUTH_USAGE_BODY },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 500, body: { error: "boom" } },
+      ...UPSTREAM_PROBES,
     });
     const response = await cursorConnector.fetchUsage({
       request: usageRequest({ credential: oauthCredential({ expiresAtMs: NOW_MS + 3_600_000 }) }),
@@ -323,6 +342,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
       "cursor:requests:corerequests",
       "cursor:usd:planusage",
       "cursor:requests:cacherequests",
+      "unread:1",
     ]);
   });
 });
@@ -386,7 +406,7 @@ describe("cursorConnector — typed error paths", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps an empty payload to noData (no-usable-rows rule)", async () => {
+  test("maps an empty payload to malformedPayload (the upstream reader returns null)", async () => {
     const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: {} } });
     const error = await bridgeErrorFrom(() =>
       cursorConnector.fetchUsage({
@@ -395,7 +415,7 @@ describe("cursorConnector — typed error paths", () => {
         nowMs: NOW_MS,
       }),
     );
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe("malformedPayload");
   });
 });
 
@@ -409,6 +429,7 @@ describe("cursorConnector — OAuth rotation", () => {
       [`POST ${REFRESH_URL}`]: { status: 200, body: { accessToken: NEW_TOKEN, refreshToken: "new-refresh" } },
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: AUTH_USAGE_BODY },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: SUMMARY_BODY },
+      ...UPSTREAM_PROBES,
     });
     const credential = oauthCredential({
       expiresAtMs: NOW_MS + 30_000,
@@ -429,8 +450,8 @@ describe("cursorConnector — OAuth rotation", () => {
     expect(new Headers(refreshCall.init.headers).get("Content-Type")).toBe("application/json");
     expect(refreshCall.init.body).toBe("{}");
 
-    // Every later call rides the rotated token.
-    expect(fetcher.calls.length).toBe(3);
+    // Every later call rides the rotated token (reader makes four calls).
+    expect(fetcher.calls.length).toBe(5);
     const usageCall = fetcher.calls[1];
     const summaryCall = fetcher.calls[2];
     if (usageCall === undefined || summaryCall === undefined) {
@@ -480,6 +501,8 @@ describe("cursorConnector — OAuth rotation", () => {
       { when: (method, url) => method === "GET" && url === AUTH_USAGE_URL, respond: { status: 200, body: AUTH_USAGE_BODY } },
       { when: (method, url) => method === "POST" && url === REFRESH_URL, respond: { status: 200, body: { accessToken: NEW_TOKEN, refreshToken: "new-refresh" } } },
       { when: (method, url) => method === "GET" && url === USAGE_SUMMARY_URL, respond: { status: 200, body: SUMMARY_BODY } },
+      { when: `POST ${GET_PLAN_INFO_URL}`, respond: { status: 200, body: {} } },
+      { when: `POST ${GET_ME_URL}`, respond: { status: 200, body: {} } },
     ]);
 
     const response = await cursorConnector.fetchUsage({
@@ -490,12 +513,17 @@ describe("cursorConnector — OAuth rotation", () => {
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${AUTH_USAGE_URL}`,
+      `GET ${USAGE_SUMMARY_URL}`,
+      `POST ${GET_PLAN_INFO_URL}`,
+      `POST ${GET_ME_URL}`,
       `POST ${REFRESH_URL}`,
       `GET ${AUTH_USAGE_URL}`,
       `GET ${USAGE_SUMMARY_URL}`,
+      `POST ${GET_PLAN_INFO_URL}`,
+      `POST ${GET_ME_URL}`,
     ]);
-    expect(new Headers(fetcher.calls[2]?.init.headers).get("Authorization")).toBe(`Bearer ${NEW_TOKEN}`);
-    expect(new Headers(fetcher.calls[3]?.init.headers).get("Cookie")).toBe(dashboardCookie(NEW_TOKEN));
+    expect(new Headers(fetcher.calls[5]?.init.headers).get("Authorization")).toBe(`Bearer ${NEW_TOKEN}`);
+    expect(new Headers(fetcher.calls[6]?.init.headers).get("Cookie")).toBe(dashboardCookie(NEW_TOKEN));
     const refreshed = response.refreshedCredential;
     expect(refreshed?.kind === "oauth" ? refreshed.oauth.refresh : undefined).toBe("new-refresh");
     expect(response.report.windows.map((window) => window.id)).toContain("cursor:usd:individual-auto");
@@ -523,6 +551,9 @@ describe("cursorConnector — OAuth rotation", () => {
         when: `GET ${AUTH_USAGE_URL}`,
         respond: { status: 429, headers: { "retry-after": "23" }, body: { error: "slow down" } },
       },
+      { when: `GET ${USAGE_SUMMARY_URL}`, respond: { status: 200, body: {} } },
+      { when: `POST ${GET_PLAN_INFO_URL}`, respond: { status: 200, body: {} } },
+      { when: `POST ${GET_ME_URL}`, respond: { status: 200, body: {} } },
     ]);
     const error = await bridgeErrorFrom(() =>
       cursorConnector.fetchUsage({
@@ -537,6 +568,9 @@ describe("cursorConnector — OAuth rotation", () => {
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `POST ${REFRESH_URL}`,
       `GET ${AUTH_USAGE_URL}`,
+      `GET ${USAGE_SUMMARY_URL}`,
+      `POST ${GET_PLAN_INFO_URL}`,
+      `POST ${GET_ME_URL}`,
     ]);
     // The rotated bundle rides the error so the caller persists it before
     // surfacing the failure — the old refresh token is burned server-side.
@@ -863,20 +897,31 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
       const fetcher = mockFetcher({
         [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: { requests: { used, limit: 100 } } },
         [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: { individualUsage: { plan: { autoPercentUsed: used } } } },
+        ...UPSTREAM_PROBES,
       });
       const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: oauthCredential({ expiresAtMs: NOW_MS + 3_600_000 }) }), fetcher, nowMs: NOW_MS });
       expect(response.report.windows.map(window => [window.resolvedFraction, window.severity])).toEqual([[used / 100, severity], [used / 100, severity]]);
     });
   }
   for (const payload of [null, [], "", {}, { requests: {} }, { requests: { used: null } },
-    { requests: { used: "" } }, { requests: { used: "NaN" } }, { requests: { used: "Infinity" } },
-    { requests: { used: -1 } }, { requests: { used: 42, limit: "bad" } },
-    { requests: { used: 42, limit: 0 } }, { requests: { used: 42, limit: -1 } },
-    { requests: { used: 1e308, limit: 1e-308 } }]) {
-    test(`returns noData for unusable legacy input ${JSON.stringify(payload)}`, async () => {
+    { requests: { used: "" } }, { requests: { used: "NaN" } }, { requests: { used: "Infinity" } }]) {
+    test(`maps unusable legacy input ${JSON.stringify(payload)} to malformedPayload`, async () => {
       const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });
       const error = await bridgeErrorFrom(() => cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS }));
-      expect(error.kind).toBe("noData");
+      expect(error.kind).toBe("malformedPayload");
+    });
+  }
+  for (const [payload, window] of [
+    [{ requests: { used: -1 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "unknown", used: -1 }],
+    [{ requests: { used: 42, limit: "bad" } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "unknown", used: 42 }],
+    [{ requests: { used: 42, limit: 0 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "ok", resolvedFraction: 0, used: 42, remaining: 0 }],
+    [{ requests: { used: 42, limit: -1 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "ok", resolvedFraction: 0, used: 42, limit: -1, remaining: 0 }],
+    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: Number.POSITIVE_INFINITY, limit: 1e-308, remaining: 0 }],
+  ] as const) {
+    test(`shows the upstream reader's row for legacy input the old reader rejected ${JSON.stringify(payload)}`, async () => {
+      const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });
+      const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS });
+      expect(response.report.windows).toEqual([window]);
     });
   }
   test("retains valid rows beside malformed rows and honors numeric cap aliases", async () => {
@@ -887,6 +932,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS });
     expect(response.report.windows.map(window => [window.id, window.used, window.limit, window.severity])).toEqual([
       ["cursor:requests:requests", 80, 100, "warning"], ["cursor:requests:capless", 42.5, undefined, "unknown"],
+      ["cursor:requests:negative", -1, undefined, "unknown"], ["cursor:requests:invalidcap", 42, undefined, "unknown"],
     ]);
   });
   test("keeps capless dashboard cents and rotated credentials with used-only legacy usage", async () => {
@@ -894,6 +940,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
       [`POST ${REFRESH_URL}`]: { status: 200, body: { accessToken: NEW_TOKEN } },
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: { requests: { used: 42.5, limit: null } } },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: { individualUsage: { overall: { used: 1250, limit: null } } } },
+      ...UPSTREAM_PROBES,
     });
     const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS });
     expect(response.report.windows.map(window => [window.used, window.limit, window.resolvedFraction, window.severity])).toEqual([
@@ -903,15 +950,18 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     expect(new Headers(fetcher.calls[1]?.init.headers).get("Authorization")).toBe(`Bearer ${NEW_TOKEN}`);
     expect(new Headers(fetcher.calls[2]?.init.headers).get("Cookie")).toBe(dashboardCookie(NEW_TOKEN));
   });
-  test("preserves rotation when malformed legacy usage and empty summary leave no usable rows", async () => {
+  test("preserves rotation and returns the malformed legacy row for the app to count as unread", async () => {
     const fetcher = mockFetcher({
       [`POST ${REFRESH_URL}`]: { status: 200, body: { accessToken: NEW_TOKEN, refreshToken: "new-refresh" } },
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: { requests: { used: -1, limit: 100 } } },
       [`GET ${USAGE_SUMMARY_URL}`]: { status: 200, body: {} },
+      ...UPSTREAM_PROBES,
     });
-    const error = await bridgeErrorFrom(() => cursorConnector.fetchUsage({ request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("noData");
-    expect(error.refreshedCredential?.kind === "oauth" ? error.refreshedCredential.oauth.refresh : undefined).toBe("new-refresh");
+    const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toEqual([
+      { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "ok", resolvedFraction: -0.01, used: -1, limit: 100, remaining: 101 },
+    ]);
+    expect(response.refreshedCredential?.kind === "oauth" ? response.refreshedCredential.oauth.refresh : undefined).toBe("new-refresh");
   });
 });
 
