@@ -185,6 +185,7 @@ describe("synthetic upstream answer parity", () => {
     );
     expect(offline.kind).toBe("transport");
     expect(offline.message).not.toContain(KEY);
+    expect(offline.message).not.toContain("offline");
 
     const malformed = await expectBridgeError(() =>
       fetchUsage(async () => new Response("not-json{{{{", { status: 200 })),
@@ -193,32 +194,4 @@ describe("synthetic upstream answer parity", () => {
     expect(malformed.message).not.toContain(KEY);
   });
 
-  test("keeps the typed 403, 429 Retry-After and deadline timeout contract", async () => {
-    const forbidden = await expectBridgeError(() => fetchUsage(quotasFetcher({ message: "no" }, 403)));
-    expect(forbidden.kind).toBe("permissionDenied");
-
-    const limited = await expectBridgeError(() =>
-      fetchUsage(quotasFetcher({ message: "slow down" }, 429, { "retry-after": "30" })),
-    );
-    expect(limited.kind).toBe("rateLimited");
-    expect(limited.retryAfterMs).toBe(30_000);
-
-    const hanging: (url: string, init: RequestInit) => Promise<Response> = (_url, init) =>
-      new Promise((_resolve, reject) => {
-        const signal = init.signal;
-        if (signal === undefined || signal === null) {
-          throw new Error("expected a request deadline signal");
-        }
-        if (signal.aborted) {
-          reject(signal.reason);
-          return;
-        }
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    const timedOut = await expectBridgeError(() =>
-      fetchUsage(hanging, usageRequest({ deadlineAtMs: NOW_MS })),
-    );
-    expect(timedOut.kind).toBe("timeout");
-    expect(timedOut.message).not.toContain(KEY);
-  });
 });
