@@ -53,6 +53,7 @@ describe("provider registration", () => {
       throw new Error("github-copilot did not register a connector");
     }
     const fetcher = mockFetcher({
+      "GET https://api.github.com/copilot_internal/user": { status: 404, body: {} },
       [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
       [`GET ${BILLING_URL}`]: { status: 200, body: {
         timePeriod: { year: 2026, month: 8 },

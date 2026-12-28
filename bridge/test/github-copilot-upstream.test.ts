@@ -1,7 +1,9 @@
 /**
- * Post-switch contract for the GitHub Copilot quota reader: every upstream
- * answer in bridge/upstream/answers/github-copilot-usage.test.ts.txt (25
- * scenarios), read through the public connector entry the helper uses.
+ * The GitHub Copilot reader through the entry that the helper calls. The
+ * answers follow the upstream suite
+ * (bridge/upstream/answers/github-copilot-usage.test.ts.txt). The outcomes are
+ * ours: the quota address is asked first, billing only stands in for it, and
+ * the login name is not looked up for an OAuth login.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -306,11 +308,11 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
   ];
 
   test.each(cases)("reports %s with the unit the item names", async (_name, item, id, expected) => {
-    // A model alone does not say what the account has used.
-    const items = item.model === undefined ? [item] : [CREDIT_ITEM, item];
-    const fetcher = endpointFetch({ billing: 200, billingBody: billingPayload(items), internal: 404 });
+    const fetcher = endpointFetch({ billing: 200, billingBody: billingPayload([item]), internal: 404 });
     const response = await fetchWith(API_KEY_CREDENTIAL, fetcher);
     expect(windowById(response, id)).toEqual(expected);
+    // The total counts premium requests; without one there is no total.
+    expect(response.report.windows.map((window) => window.id)).toEqual([...(item.sku.includes("Premium") ? [PREMIUM] : []), ...(item.model === undefined ? [] : [GROK])]);
     expect(response.report.productKind).toBe("billingUsage");
     expect(response.report.sourceKind).toBe("documentedApi");
     expect(response.report.connectorVersion).toBe("github-copilot-1");
@@ -323,10 +325,11 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
     const response = await githubCopilotConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${QUOTA_URL}`,
       `GET ${USER_URL}`,
       `GET ${BILLING_URL}`,
     ]);
-    const [userCall, billingCall] = fetcher.calls;
+    const [, userCall, billingCall] = fetcher.calls;
     if (!userCall || !billingCall) throw new Error("expected /user and billing calls");
     const githubRestHeaders = {
       accept: "application/vnd.github+json",
@@ -353,18 +356,18 @@ describe("github-copilot post-switch — upstream auth rejection answers", () =>
     ["oauth internal 401", OAUTH_CREDENTIAL, { internal: 401 }, "authRequired", [QUOTA_URL]],
     ["oauth internal 403", OAUTH_CREDENTIAL, { internal: 403 }, "permissionDenied", [QUOTA_URL]],
     [
-      "api key billing 401 then internal 401",
+      "api key internal 401 then billing 401",
       API_KEY_CREDENTIAL,
       { billing: 401, internal: 401 },
       "authRequired",
-      [USER_URL, BILLING_URL, QUOTA_URL],
+      [QUOTA_URL, USER_URL, BILLING_URL],
     ],
     [
-      "bare api key user 401 then internal 401",
+      "api key internal 401 then user 401",
       API_KEY_CREDENTIAL,
       { user: 401, internal: 401 },
       "authRequired",
-      [USER_URL, QUOTA_URL],
+      [QUOTA_URL, USER_URL],
     ],
   ];
 
@@ -377,19 +380,11 @@ describe("github-copilot post-switch — upstream auth rejection answers", () =>
     },
   );
 
-  const siblingCases: readonly (readonly [string, BridgeCredential, EndpointOutcomes, readonly string[]])[] = [
-    [
-      "api key billing 403 internal 200",
-      API_KEY_CREDENTIAL,
-      { billing: 403, internal: 200 },
-      [USER_URL, BILLING_URL, QUOTA_URL],
-    ],
-  ];
-
-  test.each(siblingCases)("keeps the report when a sibling endpoint rejects (%s)", async (_name, credential, outcomes, expectedUrls) => {
-    const fetcher = endpointFetch(outcomes);
+  test("an API key gets the limits of the quota address, and billing is not asked", async () => {
+    const credential = API_KEY_CREDENTIAL;
+    const fetcher = endpointFetch({ billing: 200, internal: 200 });
     const response = await fetchWith(credential, fetcher);
-    expect(fetcher.calls.map((call) => call.url)).toEqual([...expectedUrls]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
     const premiumWindow = windowById(response, PREMIUM);
     expect(premiumWindow).toMatchObject({
       label: "Premium Requests",
@@ -589,25 +584,27 @@ describe("github-copilot post-switch — preserved deadline", () => {
     expect(seen).toBeInstanceOf(AbortSignal);
   });
 
-  test("a billing answer without the account's own use leaves the limits to the other address", async () => {
-    const model = { product: "Copilot", sku: "Copilot AI Credits", model: "grok-4.6", unitType: "ai-credits", grossQuantity: 1125, limit: 1500 };
-    const items = async (usageItems: unknown[]) => {
-      const fetcher = mockFetcher({
-        [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
-        [`GET ${BILLING_URL}`]: { status: 200, body: { timePeriod: { year: 2026, month: 10 }, user: "octocat", usageItems } },
-        [`GET ${QUOTA_URL}`]: { status: 200, body: { quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 100, percent_remaining: 33, unlimited: false } } } },
-      });
-      const { report } = await fetchWith(API_KEY_CREDENTIAL, fetcher);
-      return [report.productKind, ...report.windows.map(({ id, used }) => `${id} ${used}`)];
-    };
-    expect(await items([])).toEqual(["quota", "copilot:premium 200"]);
-    expect(await items([{ sku: "Copilot Premium Request" }])).toEqual(["quota", "copilot:premium 200"]);
-    expect(await items([model])).toEqual(["quota", "copilot:premium 200"]);
-    expect(await items([{ sku: "Copilot Premium Request", netQuantity: 45 }])).toEqual(["billingUsage", "copilot:premium 45"]);
+  test("billing stands in for a quota address without a limit, and is left out when it has no use to tell", async () => {
+    const unlimited = { quota_snapshots: { premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true } } };
+    const used = { sku: "Copilot Premium Request", netQuantity: 45, grossQuantity: 45 };
+    const response = await fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal: 200, internalBody: unlimited, billing: 200, billingBody: billingPayload([used]) }));
+    expect([response.report.productKind, ...response.report.windows.map(({ id, used: amount }) => `${id} ${amount}`)]).toEqual(["billingUsage", "copilot:premium 45"]);
+    for (const [internal, kind] of [[200, "noData"], [404, "upstreamError"]] as const) {
+      const outcomes = { internal, internalBody: unlimited, billing: 200, billingBody: billingPayload([]) };
+      await expectKind(fetchWith(API_KEY_CREDENTIAL, endpointFetch(outcomes)), kind, [STATIC_TOKEN]);
+    }
+  });
+
+  test("a quota address that fails for the moment is not replaced by billing", async () => {
+    for (const internal of [429, 503]) {
+      const fetcher = endpointFetch({ internal, billing: 200 });
+      await expectKind(fetchWith(API_KEY_CREDENTIAL, fetcher), internal === 429 ? "rateLimited" : "upstreamError", [STATIC_TOKEN]);
+      expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
+    }
   });
 
   test("a card without limits names the reason of the address that was asked last", async () => {
-    for (const [billing, internal, kind] of [[403, 401, "authRequired"], [401, 403, "permissionDenied"]] as const) {
+    for (const [internal, billing, kind] of [[403, 401, "authRequired"], [401, 403, "permissionDenied"]] as const) {
       await expectKind(fetchWith(API_KEY_CREDENTIAL, endpointFetch({ billing, internal })), kind, secretsFor(API_KEY_CREDENTIAL));
     }
   });

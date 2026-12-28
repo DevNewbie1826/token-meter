@@ -65,18 +65,13 @@ export type GitHubCopilotLoginDeps = {
 
 const ENDPOINT_LABEL = "GitHub Copilot usage";
 
-/**
- * An API key needs the login name for the billing address, so the lookup
- * belongs to that limit. With an OAuth login it only names the account.
- */
-function limitCallFor(kind: BridgeCredential["kind"]): (url: string) => LimitCall | undefined {
-  return (url) => {
-    if (url.endsWith("/copilot_internal/user")) return { limit: "internal", insteadOf: "billing" };
-    if (!url.endsWith("/user")) return { limit: "billing" };
-    return kind === "oauth" ? undefined : {
-      limit: "billing",
-      problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
-    };
+/** Billing stands in for the quota; it needs the login name, so that lookup belongs to it. */
+function limitCall(url: string): LimitCall {
+  if (url.endsWith("/copilot_internal/user")) return { limit: "quota" };
+  if (!url.endsWith("/user")) return { limit: "billing", insteadOf: "quota" };
+  return {
+    limit: "billing",
+    problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
   };
 }
 
@@ -91,32 +86,54 @@ function measuredItems(answer: unknown): Readonly<Record<string, unknown>>[] {
 }
 
 /**
- * The upstream reader takes a billing answer without the premium requests of
- * the account for a use of 0 and leaves the other address out. It gets such an
- * answer as a refusal. Billing counts by the month, which only the name can say.
- * An unlimited quota is a row without amounts: no limit to show.
+ * The quota address knows every limit with its reset, so it is asked first,
+ * for an API key too. Billing only knows what was used in a month: it is asked
+ * for a key that the quota address does not serve, or that has no limit there.
  */
 function copilotReader(onBilling: () => void): UpstreamReader {
+  const { id } = githubCopilotUsageProvider;
   return {
-    id: githubCopilotUsageProvider.id,
+    id,
     async fetchUsage(params, context) {
-      let billing = false;
-      const report = await githubCopilotUsageProvider.fetchUsage(params, {
+      const { apiKey } = params.credential;
+      let refused = false;
+      const quota = await githubCopilotUsageProvider.fetchUsage(
+        apiKey === undefined ? params : { ...params, credential: { type: "oauth", accessToken: apiKey } },
+        {
+          ...context,
+          fetch: async (target, init) => {
+            // The login name is not shown.
+            if (!String(target).endsWith("/copilot_internal/user")) return new Response(null, { status: 404 });
+            const response = await context.fetch(target, init);
+            refused = [401, 403, 404].includes(response.status);
+            return response;
+          },
+        },
+      ).catch(() => null);
+      // An unlimited quota is a row without amounts: no limit to show.
+      const limits = quota?.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined) ?? [];
+      if (apiKey === undefined || limits.length > 0 || (quota === null && !refused)) return quota && { limits };
+
+      let items: ReturnType<typeof measuredItems> = [];
+      const billing = await githubCopilotUsageProvider.fetchUsage(params, {
         ...context,
         fetch: async (target, init) => {
+          if (String(target).endsWith("/copilot_internal/user")) return new Response(null, { status: 404 });
           const response = await context.fetch(target, init);
           if (!response.ok || !String(target).includes("/settings/billing/")) return response;
-          const answer: unknown = await response.clone().json().catch(() => undefined);
-          const usageItems = measuredItems(answer);
-          if (!isRecord(answer) || !usageItems.some(({ sku }) => String(sku).includes("Premium"))) return new Response(null, { status: 404 });
-          billing = true;
-          onBilling();
-          return Response.json({ ...answer, timePeriod: answer["timePeriod"] ?? {}, usageItems });
+          const answer: unknown = await response.json().catch(() => undefined);
+          items = measuredItems(answer);
+          if (!isRecord(answer) || items.length === 0) return new Response(null, { status: 404 });
+          return Response.json({ ...answer, timePeriod: answer["timePeriod"] ?? {}, usageItems: items });
         },
-      });
-      return report && {
-        limits: report.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined)
-          .map((limit) => billing ? { ...limit, label: `${limit.label} (monthly)` } : limit),
+      }).catch(() => null);
+      if (billing === null) return quota && { limits };
+      onBilling();
+      // Upstream adds a total of 0 when no item belongs to it.
+      const total = items.some(({ sku }) => String(sku).includes("Premium"));
+      return {
+        limits: billing.limits.filter((limit) => total || limit.id !== "copilot:premium")
+          .map((limit) => ({ ...limit, label: `${limit.label} (monthly)` })),
       };
     },
   };
@@ -163,7 +180,7 @@ export const githubCopilotConnector: ConnectorModule = {
       sourceKind: "privateApi",
       endpointLabel: ENDPOINT_LABEL,
       ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
-      limitCall: limitCallFor(credential.kind),
+      limitCall,
     });
     // What was used in a month is not a quota.
     return billing

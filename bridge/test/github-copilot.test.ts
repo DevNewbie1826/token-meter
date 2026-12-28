@@ -116,6 +116,7 @@ function billingFetcher() {
   return mockFetcher({
     [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
     [`GET ${BILLING_URL}`]: { status: 200, body: BILLING_BODY },
+    [`GET ${QUOTA_URL}`]: { status: 404, body: { message: "Not Found" } },
   });
 }
 
@@ -180,11 +181,12 @@ describe("githubCopilotConnector", () => {
     const response = await githubCopilotConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${QUOTA_URL}`,
       `GET ${USER_URL}`,
       `GET ${BILLING_URL}`,
     ]);
-    const identityHeaders = new Headers(fetcher.calls[0]?.init.headers);
-    const billingHeaders = new Headers(fetcher.calls[1]?.init.headers);
+    const identityHeaders = new Headers(fetcher.calls[1]?.init.headers);
+    const billingHeaders = new Headers(fetcher.calls[2]?.init.headers);
     expect(identityHeaders.get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(billingHeaders.get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(Object.fromEntries(billingHeaders)).toEqual({
@@ -226,24 +228,22 @@ describe("githubCopilotConnector", () => {
     expectNoModelFields(response);
   });
 
-  test("routes an apiKey-kind credential to the documented billing connector", async () => {
+  test("an API key that the quota address does not serve gets the documented billing answer", async () => {
     const fetcher = billingFetcher();
     const response = await githubCopilotConnector.fetchUsage({
       request: usageRequest({ credential: { kind: "apiKey", secret: TOKEN } }),
       fetcher,
       nowMs: NOW_MS,
     });
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, BILLING_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL, BILLING_URL]);
     expect(response.report.productKind).toBe("billingUsage");
     expect(response.report.sourceKind).toBe("documentedApi");
     expect(response.report.windows[0]?.id).toBe("copilot:premium");
     expectNoModelFields(response);
   });
 
-  test("falls back from billing failure to the Copilot quota endpoint for a real token", async () => {
+  test("asks nothing else when the quota address has limits", async () => {
     const fetcher = mockFetcher({
-      [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
-      [`GET ${BILLING_URL}`]: { status: 500, body: { message: "billing unavailable" } },
       [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY },
     });
 
@@ -253,11 +253,7 @@ describe("githubCopilotConnector", () => {
       nowMs: NOW_MS,
     });
 
-    expect(fetcher.calls.map((call) => call.url)).toEqual([
-      USER_URL,
-      BILLING_URL,
-      QUOTA_URL,
-    ]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
     expect(response.status).toBe("ok");
     expect(response.report.productKind).toBe("quota");
     expect(response.report.sourceKind).toBe("privateApi");
@@ -303,20 +299,19 @@ describe("githubCopilotConnector", () => {
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "authRequired",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL]);
     expect(error.message).not.toContain(TOKEN);
   });
 
   test("maps 429 with Retry-After to rateLimited", async () => {
     const fetcher = mockFetcher({
-      [`GET ${USER_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { message: "slow down" } },
       [`GET ${QUOTA_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { message: "slow down" } },
     });
     const error = await expectKind(
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "rateLimited",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
     expect(error.retryAfterMs).toBe(30_000);
   });
 
@@ -338,7 +333,7 @@ describe("githubCopilotConnector", () => {
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "noData",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([USER_URL, BILLING_URL, QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL, BILLING_URL]);
   });
 });
 
