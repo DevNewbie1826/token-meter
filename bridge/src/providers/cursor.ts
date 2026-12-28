@@ -339,7 +339,6 @@ async function loginCursorApiKey(
     fetcher: deps.fetcher,
     signal: AbortSignal.any([signal, AbortSignal.timeout(API_KEY_VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "cursor API key validation endpoint",
-    extraSecrets: [secret],
   });
   return { credential: { kind: "bearer", secret } };
 }
@@ -463,7 +462,6 @@ async function exchangeCursorToken(
     fetcher,
     signal,
     endpointLabel: "cursor token refresh",
-    extraSecrets: [credential.oauth.access, refresh],
   });
   const data = await response.json();
   if (!isRecord(data) || typeof data["accessToken"] !== "string" || data["accessToken"] === "") {
