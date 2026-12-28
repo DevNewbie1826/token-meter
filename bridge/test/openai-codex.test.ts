@@ -36,9 +36,7 @@ const SCOPE = "openid profile email offline_access api.connectors.read api.conne
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize";
 const REDIRECT_URI = "http://localhost:1455/auth/callback";
-const VERIFIED_ACCESS_URL = "https://chatgpt.com/backend-api/accounts/verified_access";
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-const RESET_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 const USER_AGENT = "omp/19.8.15";
 const ACCOUNT_ID = "acct-codex-unit";
 
@@ -83,14 +81,6 @@ const HAPPY_BODY = {
   rate_limit_reset_credits: { available_count: 2 },
 };
 
-const RESET_CREDITS_BODY = {
-  available_count: 1,
-  credits: [
-    { id: "RateLimitResetCredit_1", status: "available" },
-    { id: "RateLimitResetCredit_2", status: "redeemed" },
-  ],
-};
-
 const HAPPY_WINDOWS: readonly UsageWindow[] = [
   {
     id: "openai-codex:primary",
@@ -102,7 +92,7 @@ const HAPPY_WINDOWS: readonly UsageWindow[] = [
     limit: 100,
     remaining: 57.5,
     resetsAtMs: 1787018400000,
-    resetCredits: 1,
+    resetCredits: 2,
   },
   {
     id: "openai-codex:secondary",
@@ -228,22 +218,12 @@ describe("openaiCodexConnector — quota mapping", () => {
   test("maps the OMP wham/usage payload to normalized windows over the exact upstream calls", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: HAPPY_BODY },
-      [`GET ${RESET_CREDITS_URL}`]: { status: 200, body: RESET_CREDITS_BODY },
     });
     const request = codexUsageRequest();
     const response = await openaiCodexConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
-    // /accounts/verified_access first (extra call, no limits), then
-    // /wham/usage, then the saved-reset sync the payload triggers.
-    expect(fetcher.calls.length).toBe(3);
-    const verifiedCall = fetcher.calls[0];
-    if (verifiedCall === undefined) {
-      throw new Error("expected the verified-access endpoint to be called");
-    }
-    expect(verifiedCall.method).toBe("GET");
-    expect(verifiedCall.url).toBe(VERIFIED_ACCESS_URL);
-    expect(new Headers(verifiedCall.init.headers).get("Authorization")).toBe(`Bearer ${ACCESS}`);
-    const usageCall = fetcher.calls[1];
+    expect(fetcher.calls.length).toBe(1);
+    const usageCall = fetcher.calls[0];
     if (usageCall === undefined) {
       throw new Error("expected the usage endpoint to be called");
     }
@@ -257,16 +237,6 @@ describe("openaiCodexConnector — quota mapping", () => {
     expect(usageCall.init.body).toBeUndefined();
     expect(usageCall.init.signal).toBeInstanceOf(AbortSignal);
 
-    const creditsCall = fetcher.calls[2];
-    if (creditsCall === undefined) {
-      throw new Error("expected the reset-credits endpoint to be called");
-    }
-    expect(creditsCall.method).toBe("GET");
-    expect(creditsCall.url).toBe(RESET_CREDITS_URL);
-    const creditHeaders = new Headers(creditsCall.init.headers);
-    expect(creditHeaders.get("Authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(creditHeaders.get("User-Agent")).toBe(USER_AGENT);
-    expect(creditHeaders.get("ChatGPT-Account-Id")).toBe(ACCOUNT_ID);
 
     expect(response.status).toBe("ok");
     expect(response.requestId).toBe(request.requestId);
@@ -319,7 +289,6 @@ describe("openaiCodexConnector — quota mapping", () => {
     });
     // The streaming-proxy path is collapsed to the canonical /backend-api.
     expect(overrideFetcher.calls.map((call) => call.url)).toEqual([
-      "https://chat.openai.com/backend-api/accounts/verified_access",
       "https://chat.openai.com/backend-api/wham/usage",
     ]);
 
@@ -331,18 +300,7 @@ describe("openaiCodexConnector — quota mapping", () => {
       fetcher: foreignFetcher,
       nowMs: NOW_MS,
     });
-    expect(foreignFetcher.calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
-  });
-
-  test("keeps the stale saved-reset count when the detail endpoint fails", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: { status: 200, body: HAPPY_BODY },
-      [`GET ${RESET_CREDITS_URL}`]: { status: 500, body: { error: "boom" } },
-    });
-    const response = await openaiCodexConnector.fetchUsage({ request: codexUsageRequest(), fetcher, nowMs: NOW_MS });
-    expect(fetcher.calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL, RESET_CREDITS_URL]);
-    const primary = response.report.windows.find((window) => window.id === "openai-codex:primary");
-    expect(primary?.resetCredits).toBe(2);
+    expect(foreignFetcher.calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps wire severity bands, slug fallback and reset-only windows", async () => {
@@ -499,7 +457,7 @@ describe("openaiCodexConnector — typed error paths", () => {
     );
     expect(error.kind).toBe("authRequired");
     expect(error.message).not.toContain(ACCESS);
-    expect(fetcher.calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps 429 with Retry-After to rateLimited with retryAfterMs", async () => {
@@ -527,7 +485,7 @@ describe("openaiCodexConnector — typed error paths", () => {
       openaiCodexConnector.fetchUsage({ request: codexUsageRequest(), fetcher, nowMs: NOW_MS }),
     );
     expect(error.kind).toBe("noData");
-    expect(fetcher.calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps a network failure to transport", async () => {
@@ -575,14 +533,13 @@ describe("openaiCodexConnector — OAuth rotation", () => {
       nowMs: NOW_MS,
     });
 
-    // Rotation first, then the verified-access and usage calls ride the rotated Bearer token.
+    // Rotation first, then the usage call rides the rotated Bearer token.
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `POST ${TOKEN_URL}`,
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
     ]);
     const refreshCall = fetcher.calls[0];
-    const usageCall = fetcher.calls[2];
+    const usageCall = fetcher.calls[1];
     if (refreshCall === undefined || usageCall === undefined) {
       throw new Error("expected a refresh call followed by a usage call");
     }
@@ -632,7 +589,6 @@ describe("openaiCodexConnector — OAuth rotation", () => {
     });
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `POST ${TOKEN_URL}`,
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
     ]);
     expect(response.refreshedCredential?.kind).toBe("oauth");
@@ -645,7 +601,7 @@ describe("openaiCodexConnector — OAuth rotation", () => {
       fetcher,
       nowMs: NOW_MS,
     });
-    expect(fetcher.calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([USAGE_URL]);
     expect(response.refreshedCredential).toBeUndefined();
     expect(response.status).toBe("ok");
   });
@@ -664,13 +620,11 @@ describe("openaiCodexConnector — OAuth rotation", () => {
     });
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
       `POST ${TOKEN_URL}`,
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
     ]);
-    expect(new Headers(fetcher.calls[4]?.init.headers).get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
+    expect(new Headers(fetcher.calls[2]?.init.headers).get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
     expect(response.status).toBe("ok");
     expect(response.refreshedCredential?.kind).toBe("oauth");
   });
@@ -744,7 +698,7 @@ describe("openaiCodexConnector — OAuth rotation", () => {
       }),
     );
     expect(error.kind).toBe("authRequired");
-    expect(fetcher.calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 });
 
@@ -1594,7 +1548,6 @@ describe("Codex login identity fallback and refresh isolation", () => {
           respond: { status: 401, body: {} } },
         { when: `GET ${USAGE_URL}`, respond: mode === "rateLimited" ? { status: 429, body: {} }
           : { status: 200, body: mode === "noData" ? {} : HAPPY_BODY } },
-        { when: `GET ${RESET_CREDITS_URL}`, respond: { status: 200, body: RESET_CREDITS_BODY } },
       ]);
       const run = () => openaiCodexConnector.fetchUsage({ request: codexUsageRequest({
         credential: codexCredential({ identity, expiresAtMs: mode === "401" ? NOW_MS + 3600000 : NOW_MS }),

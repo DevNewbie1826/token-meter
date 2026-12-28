@@ -32,9 +32,7 @@ const ROTATED_REFRESH = "codex-refresh-rotated-switch";
 const ACCOUNT_ID = "acct-1";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const BASE_URL = "https://chatgpt.com/backend-api";
-const VERIFIED_ACCESS_URL = `${BASE_URL}/accounts/verified_access`;
 const USAGE_URL = `${BASE_URL}/wham/usage`;
-const RESET_CREDITS_URL = `${BASE_URL}/wham/rate-limit-reset-credits`;
 /** Upstream USER_AGENT comes from the single pin (shim.ts -> pin.json v19.8.15). */
 const USER_AGENT = "omp/19.8.15";
 
@@ -351,7 +349,7 @@ describe("openai-codex post-switch upstream answers", () => {
   test("upstream entry answer: emits main windows and the Spark additional rows", async () => {
     const { response, request, calls } = await runUsage(makePayload());
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expectMainWindows(response);
     for (const entry of response.report.windows) {
       expect(entry.resetCredits).toBeUndefined();
@@ -369,7 +367,7 @@ describe("openai-codex post-switch upstream answers", () => {
             : undefined,
       });
       expectOkEnvelope(response, request);
-      expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+      expectUpstreamCalls(calls, [USAGE_URL]);
       expectMainWindows(response);
       // daybreak access has no bridge 1.3.0 surface and must not leak into the wire.
       expect(JSON.stringify(response)).not.toContain("daybreak");
@@ -382,14 +380,14 @@ describe("openai-codex post-switch upstream answers", () => {
     sparkOf(payload).limit_name = undefined;
     const { response, request, calls } = await runUsage(payload);
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expectMainWindows(response);
   });
 
   test("returns rows when only additional_rate_limits are present", async () => {
     const { response, request, calls } = await runUsage({ ...makePayload(), rate_limit: null });
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expect(response.report.windows.map((entry) => entry.id)).toEqual([
       "openai-codex:spark:primary",
       "openai-codex:spark:secondary",
@@ -415,7 +413,7 @@ describe("openai-codex post-switch upstream answers", () => {
     rateLimit.secondary_window.used_percent = 100;
     const { response, request, calls } = await runUsage(payload);
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     // Upstream status is "warning" because allowed=true/limit_reached=false,
     // but TokenMeter/1.3.0 requires severity to match fraction (Swift rejects
     // "inconsistent severity"), so 100% stays exhausted on the wire.
@@ -430,7 +428,7 @@ describe("openai-codex post-switch upstream answers", () => {
     payload.rate_limit.limit_reached = true;
     const { response, request, calls } = await runUsage(payload);
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     const primary = windowById(response, "openai-codex:primary");
     expect(primary.resolvedFraction).toBeCloseTo(0.04, 9);
     expect(primary.severity).toBe("ok");
@@ -446,7 +444,7 @@ describe("openai-codex post-switch upstream answers", () => {
     spark.secondary_window.used_percent = 100;
     const { response, request, calls } = await runUsage(payload);
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expect(windowById(response, "openai-codex:spark:primary")).toMatchObject({
       used: 17,
       severity: "ok",
@@ -466,7 +464,7 @@ describe("openai-codex post-switch upstream answers", () => {
       ...FUNDED,
     });
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expect(response.report.windows.map((entry) => entry.id)).toEqual([
       "openai-codex:primary",
       "openai-codex:spark:primary",
@@ -502,7 +500,7 @@ describe("openai-codex post-switch upstream answers", () => {
         spend_control: spendControl,
       });
       expectOkEnvelope(response, request);
-      expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+      expectUpstreamCalls(calls, [USAGE_URL]);
       expect(windowById(response, "openai-codex:primary")).toMatchObject({
         resolvedFraction: 1,
         used: 100,
@@ -524,7 +522,7 @@ describe("openai-codex post-switch upstream answers", () => {
       ...FUNDED,
     });
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     const primary = windowById(response, "openai-codex:primary");
     expect(primary).toMatchObject({
       label: "7 days",
@@ -544,7 +542,7 @@ describe("openai-codex post-switch upstream answers", () => {
     test(`reports a credit-billed seat's spend cap ${name} as credits`, async () => {
       const { response, request, calls } = await runUsage(makeSpendCapPayload(reached, used));
       expectOkEnvelope(response, request);
-      expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+      expectUpstreamCalls(calls, [USAGE_URL]);
       expect(response.report.windows.map((entry) => entry.id)).toEqual(["openai-codex:spend-cap"]);
       const cap = windowById(response, "openai-codex:spend-cap");
       expect(cap).toMatchObject({
@@ -568,7 +566,7 @@ describe("openai-codex post-switch upstream answers", () => {
       spend_control: makeSpendCapPayload(true, "500000").spend_control,
     });
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expectMainWindows(response, ["openai-codex:spend-cap"]);
     expect(windowById(response, "openai-codex:spend-cap")).toMatchObject({
       label: "Spend cap",
@@ -586,7 +584,7 @@ describe("openai-codex post-switch upstream answers", () => {
     delete payload.spend_control.reached;
     const { response, request, calls } = await runUsage(payload);
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expect(response.report.windows.map((entry) => entry.id)).toEqual(["openai-codex:spend-cap"]);
     expect(windowById(response, "openai-codex:spend-cap")).toMatchObject({
       label: "Spend cap",
@@ -618,7 +616,7 @@ describe("openai-codex post-switch upstream answers", () => {
         spend_control: spendControl,
       });
       expectOkEnvelope(response, request);
-      expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+      expectUpstreamCalls(calls, [USAGE_URL]);
       expect(response.report.windows.map((entry) => entry.id)).toEqual([
         "openai-codex:primary",
         "openai-codex:spark:primary",
@@ -646,48 +644,21 @@ describe("openai-codex post-switch upstream answers", () => {
     });
   }
 
-  const credit = (n: number, status: string, expiresAt: string) => ({
-    id: `RateLimitResetCredit_${n}`,
-    status,
-    granted_at: "2025-01-15T00:00:00Z",
-    expires_at: expiresAt,
-  });
-
-  for (const [name, block, resets, expectedCount, listCalls] of [
-    ["no saved resets block", undefined, undefined, undefined, 0],
-    ["available_count 0", { available_count: 0 }, undefined, 0, 0],
-    ["an empty detail list", { available_count: 1 }, { available_count: 1, credits: [] }, 1, 1],
-    [
-      "available credits (redeemed ones filtered)",
-      { available_count: 2 },
-      {
-        available_count: 2,
-        credits: [
-          credit(1, "available", "2025-02-14T00:00:00Z"),
-          credit(2, "available", "2025-02-19T00:00:00Z"),
-          credit(3, "redeemed", "2025-01-31T00:00:00Z"),
-        ],
-      },
-      2,
-      1,
-    ],
+  // The count of the usage answer is enough: nothing of the list of single
+  // resets is passed on, so its address is not asked.
+  for (const [name, block, expectedCount] of [
+    ["no saved resets block", undefined, undefined],
+    ["available_count 0", { available_count: 0 }, 0],
+    ["available_count 2", { available_count: 2 }, 2],
   ] as const) {
     test(`reports resetCredits for ${name}`, async () => {
       const payload = {
         ...makePayload(),
         ...(block !== undefined ? { rate_limit_reset_credits: block } : {}),
       };
-      const { response, request, calls } = await runUsage(payload, {
-        route: (url) =>
-          url.includes("rate-limit-reset-credits") ? Response.json(resets) : undefined,
-      });
+      const { response, request, calls } = await runUsage(payload);
       expectOkEnvelope(response, request);
-      const expectedUrls = [VERIFIED_ACCESS_URL, USAGE_URL];
-      if (listCalls > 0) expectedUrls.push(RESET_CREDITS_URL);
-      expectUpstreamCalls(calls, expectedUrls);
-      expect(calls.filter((call) => call.url.includes("rate-limit-reset-credits"))).toHaveLength(
-        listCalls,
-      );
+      expectUpstreamCalls(calls, [USAGE_URL]);
       const primary = windowById(response, "openai-codex:primary");
       if (expectedCount === undefined) {
         expect(primary.resetCredits).toBeUndefined();
@@ -699,9 +670,6 @@ describe("openai-codex post-switch upstream answers", () => {
       )) {
         expect(entry.resetCredits).toBeUndefined();
       }
-      const serialized = JSON.stringify(response);
-      expect(serialized).not.toContain("RateLimitResetCredit_");
-      expect(serialized).not.toContain("2025-02-14T00:00:00Z");
     });
   }
 
@@ -709,7 +677,7 @@ describe("openai-codex post-switch upstream answers", () => {
     test(`resolves account endpoints on chatgpt.com/backend-api for baseUrl ${baseUrl}`, async () => {
       const { response, request, calls } = await runUsage(makePayload(), { baseUrl });
       expectOkEnvelope(response, request);
-      expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+      expectUpstreamCalls(calls, [USAGE_URL]);
       expectMainWindows(response);
     });
   }
@@ -717,7 +685,7 @@ describe("openai-codex post-switch upstream answers", () => {
   test("keeps Spark rows separate from the chat meter on the wire", async () => {
     const { response, request, calls } = await runUsage(makePayload());
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     const ids = response.report.windows.map((entry) => entry.id);
     expect(ids.filter((id) => id.includes("spark"))).toEqual([
       "openai-codex:spark:primary",
@@ -741,7 +709,7 @@ describe("openai-codex post-switch wire constraints", () => {
       },
     });
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     const primary = windowById(response, "openai-codex:primary");
     expect(primary.resolvedFraction).toBeCloseTo(0.05, 9);
     const secondary = windowById(response, "openai-codex:secondary");
@@ -769,7 +737,6 @@ describe("openai-codex post-switch wire constraints", () => {
       expect(error.message).not.toContain(ACCESS);
       expect(error.refreshedCredential).toBeUndefined();
       expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
-        `GET ${VERIFIED_ACCESS_URL}`,
         `GET ${USAGE_URL}`,
       ]);
     });
@@ -786,7 +753,7 @@ describe("openai-codex post-switch wire constraints", () => {
     expect(error.kind).toBe("rateLimited");
     expect(error.retryAfterMs).toBe(30_000);
     expect(error.message).not.toContain(ACCESS);
-    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps a non-JSON usage body to malformedPayload", async () => {
@@ -800,7 +767,7 @@ describe("openai-codex post-switch wire constraints", () => {
     );
     expect(error.kind).toBe("malformedPayload");
     expect(error.message).not.toContain(ACCESS);
-    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps a network failure to transport and redacts the access token", async () => {
@@ -814,7 +781,7 @@ describe("openai-codex post-switch wire constraints", () => {
     expect(error.kind).toBe("transport");
     expect(error.message).not.toContain(ACCESS);
     expect(JSON.stringify({ kind: error.kind, message: error.message })).not.toContain(ACCESS);
-    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps an aborted request to timeout", async () => {
@@ -827,7 +794,7 @@ describe("openai-codex post-switch wire constraints", () => {
     );
     expect(error.kind).toBe("timeout");
     expect(error.message).not.toContain(ACCESS);
-    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("maps a report without usable rows to noData", async () => {
@@ -836,7 +803,7 @@ describe("openai-codex post-switch wire constraints", () => {
       fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
     );
     expect(error.kind).toBe("noData");
-    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("refuses a login the unchanged reader cannot use without making a request", async () => {
@@ -863,7 +830,7 @@ describe("openai-codex post-switch wire constraints", () => {
       },
     });
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL, RESET_CREDITS_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     expectMainWindows(response);
     expect(windowById(response, "openai-codex:primary").resetCredits).toBe(2);
   });
@@ -880,14 +847,14 @@ describe("openai-codex post-switch wire constraints", () => {
     expect(error.kind).toBe("upstreamError");
     expect(error.retryAfterMs).toBeUndefined();
     expect(error.message).not.toContain(ACCESS);
-    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("drops upstream raw payloads and metadata so the response stays small", async () => {
     const payload = { ...makePayload(), blob: "x".repeat(3 * 1024 * 1024), plan_type: "pro" };
     const { response, request, calls } = await runUsage(payload);
     expectOkEnvelope(response, request);
-    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
+    expectUpstreamCalls(calls, [USAGE_URL]);
     const serialized = JSON.stringify(response);
     expect(serialized.length).toBeLessThan(MAX_RESPONSE_BYTES);
     expect(serialized.length).toBeLessThan(10_000);
@@ -922,7 +889,6 @@ describe("openai-codex post-switch token rotation", () => {
     expectEnvelope(response, request);
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `POST ${TOKEN_URL}`,
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
     ]);
     expect(calls[0]?.headers.get("Content-Type")).toBe("application/x-www-form-urlencoded");
@@ -982,16 +948,12 @@ describe("openai-codex post-switch token rotation", () => {
     const response = await fetchUsage({ request, fetcher, nowMs: NOW_MS });
     expectEnvelope(response, request);
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
       `POST ${TOKEN_URL}`,
-      `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
     ]);
     expect(calls[0]?.headers.get("Authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(calls[1]?.headers.get("Authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(calls[3]?.headers.get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
-    expect(calls[4]?.headers.get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
+    expect(calls[2]?.headers.get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
     expect(response.refreshedCredential).toMatchObject({
       kind: "oauth",
       secret: ROTATED_ACCESS,

@@ -18,15 +18,10 @@
  * fetchUpstreamUsage connection:
  * - GET {base}/wham/usage is the only call whose limits the report depends on
  *   (limitCall limit "usage").
- * - GET {base}/accounts/verified_access is an extra entitlement call; its
- *   daybreak metadata has no TokenMeter/1.3.0 surface.
- * - GET {base}/wham/rate-limit-reset-credits is an extra call made by the copy
- *   when /wham/usage reports available_count > 0; failures keep the payload
- *   count.
- * - Saved reset credits are not passed on by the shared connection (open item
- *   in p11-adapter.md), so codexReaderWithResetCredits observes the copy's own
- *   report and finishCodexResponse attaches availableCount to the primary chat
- *   window.
+ * - The copy also asks for an entitlement and for the list of saved resets.
+ *   Nothing of that is passed on, so the connection does not ask. The number of
+ *   saved resets stands in the usage answer: codexReaderWithResetCredits takes
+ *   it from the copy's report, finishCodexResponse puts it on the primary row.
  * - The upstream copy's normalizeEmail throws on a truthy non-string email
  *   claim in the access token; the connection drops metadata, so the wrapper
  *   passes an explicit email field (empty when unknown) to avoid that lookup.
