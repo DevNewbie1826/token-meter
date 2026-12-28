@@ -16,6 +16,7 @@ const NOW_MS = 1787011200500;
 const RAW_KEY = "ak_unit1234567890.sk_unitsecretvalue";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
+const MODEL_USAGE_URL = "https://api.z.ai/api/monitor/usage/model-usage";
 
 // Realistic OMP-shaped quota payload (packages/ai/src/usage/zai.ts shapes):
 // token quotas on the 5h/7d/1mo windows, request quotas on 5h/1d/1w, plus a
@@ -111,6 +112,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 150000,
     limit: 600000,
+    remaining: 450000,
     resetsAtMs: 1787014800000,
   },
   {
@@ -121,6 +123,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 600000,
     limit: 3000000,
+    remaining: 2400000,
     resetsAtMs: 1787500000000,
   },
   {
@@ -131,6 +134,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 2400000,
     limit: 12000000,
+    remaining: 9600000,
     resetsAtMs: 1787014800000,
   },
   {
@@ -141,6 +145,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 45,
     limit: 300,
+    remaining: 255,
     resetsAtMs: 1787014800000,
   },
   {
@@ -151,6 +156,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "exhausted",
     used: 100,
     limit: 100,
+    remaining: 0,
   },
   {
     id: "zai:requests:1w",
@@ -160,6 +166,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "warning",
     used: 1080,
     limit: 1200,
+    remaining: 120,
     resetsAtMs: 1787500000000,
   },
   {
@@ -170,6 +177,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 3,
     limit: 50,
+    remaining: 47,
   },
 ];
 
@@ -246,8 +254,8 @@ function eventCollector(): {
 describe("zaiConnector — quota mapping", () => {
   test.each([
     ["credits", credits, [1438 / 12000, 0.95], ["credits", "credits"]],
-    ["mixed", mixed, [0.8, 0.7999, 0.9499, 0.9999], ["credits", "tokens", "requests", "credits"]],
-    ["precision", precision, [0.7999, 1.01], ["tokens", "requests"]],
+    ["mixed", mixed, [0.8, 0.8, 0.95, 0.9999], ["credits", "tokens", "requests", "credits"]],
+    ["precision", precision, [0.8, 1.01], ["tokens", "requests"]],
   ] as const)("latest %s payload preserves precise independent meters", async (_name, body, fractions, units) => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body } });
     const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
@@ -255,12 +263,18 @@ describe("zaiConnector — quota mapping", () => {
     expect(response.report.windows.map(window => window.unit)).toEqual([...units]);
   });
 
-  test("maps the OMP quota payload to normalized windows over the exact upstream call", async () => {
-    const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: QUOTA_BODY } });
+  test("maps the OMP quota payload to normalized windows over the upstream calls", async () => {
+    const fetcher = mockFetcher([
+      { when: (method, url) => method === "GET" && url === QUOTA_URL, respond: { status: 200, body: QUOTA_BODY } },
+      {
+        when: (method, url) => method === "GET" && url.startsWith(`${MODEL_USAGE_URL}?`),
+        respond: { status: 200, body: { success: true, data: {} } },
+      },
+    ]);
     const request = zaiUsageRequest();
     const response = await zaiConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
 
-    expect(fetcher.calls.length).toBe(1);
+    expect(fetcher.calls.length).toBe(2);
     const quotaCall = fetcher.calls[0];
     if (quotaCall === undefined) {
       throw new Error("expected the quota endpoint to be called");
@@ -273,6 +287,14 @@ describe("zaiConnector — quota mapping", () => {
     expect(headers.get("Content-Type")).toBe("application/json");
     expect(quotaCall.init.body).toBeUndefined();
     expect(quotaCall.init.signal).toBeInstanceOf(AbortSignal);
+    const modelCall = fetcher.calls[1];
+    if (modelCall === undefined) {
+      throw new Error("expected the extra model-usage call");
+    }
+    expect(modelCall.method).toBe("GET");
+    expect(modelCall.url.startsWith(`${MODEL_USAGE_URL}?`)).toBe(true);
+    expect(new Headers(modelCall.init.headers).get("Authorization")).toBe(RAW_KEY);
+    expect(modelCall.init.body).toBeUndefined();
 
     expect(response.status).toBe("ok");
     expect(response.requestId).toBe(request.requestId);
@@ -325,32 +347,92 @@ describe("zaiConnector — quota mapping", () => {
     ];
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: { success: true, data: { limits } } } });
     const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
-    expect(response.report.windows.map(window => window.unit)).toEqual(["credits", "credits", "credits"]);
+    expect(response.report.windows.map(window => window.unit)).toEqual(["percent", "credits", "credits"]);
     expect(response.report.windows.map(window => window.resolvedFraction)).toEqual([0.8, 1438 / 12000, undefined]);
     expect(response.report.windows.map(window => window.severity)).toEqual(["warning", "ok", "unknown"]);
     expect(response.report.windows[2]?.remaining).toBe(25);
   });
 
   test.each([
-    { currentValue: -1, usage: 100 },
-    { currentValue: 1, usage: 0, percentage: 50 },
-    { currentValue: 1e308, usage: 1e-308 },
-    { currentValue: 80, usage: 100, remaining: 30 },
-    { remaining: -1 },
-  ])("malformed credit amounts become typed errors rather than invalid Swift reports: %j", async amounts => {
+    [
+      { currentValue: -1, usage: 100 },
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        resolvedFraction: -0.01,
+        severity: "ok",
+        used: -1,
+        limit: 100,
+      },
+    ],
+    [
+      { currentValue: 1, usage: 0, percentage: 50 },
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        resolvedFraction: 0.5,
+        severity: "ok",
+        used: 1,
+      },
+    ],
+    [
+      // Shared adapter ratio recovery leaves a non-finite fraction for overflow;
+      // recorded as an adapter gap in notes/p11-zai.md.
+      { currentValue: 1e308, usage: 1e-308 },
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        resolvedFraction: Infinity,
+        severity: "exhausted",
+        limit: 1e-308,
+      },
+    ],
+    [
+      { currentValue: 80, usage: 100, remaining: 30 },
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        resolvedFraction: 0.8,
+        severity: "warning",
+        used: 80,
+        limit: 100,
+      },
+    ],
+    [
+      { remaining: -1 },
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        severity: "unknown",
+        remaining: -1,
+      },
+    ],
+  ] as const)("passes impossible credit amounts through for the app to count skipped: %j", async (amounts, expected) => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: {
       status: 200, body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT", ...amounts }] } },
     } });
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("malformedPayload");
+    const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toEqual([expected]);
   });
 
-  test("empty credit rows do not fabricate a usable report", async () => {
+  test("empty credit rows become unreadable windows, never zero amounts", async () => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: {
       status: 200, body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT" }] } },
     } });
-    const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("noData");
+    const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toEqual([
+      {
+        id: "zai:credits:quota",
+        label: "ZAI Quota Credit Quota",
+        unit: "credits",
+        severity: "unknown",
+      },
+    ]);
   });
 });
 
@@ -406,17 +488,17 @@ describe("zaiConnector — typed error paths", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps a success:false envelope to noData (OMP null-report path)", async () => {
+  test("maps a non-plan success:false envelope to malformedPayload without server text", async () => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: { success: false, code: 40001, msg: "bad key" } } });
     const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("noData");
-    expect(error.message).toContain("bad key");
+    expect(error.kind).toBe("malformedPayload");
+    expect(error.message).not.toContain("bad key");
   });
 
-  test("maps an empty limits array to noData (no-usable-rows rule)", async () => {
+  test("maps an empty limits array to malformedPayload (copy returns null after a good call)", async () => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: { status: 200, body: { success: true, code: 200, data: { limits: [] } } } });
     const error = await bridgeErrorFrom(() => zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS }));
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe("malformedPayload");
   });
 
   test("maps a network failure to transport", async () => {

@@ -39,6 +39,7 @@ export function upstreamRoutes(scenario: Scenario, now: number): Record<string, 
     ...(scenario === "zai-mixed" ? {
       "POST https://api.z.ai/api/coding/paas/v4/chat/completions": {},
       "GET https://api.z.ai/api/monitor/usage/quota/limit": zai,
+      "GET https://api.z.ai/api/monitor/usage/model-usage?*": { success: true, data: {} },
     } : {}),
     ...(scenario === "cursor-used" ? {
       "GET https://api2.cursor.sh/auth/usage": { coreRequests: { numRequests: 42.5, maxRequestUsage: null } },

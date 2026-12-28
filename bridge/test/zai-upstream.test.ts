@@ -54,7 +54,6 @@ async function bridgeErrorFrom(action: () => Promise<unknown>): Promise<BridgeEr
 
 describe("zai upstream answers after the switch", () => {
   test("preserves Z.AI token quota windows instead of treating them as separate accounts", async () => {
-    const warnings: string[] = [];
     const response = await readLimits([
       {
         type: "TIME_LIMIT",
@@ -95,7 +94,6 @@ describe("zai upstream answers after the switch", () => {
         resetsAtMs: 1783165208993,
       },
     ]);
-    expect(warnings).toEqual([]);
     expectNoModelFields(response);
   });
 
@@ -390,7 +388,6 @@ describe("zai upstream connector errors and multi-call answers", () => {
   });
 
   test("maps a refused login on the quota call to authRequired without the key", async () => {
-    const fetcher = quotaFetcher({});
     const refused = mockFetcher([
       {
         when: (method, url) => method === "GET" && url === QUOTA_URL,
@@ -402,7 +399,7 @@ describe("zai upstream connector errors and multi-call answers", () => {
     );
     expect(error.kind).toBe("authRequired");
     expect(error.message).not.toContain(API_KEY);
-    expect(fetcher.calls).toHaveLength(0);
+    expect(refused.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
   });
 
   test("maps 429 with Retry-After to rateLimited with retryAfterMs", async () => {
