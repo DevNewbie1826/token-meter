@@ -23,6 +23,7 @@
  * user message, max_tokens 1, temperature 0, 15s timeout) before the
  * credential is returned.
  */
+import type { UpstreamReader } from "#upstream/usage";
 import { minimaxCodeUsageProvider } from "#upstream/usage/minimax-code";
 import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
@@ -72,9 +73,10 @@ const STATUS_PROBLEMS = new Map<number, BridgeErrorKind>([
   [2049, "authRequired"],
   // Not a key of this plan.
   [2057, "authRequired"],
-  // For this address also: no active subscription.
-  [2062, "noData"],
 ]);
+/** A rate limit of the plan; at this address also: no active subscription. */
+const PLAN_STATUS = 2062;
+const WINDOWS = ["interval", "weekly"] as const;
 
 /** The reader leaves out a model that is not in the plan: both windows unlimited, with zero totals. */
 function isUnavailableBucket(value: unknown): boolean {
@@ -85,13 +87,44 @@ function isUnavailableBucket(value: unknown): boolean {
     && finiteNumber(value["current_weekly_status"]) === 3;
 }
 
+/** A named model of which nothing can be shown: the service gives counts, but no percentage and no state. */
+function saysNothing(value: unknown): boolean {
+  return isRecord(value) && typeof value["model_name"] === "string" && WINDOWS.every((name) =>
+    finiteNumber(value[`current_${name}_remaining_percent`]) === undefined
+      && ![2, 3].includes(finiteNumber(value[`current_${name}_status`]) ?? 0));
+}
+
+/** Upstream leaves out a window without a limit when it has no percentage. Nothing of it is used. */
+function withUnlimited(value: unknown): unknown {
+  if (!isRecord(value) || isUnavailableBucket(value)) return value;
+  const unlimited = WINDOWS.filter((name) => finiteNumber(value[`current_${name}_status`]) === 3
+    && finiteNumber(value[`current_${name}_remaining_percent`]) === undefined);
+  return { ...value, ...Object.fromEntries(unlimited.map((name) => [`current_${name}_remaining_percent`, 100])) };
+}
+
+const reader: UpstreamReader = {
+  id: minimaxCodeUsageProvider.id,
+  fetchUsage: (params, context) => minimaxCodeUsageProvider.fetchUsage(params, {
+    fetch: async (target, init) => {
+      const response = await context.fetch(target, init);
+      const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
+      return isRecord(answer) && Array.isArray(answer["model_remains"])
+        ? Response.json({ ...answer, model_remains: answer["model_remains"].map(withUnlimited) }) : response;
+    },
+  }),
+};
+
+function statusOf(answer: unknown): number | undefined {
+  return isRecord(answer) && isRecord(answer["base_resp"]) ? finiteNumber(answer["base_resp"]["status_code"]) : undefined;
+}
+
 function quotaProblem(answer: unknown): BridgeErrorKind | undefined {
-  if (!isRecord(answer) || !isRecord(answer["base_resp"])) return undefined;
-  const status = finiteNumber(answer["base_resp"]["status_code"]);
+  if (!isRecord(answer)) return undefined;
+  const status = statusOf(answer);
   if (status === undefined) return undefined;
   if (status !== 0) return STATUS_PROBLEMS.get(status) ?? "upstreamError";
   const remains = answer["model_remains"];
-  return Array.isArray(remains) && remains.every(isUnavailableBucket) ? "noData" : undefined;
+  return Array.isArray(remains) && remains.every((value) => isUnavailableBucket(value) || saysNothing(value)) ? "noData" : undefined;
 }
 
 function throwIfLoginCancelled(signal: AbortSignal): void {
@@ -103,16 +136,23 @@ function throwIfLoginCancelled(signal: AbortSignal): void {
 export const minimaxCodeConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
-  fetchUsage({ request, fetcher, nowMs }) {
-    return fetchUpstreamUsage({
-      reader: minimaxCodeUsageProvider,
+  async fetchUsage({ request, fetcher, nowMs }) {
+    let status: number | undefined;
+    return await fetchUpstreamUsage({
+      reader,
       request,
       fetcher,
       nowMs,
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "MiniMax Token Plan remains",
-      limitCall: () => ({ limit: "quota", problem: quotaProblem }),
+      limitCall: () => ({ limit: "quota", problem: (answer) => {
+        status = statusOf(answer);
+        return quotaProblem(answer);
+      } }),
+    }).catch((error: unknown) => {
+      if (status !== PLAN_STATUS) throw error;
+      throw new BridgeError("upstreamError", "MiniMax 요청 한도에 도달했거나 이용 중인 요금제가 없습니다. 구독 상태를 확인해 주세요.");
     });
   },
 };

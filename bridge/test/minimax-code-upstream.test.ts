@@ -197,7 +197,7 @@ describe("MiniMax upstream answer conformance", () => {
     ["an invalid key", "authRequired", { base_resp: { status_code: 2049, status_msg: "invalid api key" } }],
     ["a key of another plan", "authRequired", { base_resp: { status_code: 2057, status_msg: "not token plan token" } }],
     ["a rate limit", "rateLimited", { base_resp: { status_code: 1002, status_msg: "rate limit" } }],
-    ["no active subscription", "noData", { base_resp: { status_code: 2062, status_msg: "M Plan rate limit reached" } }],
+    ["a plan that is limited or not active", "upstreamError", { base_resp: { status_code: 2062, status_msg: "M Plan rate limit reached" } }],
     ["trouble of the service", "upstreamError", { base_resp: { status_code: 1000, status_msg: "unknown error" } }],
     ["a code we do not know", "upstreamError", { base_resp: { status_code: 9999, status_msg: "new" } }],
     ["an empty model_remains list", "noData", { model_remains: [], base_resp: { status_code: 0 } }],
@@ -328,7 +328,7 @@ describe("MiniMax upstream answer conformance", () => {
     });
   });
 
-  test("skips a status 3 window without a percentage instead of showing zero", async () => {
+  test("shows a window without a limit, with nothing used, also without a percentage", async () => {
     const fetcher = mockFetcher({
       [`GET ${REMAINS_URL}`]: {
         status: 200,
@@ -341,7 +341,14 @@ describe("MiniMax upstream answer conformance", () => {
       },
     });
     const response = await runFetch(fetcher);
-    expect(response.report.windows.map((window) => window.id)).toEqual(["general:7d"]);
+    expect(response.report.windows.map(({ id, used }) => [id, used])).toEqual([["general:4h", 0], ["general:7d", expect.any(Number)]]);
+  });
+
+  test("tells the person what the service means by 2062", async () => {
+    const fetcher = mockFetcher({ [`GET ${REMAINS_URL}`]: { status: 200, body: { base_resp: { status_code: 2062, status_msg: "private text" } } } });
+    const error = await bridgeErrorFrom(() => runFetch(fetcher));
+    expect(error.message).toContain("구독 상태를 확인해 주세요");
+    expect(error.message).not.toContain("private text");
   });
 
   test("maps 403 to permissionDenied without leaking the key", async () => {
