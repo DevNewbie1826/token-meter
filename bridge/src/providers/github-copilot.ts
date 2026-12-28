@@ -16,14 +16,16 @@
 
 import type { ProviderDefinition } from "./definition";
 import { scheduler } from "node:timers/promises";
+import type { UpstreamReader } from "#upstream/usage";
 import { githubCopilotUsageProvider } from "#upstream/usage/github-copilot";
 import { verificationUriWithUserCode } from "../auth/device";
 import { fetchUpstreamUsage } from "../connectors/upstream";
-import { callProviderHttp, statusError } from "../connectors/provider-http";
+import type { LimitCall } from "../connectors/upstream";
+import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
-import type { BridgeRequest, OAuthCredential } from "../protocol";
+import type { BridgeCredential, BridgeRequest, OAuthCredential } from "../protocol";
 
 const PROVIDER_ID = "github-copilot";
 const CONNECTOR_VERSION = "github-copilot-1";
@@ -63,57 +65,31 @@ export type GitHubCopilotLoginDeps = {
 
 const ENDPOINT_LABEL = "GitHub Copilot usage";
 
-function isLoginLookup(url: string): boolean {
-  return url.endsWith("/user") && !url.endsWith("/copilot_internal/user");
-}
-
-/** Billing serves the limit; the internal quota endpoint stands in when billing fails; `/user` is extra. */
-function copilotLimitCall(url: string): { readonly limit: string; readonly insteadOf?: string } | undefined {
-  if (isLoginLookup(url)) return undefined;
-  if (url.endsWith("/copilot_internal/user")) return { limit: "internal", insteadOf: "billing" };
-  return { limit: "billing" };
-}
-
 /**
- * The connection treats `/user` as an extra call that never decides. The reader
- * still refuses a login only when every attempted call was refused, so a
- * non-auth `/user` failure keeps an internal 401 transient. Record only that.
+ * An API key needs the login name for the billing address, so the lookup
+ * belongs to that limit. With an OAuth login it only names the account.
  */
-function loginLookupGuard(fetcher: Fetcher): {
-  readonly fetcher: Fetcher;
-  readonly nonAuthFailure: () => BridgeError | undefined;
-} {
-  let failure: BridgeError | undefined;
-  const wrapped: Fetcher = async (url, init) => {
-    if (!isLoginLookup(url)) return await fetcher(url, init);
-    let response: Response;
-    try {
-      response = await fetcher(url, init);
-    } catch (error) {
-      const name = error instanceof Error ? error.name : "";
-      failure = name === "AbortError" || name === "TimeoutError"
-        ? new BridgeError("timeout", `${ENDPOINT_LABEL} request timed out`)
-        : new BridgeError("transport", `network failure contacting ${ENDPOINT_LABEL}`);
-      throw error;
-    }
-    if (!response.ok) {
-      if (response.status !== 401 && response.status !== 403) {
-        failure = statusError(response, ENDPOINT_LABEL);
-      }
-      return response;
-    }
-    try {
-      const body: unknown = await response.clone().json();
-      if (!isRecord(body) || typeof body["login"] !== "string") {
-        failure = new BridgeError("malformedPayload", `${ENDPOINT_LABEL} returned an invalid login answer`);
-      }
-    } catch {
-      failure = new BridgeError("malformedPayload", `${ENDPOINT_LABEL} returned a non-JSON body`);
-    }
-    return response;
+function limitCallFor(kind: BridgeCredential["kind"]): (url: string) => LimitCall | undefined {
+  return (url) => {
+    if (url.endsWith("/copilot_internal/user")) return { limit: "internal", insteadOf: "billing" };
+    if (!url.endsWith("/user")) return { limit: "billing" };
+    return kind === "oauth" ? undefined : {
+      limit: "billing",
+      problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
+    };
   };
-  return { fetcher: wrapped, nonAuthFailure: () => failure };
 }
+
+/** Upstream lists an unlimited quota as a row without amounts. There is no limit to show. */
+const reader: UpstreamReader = {
+  id: githubCopilotUsageProvider.id,
+  async fetchUsage(params, context) {
+    const report = await githubCopilotUsageProvider.fetchUsage(params, context);
+    return report && {
+      limits: report.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined),
+    };
+  },
+};
 
 function oauthRequest(request: BridgeRequest, credential: OAuthCredential): {
   readonly request: BridgeRequest;
@@ -146,30 +122,17 @@ export const githubCopilotConnector: ConnectorModule = {
       throw new BridgeError("missingCredential", "github-copilot usage requires a credential");
     }
     const oauth = credential.kind === "oauth" ? oauthRequest(input.request, credential) : undefined;
-    const guard = loginLookupGuard(input.fetcher);
-    try {
-      return await fetchUpstreamUsage({
-        reader: githubCopilotUsageProvider,
-        request: oauth?.request ?? input.request,
-        fetcher: guard.fetcher,
-        nowMs: input.nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        sourceKind: "privateApi",
-        endpointLabel: ENDPOINT_LABEL,
-        ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
-        limitCall: copilotLimitCall,
-      });
-    } catch (error) {
-      const extra = guard.nonAuthFailure();
-      if (
-        extra !== undefined &&
-        error instanceof BridgeError &&
-        (error.kind === "authRequired" || error.kind === "permissionDenied")
-      ) {
-        throw extra;
-      }
-      throw error;
-    }
+    return await fetchUpstreamUsage({
+      reader,
+      request: oauth?.request ?? input.request,
+      fetcher: input.fetcher,
+      nowMs: input.nowMs,
+      connectorVersion: CONNECTOR_VERSION,
+      sourceKind: "privateApi",
+      endpointLabel: ENDPOINT_LABEL,
+      ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
+      limitCall: limitCallFor(credential.kind),
+    });
   },
 };
 

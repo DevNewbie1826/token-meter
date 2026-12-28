@@ -410,7 +410,7 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
     expect(JSON.stringify(response)).not.toContain("gho_oauth_access_unit");
   });
 
-  test("marks unlimited premium as unreadable and uses closed-wire bands", async () => {
+  test("omits unlimited premium and uses closed-wire bands", async () => {
     const fetcher = mockFetcher({
       [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
       [`GET ${QUOTA_URL}`]: {
@@ -458,16 +458,8 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
       fetcher,
       nowMs: NOW_MS,
     });
-    // Upstream keeps the unlimited premium row without an amount; the app
-    // counts such a row as skipped, never as 0.
-    const premium = response.report.windows.find((window) => window.id === "copilot:premium");
-    expect(premium).toEqual({
-      id: "copilot:premium",
-      label: "Premium Requests",
-      unit: "requests",
-      severity: "unknown",
-      resetsAtMs: Date.parse("2026-09-01T00:00:00Z"),
-    });
+    // A row without an amount would be counted as a limit that could not be read.
+    expect(response.report.windows.map((window) => window.id)).toEqual(["copilot:chat", "copilot:completions"]);
     // 97% used -> critical; 100% used -> exhausted.
     const completions = response.report.windows.find((window) => window.id === "copilot:completions");
     expect(completions?.severity).toBe("critical");
@@ -476,20 +468,16 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
     expect(chat?.resolvedFraction).toBe(1);
   });
 
-  test("reports an unlimited-only quota as an unreadable skipped row, never zero", async () => {
+  test("reports an unlimited-only quota as noData", async () => {
     const fetcher = mockFetcher({
       [`GET ${QUOTA_URL}`]: { status: 200, body: { quota_snapshots: {
         premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
       } } },
       [`GET ${USER_URL}`]: { status: 200, body: { login: "octocat" } },
     });
-    const response = await githubCopilotConnector.fetchUsage({
+    await expect(githubCopilotConnector.fetchUsage({
       request: usageRequest({ credential: oauthCredential() }), fetcher, nowMs: NOW_MS,
-    });
-    expect(response.status).toBe("ok");
-    expect(response.report.windows).toEqual([
-      { id: "copilot:premium", label: "Premium Requests", unit: "requests", severity: "unknown" },
-    ]);
+    })).rejects.toMatchObject({ kind: "noData" });
   });
 
   test("derives the enterprise API base URL from the credential identity", async () => {
