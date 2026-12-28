@@ -44,6 +44,22 @@ DATA_BEFORE="$(fingerprint_data_dir)"
 # Stage and verify the new bundle before moving the installed app.
 stage_bundle "$NEW_BUNDLE"
 
+# Installing the bundle that is already in place must not rotate the kept
+# previous bundle out for a duplicate copy.
+if [[ -d "$CURRENT_APP" ]] && bundles_identical "$STAGE_ROOT/$APP_NAME" "$CURRENT_APP"; then
+  rm -rf "${STAGE_ROOT:?}"
+  verify_bundle_integrity "$CURRENT_APP"
+  assert_data_unchanged "$DATA_BEFORE"
+  swap_log "already installed $APP_NAME ($(describe_app "$CURRENT_APP"))"
+  if [[ -d "$BACKUP_APP" ]]; then
+    swap_log "kept previous bundle at $BACKUP_APP ($(describe_app "$BACKUP_APP"))"
+  else
+    swap_log "no previous bundle existed; nothing to keep"
+  fi
+  swap_log "PASS: app unchanged, accounts kept"
+  exit 0
+fi
+
 if [[ -d "$CURRENT_APP" ]]; then
   mkdir -p "$SWAP_OLD_ROOT"
   mv "$CURRENT_APP" "$SWAP_OLD_APP"

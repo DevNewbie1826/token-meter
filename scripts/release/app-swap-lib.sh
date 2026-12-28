@@ -113,6 +113,37 @@ copy_bundle() {
   fi
 }
 
+# True when two bundle folders hold the same entries, symlink targets and file
+# contents. Used to notice that the requested bundle is already installed.
+bundles_identical() {
+  python3 - "$1" "$2" <<'PY'
+import hashlib, os, sys
+
+def tree(root):
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        for name in dirnames + filenames:
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root)
+            if os.path.islink(path):
+                entries.append(("L", rel, os.readlink(path)))
+            elif os.path.isdir(path):
+                entries.append(("D", rel))
+            else:
+                digest = hashlib.sha256()
+                with open(path, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        digest.update(chunk)
+                entries.append(("F", rel, digest.hexdigest()))
+    entries.sort()
+    return entries
+
+sys.exit(0 if tree(sys.argv[1]) == tree(sys.argv[2]) else 1)
+PY
+}
+
 verify_bundle_integrity() {
   local bundle="$1"
   local output
