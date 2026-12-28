@@ -111,6 +111,16 @@ final class ManagementWindowPresenterTests: XCTestCase {
         XCTAssertEqual(window.frame.origin, NSPoint(x: 2_080, y: 200))
     }
 
+    func testTheRealWindowHasTheSizeOfItsContentBeforeItIsPlaced() throws {
+        let content = AnyView(Color.clear.frame(width: 640, height: 600))
+
+        let window = try XCTUnwrap(
+            ManagementWindowPresenter.makeAppKitWindow(content: content) as? NSWindow)
+
+        XCTAssertEqual(
+            window.contentRect(forFrameRect: window.frame).size, NSSize(width: 640, height: 600))
+    }
+
     func testTheTitleBarStaysReachableOnALowDisplay() {
         XCTAssertEqual(
             ManagementWindowPresenter.origin(
