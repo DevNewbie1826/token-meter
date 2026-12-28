@@ -160,6 +160,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
         // Ending the helpers can take seconds; the user must see at once that
         // the app is going.
         sender.windows.forEach { $0.orderOut(nil) }
+        model.beginQuitting()
         Task {
             await model.endOpenOperations()
             finishQuitting(sender)
@@ -418,7 +419,7 @@ final class TokenMeterViewModel: ObservableObject {
     private var activeLogins: [String: ActiveLogin] = [:]
     private var openFetches: [UUID: Task<UsageResponse, Never>] = [:]
     private var openOperations = 0
-    private var isQuitting = false
+    private(set) var isQuitting = false
 
     init(
         credentialStore: CredentialStoreProtocol? = nil,
@@ -720,14 +721,19 @@ final class TokenMeterViewModel: ObservableObject {
 
     var hasOpenOperations: Bool { openOperations > 0 }
 
-    /// Ends every helper and waits until the answers they had already given
-    /// are stored. A helper is ended by force after half a second, so the
-    /// limit of five seconds is only for the case that this fails.
-    func endOpenOperations() async {
+    /// From here on nothing new starts, and every helper is asked to end.
+    func beginQuitting() {
         isQuitting = true
         stopAutomaticRefresh()
         activeLogins.values.forEach { $0.session.cancel() }
         openFetches.values.forEach { $0.cancel() }
+    }
+
+    /// Waits until the answers the helpers had already given are stored. A
+    /// helper is ended by force after half a second, so the limit of five
+    /// seconds is only for the case that this fails.
+    func endOpenOperations() async {
+        beginQuitting()
         for _ in 0..<250 where hasOpenOperations {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -829,7 +835,7 @@ final class TokenMeterViewModel: ObservableObject {
 
         let eventTask = Task { [weak self] in
             for await event in session.events {
-                guard let self,
+                guard let self, !self.isQuitting,
                       self.activeLogins[provider.id]?.token == token else { return }
                 self.handle(event: event, providerId: provider.id, method: method)
             }
@@ -840,24 +846,32 @@ final class TokenMeterViewModel: ObservableObject {
         guard let active = activeLogins[provider.id], active.token == token else { return nil }
         activeLogins.removeValue(forKey: provider.id)
         // Before the first usage fetch, which may take much longer.
-        if active.openedBrowser, !active.cancelled { onBrowserLoginEnded?() }
+        if active.openedBrowser, !active.cancelled, !isQuitting { onBrowserLoginEnded?() }
 
         let previous = authenticationProgress[provider.id]
-        switch result {
-        case .failure(let error):
+        if active.cancelled {
+            // The user asked to stop: an answer that still came is not used,
+            // and a reaped helper's timeout is not an authentication failure.
             authenticationProgress[provider.id] = ProviderAuthenticationProgress(
                 method: method,
-                statusText: active.cancelled ? "취소됨" : errorText(error),
+                statusText: "취소됨",
                 code: previous?.code,
                 verificationURL: previous?.verificationURL,
                 isActive: false,
                 prompt: nil
             )
-            if active.cancelled {
-                // The user asked to stop; a reaped helper's timeout is not
-                // an authentication failure.
-                return nil
-            }
+            return nil
+        }
+        switch result {
+        case .failure(let error):
+            authenticationProgress[provider.id] = ProviderAuthenticationProgress(
+                method: method,
+                statusText: errorText(error),
+                code: previous?.code,
+                verificationURL: previous?.verificationURL,
+                isActive: false,
+                prompt: nil
+            )
             failAuthentication(providerId: provider.id, error: error)
             return nil
         case .success(let success):

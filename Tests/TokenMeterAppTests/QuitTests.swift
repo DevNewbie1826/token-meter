@@ -90,6 +90,7 @@ final class QuitTests: XCTestCase {
 
         XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
 
+        XCTAssertTrue(model.isQuitting, "from this moment nothing new starts")
         await fulfillment(of: [finished], timeout: 10)
         await login.value
         XCTAssertEqual(returns, 0)
