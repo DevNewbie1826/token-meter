@@ -350,9 +350,12 @@ async function fetchCodexUpstreamUsage(input: {
   const accountId = identity?.["accountId"];
   const email = identity?.["email"];
   const baseUrl = identity?.["baseUrl"];
+  // Upstream normalizeEmail throws on a truthy non-string email claim in the
+  // access token; the connection drops metadata, so an explicit email (empty
+  // when unknown) prevents that lookup without changing the wire output.
   const credentialFields: Partial<UpstreamCredential> = {
     ...(accountId !== undefined && accountId !== "" ? { accountId } : {}),
-    ...(email !== undefined && email !== "" ? { email } : {}),
+    email: email !== undefined && email !== "" ? email : "",
   };
   const capture = codexReaderWithResetCredits();
   const upstreamRequest: BridgeRequest = { ...request, credential };
@@ -364,9 +367,9 @@ async function fetchCodexUpstreamUsage(input: {
     connectorVersion: CONNECTOR_VERSION,
     sourceKind: "privateApi",
     endpointLabel: "OpenAI Codex usage endpoint",
-    ...(Object.keys(credentialFields).length === 0 ? {} : { credentialFields }),
+    credentialFields,
     ...(baseUrl !== undefined ? { baseUrl } : {}),
-    carriesLimits: (url) => url.endsWith("/wham/usage"),
+    limitCall: (url) => (url.endsWith("/wham/usage") ? { limit: "usage" } : undefined),
   });
   return { response, resetCredits: capture.resetCredits() };
 }
