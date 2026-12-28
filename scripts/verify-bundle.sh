@@ -192,10 +192,12 @@ REGISTRY_VERSION_EXPECTED="1.2.0"
 REGISTRY_BUNDLE="$ROOT/Contents/Resources/token-meter_TokenMeterCore.bundle"
 REGISTRY_RESOURCE=""
 if [[ -d "$REGISTRY_BUNDLE" ]]; then
-  REGISTRY_RESOURCE="$(find "$REGISTRY_BUNDLE" -name provider-capabilities.json -type f 2>/dev/null | head -n 1)"
+  REGISTRY_RESOURCE="$(find "$REGISTRY_BUNDLE" -name provider-capabilities.json -type f 2>/dev/null)"
 fi
 if [[ -z "$REGISTRY_RESOURCE" ]]; then
   fail "packaged provider registry resource (provider-capabilities.json) is missing from the bundle"
+elif [[ "$REGISTRY_RESOURCE" == *$'\n'* ]]; then
+  fail "more than one provider-capabilities.json in the bundle"
 elif [[ ! -x "$BRIDGE_BINARY" ]]; then
   fail "cannot cross-check the registry resource: bundled bridge helper is unavailable"
 else

@@ -37,6 +37,12 @@ TMP="$BUILD_DIR/build-all.tmp"
 
 log() { printf '[build-all] %s\n' "$*"; }
 die() { printf '[build-all] FAIL: %s\n' "$*" >&2; exit 1; }
+# Where the file lies inside the bundle depends on SwiftPM's build system.
+require_one_registry() {
+  local count
+  count="$({ find "$1/" -name provider-capabilities.json -type f 2>/dev/null || true; } | wc -l | tr -d ' ')"
+  [[ "$count" == "1" ]] || die "expected exactly one provider-capabilities.json in $1, found $count"
+}
 
 # Fail before doing any build work when the bundle prerequisites are absent.
 [[ -f "$VERSION_FILE" ]] || die "version file is missing: $VERSION_FILE"
@@ -84,14 +90,14 @@ log "building Swift release executable"
 swift build -c release -Xswiftc -warnings-as-errors >/dev/null
 [[ -x .build/release/TokenMeterApp ]] || die "Swift release binary did not build"
 [[ -d "$REGISTRY_BUNDLE" ]] || die "Swift registry resource bundle did not build: $REGISTRY_BUNDLE"
-[[ -f "$REGISTRY_BUNDLE/provider-capabilities.json" ]] || die "registry resource provider-capabilities.json missing from $REGISTRY_BUNDLE"
+require_one_registry "$REGISTRY_BUNDLE"
 
 if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
   log "building compile-time-isolated Swift QA executable"
   rm -rf "${QA_BUILD_PATH:?}"
   swift build --build-path "$QA_BUILD_PATH" -c release -Xswiftc -DTOKEN_METER_QA -Xswiftc -warnings-as-errors >/dev/null
   [[ -x "$QA_BUILD_PATH/release/TokenMeterApp" ]] || die "Swift QA binary did not build"
-  [[ -f "$QA_REGISTRY_BUNDLE/provider-capabilities.json" ]] || die "QA registry resource missing"
+  require_one_registry "$QA_REGISTRY_BUNDLE"
 fi
 
 # ------------------------------------------------------------- assemble ----
