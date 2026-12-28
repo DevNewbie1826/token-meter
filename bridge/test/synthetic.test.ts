@@ -133,13 +133,12 @@ describe("syntheticConnector", () => {
     expect(onlyWeekly.report.windows.map((window) => window.id)).toEqual(["synthetic:usd:7d"]);
   });
 
-  test("marks the 5h window exhausted when limited is true", async () => {
-    const response = await fetchUsage(
-      quotasFetcher({
-        rollingFiveHourLimit: { ...FULL_FIXTURE.rollingFiveHourLimit, remaining: 0, limited: true },
-      }),
-    );
-    expect(response.report.windows[0]?.severity).toBe("exhausted");
+  test("reads dollars with thousands separators, and never a part of an amount", async () => {
+    const credits = async (maxCredits: string) => (await fetchUsage(quotasFetcher({
+      weeklyTokenLimit: { maxCredits, remainingCredits: "$1,800.00", percentRemaining: 75 },
+    }))).report.windows[0];
+    expect(await credits("$2,400.00")).toMatchObject({ used: 600, limit: 2400, resolvedFraction: 0.25 });
+    expect((await credits("$24abc"))?.limit).toBeUndefined();
   });
 
   test("rejects the wrong provider and a missing credential", async () => {
@@ -282,7 +281,9 @@ describe("Synthetic wire conformance", () => {
     const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: { max: 100 } }));
     expect(response.report.windows[0]).toMatchObject({ limit: 100, severity: "unknown" });
   });
-  test.each([{ remaining: -1, max: 100 }, { remaining: 101, max: 100 }, { remaining: 0, max: 0 }])("rejects contradictory rolling amounts %j", async row => {
-    await expect(fetchUsage(quotasFetcher({ rollingFiveHourLimit: row }))).rejects.toMatchObject({ kind: "malformedPayload" });
+  test.each([{ remaining: -1, max: 100 }, { remaining: 101, max: 100 }, { remaining: 0, max: 0 }])("leaves contradictory rolling amounts %j for the app to refuse", async row => {
+    const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: row }));
+    expect(response.report.windows).toHaveLength(1);
+    expect(response.report.windows[0]).toMatchObject({ remaining: row.remaining, limit: row.max, severity: "unknown" });
   });
 });

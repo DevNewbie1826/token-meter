@@ -1,10 +1,19 @@
 /**
- * MiniMax Token Plan (international) provider, hand-ported from
+ * MiniMax Token Plan (international) provider.
+ *
+ * Usage is the unchanged upstream reader packages/ai/src/usage/minimax-code.ts
+ * at the pin in bridge/upstream/pin.json, connected through the shared adapter
+ * in ../connectors/upstream.ts: GET https://api.minimax.io/v1/token_plan/remains
+ * with Bearer auth, where `base_resp.status_code` is the real success signal
+ * (MiniMax answers HTTP 200 even for rejected credentials). Our wire has no
+ * configured base URL for this provider, so the reader uses its international
+ * default host. Upstream notes, window durationMs, scope and metadata have no
+ * TokenMeter/1.3.0 field and are dropped by the connection.
+ *
+ * Login and key validation stay our hand translation of
  *   packages/ai/src/registry/oauth/minimax-code.ts
  *   packages/ai/src/registry/api-key-login.ts
  *   packages/ai/src/registry/api-key-validation.ts
- *   packages/ai/src/usage/minimax-code.ts
- *   packages/ai/src/usage/shared.ts
  * @ 8500092296621a6826b7136e840f8a59ea338958.
  *
  * Auth is not OAuth: open the Token Plan subscribe page and paste the API
@@ -12,36 +21,26 @@
  * chat-completions probe (validateOpenAICompatibleApiKey: POST
  * https://api.minimax.io/v1/chat/completions, model MiniMax-M3, one "ping"
  * user message, max_tokens 1, temperature 0, 15s timeout) before the
- * credential is returned. Usage is GET
- * https://api.minimax.io/v1/token_plan/remains with Bearer auth. MiniMax
- * answers HTTP 200 even for rejected credentials, so `base_resp.status_code`
- * is the real success signal.
- *
- * PORT NOTE: China endpoints and a configurable base URL are out of scope for
- * this international provider. OMP limit notes, model scope, and
- * metadata.models are dropped because UsageWindow has no such fields (and
- * model-catalog keys are forbidden on the wire).
+ * credential is returned.
  */
+import type { UpstreamReader } from "#upstream/usage";
+import { minimaxCodeUsageProvider } from "#upstream/usage/minimax-code";
 import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type { BridgeSuccessResponse, UsageWindow } from "../protocol";
+import { fetchUpstreamUsage } from "../connectors/upstream";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeErrorKind } from "../protocol";
 
 const PROVIDER_ID = "minimax-code";
 const CONNECTOR_VERSION = "minimax-code-1";
 const AUTH_URL = "https://platform.minimax.io/subscribe/token-plan";
-const REMAINS_URL = "https://api.minimax.io/v1/token_plan/remains";
 /** OMP API_BASE_URL_INTL + the chat-completions path appended by validateOpenAICompatibleApiKey. */
 const VALIDATION_URL = "https://api.minimax.io/v1/chat/completions";
 /** OMP VALIDATION_MODEL in packages/ai/src/registry/oauth/minimax-code.ts. */
 const VALIDATION_MODEL = "MiniMax-M3";
 /** OMP VALIDATION_TIMEOUT_MS in packages/ai/src/registry/api-key-validation.ts. */
 const VALIDATION_TIMEOUT_MS = 15_000;
-const HOUR_MS = 60 * 60 * 1000;
-/** `current_*_status` enum: 1 normal, 2 exhausted, 3 unlimited. */
-const STATUS_EXHAUSTED = 2;
-const STATUS_UNLIMITED = 3;
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
 
@@ -50,25 +49,11 @@ export type MiniMaxLoginDeps = {
   readonly fetcher?: Fetcher;
 };
 
-type TokenPlanBucket = {
-  readonly modelName: string;
-  readonly intervalStart?: number;
-  readonly intervalEnd?: number;
-  readonly intervalRemainingPercent?: number;
-  readonly intervalTotalCount?: number;
-  readonly intervalStatus?: number;
-  readonly weeklyStart?: number;
-  readonly weeklyEnd?: number;
-  readonly weeklyRemainingPercent?: number;
-  readonly weeklyTotalCount?: number;
-  readonly weeklyStatus?: number;
-};
-
-function toNumber(value: unknown): number | undefined {
+function finiteNumber(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
   }
-  if (typeof value === "string" && value.trim()) {
+  if (typeof value === "string" && value.trim() !== "") {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) {
       return parsed;
@@ -77,143 +62,70 @@ function toNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-/** Ported from OMP usage/shared.ts: seconds or milliseconds epoch, positive only. */
-function parsePositiveTimestamp(value: unknown): number | undefined {
-  const parsed = toNumber(value);
-  if (parsed === undefined || parsed <= 0) {
-    return undefined;
-  }
-  return parsed < 1_000_000_000_000 ? parsed * 1000 : parsed;
-}
-
-function parseBucket(value: unknown): TokenPlanBucket | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  const modelName = typeof value["model_name"] === "string" ? value["model_name"].trim() : "";
-  if (modelName === "") {
-    return undefined;
-  }
-  const intervalStart = parsePositiveTimestamp(value["start_time"]);
-  const intervalEnd = parsePositiveTimestamp(value["end_time"]);
-  const intervalRemainingPercent = toNumber(value["current_interval_remaining_percent"]);
-  const intervalTotalCount = toNumber(value["current_interval_total_count"]);
-  const intervalStatus = toNumber(value["current_interval_status"]);
-  const weeklyStart = parsePositiveTimestamp(value["weekly_start_time"]);
-  const weeklyEnd = parsePositiveTimestamp(value["weekly_end_time"]);
-  const weeklyRemainingPercent = toNumber(value["current_weekly_remaining_percent"]);
-  const weeklyTotalCount = toNumber(value["current_weekly_total_count"]);
-  const weeklyStatus = toNumber(value["current_weekly_status"]);
-  return {
-    modelName,
-    ...(intervalStart !== undefined ? { intervalStart } : {}),
-    ...(intervalEnd !== undefined ? { intervalEnd } : {}),
-    ...(intervalRemainingPercent !== undefined ? { intervalRemainingPercent } : {}),
-    ...(intervalTotalCount !== undefined ? { intervalTotalCount } : {}),
-    ...(intervalStatus !== undefined ? { intervalStatus } : {}),
-    ...(weeklyStart !== undefined ? { weeklyStart } : {}),
-    ...(weeklyEnd !== undefined ? { weeklyEnd } : {}),
-    ...(weeklyRemainingPercent !== undefined ? { weeklyRemainingPercent } : {}),
-    ...(weeklyTotalCount !== undefined ? { weeklyTotalCount } : {}),
-    ...(weeklyStatus !== undefined ? { weeklyStatus } : {}),
-  };
-}
-
 /**
- * Both windows unlimited with zero totals means the model is not in the plan
- * (MiniMax-AI/cli#173). Ported from OMP `isUnavailablePlan`.
+ * MiniMax reports failures inside HTTP 200. Only these codes speak about the
+ * key, see https://platform.minimax.io/docs/api-reference/errorcode ; nearly
+ * all others ask to try again later.
  */
-function isUnavailablePlan(bucket: TokenPlanBucket): boolean {
-  return (
-    bucket.intervalTotalCount === 0 &&
-    bucket.weeklyTotalCount === 0 &&
-    bucket.intervalStatus === STATUS_UNLIMITED &&
-    bucket.weeklyStatus === STATUS_UNLIMITED
-  );
+const STATUS_PROBLEMS = new Map<number, BridgeErrorKind>([
+  [1002, "rateLimited"],
+  [1004, "authRequired"],
+  [2049, "authRequired"],
+  // Not a key of this plan.
+  [2057, "authRequired"],
+]);
+/** A rate limit of the plan; at this address also: no active subscription. */
+const PLAN_STATUS = 2062;
+const WINDOWS = ["interval", "weekly"] as const;
+
+/** The reader leaves out a model that is not in the plan: both windows unlimited, with zero totals. */
+function isUnavailableBucket(value: unknown): boolean {
+  return isRecord(value)
+    && finiteNumber(value["current_interval_total_count"]) === 0
+    && finiteNumber(value["current_weekly_total_count"]) === 0
+    && finiteNumber(value["current_interval_status"]) === 3
+    && finiteNumber(value["current_weekly_status"]) === 3;
 }
 
-/**
- * Interval length varies per bucket, so the window id follows the reported
- * span. Whole hours stay `Nh`; anything else is labelled in minutes.
- */
-function intervalWindowId(durationMs: number | undefined): { readonly id: string; readonly label: string } {
-  if (durationMs === undefined || durationMs <= 0) {
-    return { id: "interval", label: "Interval" };
-  }
-  if (durationMs % HOUR_MS === 0) {
-    const hours = durationMs / HOUR_MS;
-    return { id: `${hours}h`, label: `${hours} Hour` };
-  }
-  const minutes = Math.round(durationMs / 60_000);
-  if (minutes <= 0) {
-    return { id: "interval", label: "Interval" };
-  }
-  return { id: `${minutes}m`, label: `${minutes} Minute` };
+/** A named model of which nothing can be shown: the service gives counts, but no percentage and no state. */
+function saysNothing(value: unknown): boolean {
+  return isRecord(value) && typeof value["model_name"] === "string" && WINDOWS.every((name) =>
+    finiteNumber(value[`current_${name}_remaining_percent`]) === undefined
+      && ![2, 3].includes(finiteNumber(value[`current_${name}_status`]) ?? 0));
 }
 
-function capitalizeName(name: string): string {
-  return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+/** Upstream leaves out a window without a limit when it has no percentage. Nothing of it is used. */
+function withUnlimited(value: unknown): unknown {
+  if (!isRecord(value) || isUnavailableBucket(value)) return value;
+  const unlimited = WINDOWS.filter((name) => finiteNumber(value[`current_${name}_status`]) === 3
+    && finiteNumber(value[`current_${name}_remaining_percent`]) === undefined);
+  return { ...value, ...Object.fromEntries(unlimited.map((name) => [`current_${name}_remaining_percent`, 100])) };
 }
 
-/**
- * Remaining percent -> used = 100 - remaining, clamped to [0, 100].
- * Status 2 forces exhausted; status 3 is unlimited (fraction 0, ok).
- */
-function buildWindow(args: {
-  readonly bucket: TokenPlanBucket;
-  readonly windowId: string;
-  readonly windowLabel: string;
-  readonly remainingPercent: number | undefined;
-  readonly windowStatus: number | undefined;
-  readonly resetsAtMs: number | undefined;
-}): UsageWindow | undefined {
-  let used: number;
-  if (args.windowStatus === STATUS_EXHAUSTED) {
-    used = 100;
-  } else if (args.windowStatus === STATUS_UNLIMITED) {
-    used = 0;
-  } else if (args.remainingPercent === undefined) {
-    return undefined;
-  } else {
-    used = Math.min(100, Math.max(0, 100 - args.remainingPercent));
-  }
-  const resolvedFraction = used / 100;
-  const severity = severityForFraction(resolvedFraction);
-  return {
-    id: `${args.bucket.modelName}:${args.windowId}`,
-    label: `${capitalizeName(args.bucket.modelName)} ${args.windowLabel}`,
-    unit: "percent",
-    resolvedFraction,
-    severity,
-    used,
-    ...(args.resetsAtMs !== undefined ? { resetsAtMs: args.resetsAtMs } : {}),
-  };
+const reader: UpstreamReader = {
+  id: minimaxCodeUsageProvider.id,
+  fetchUsage: (params, context) => minimaxCodeUsageProvider.fetchUsage(params, {
+    ...context,
+    fetch: async (target, init) => {
+      const response = await context.fetch(target, init);
+      const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
+      return isRecord(answer) && Array.isArray(answer["model_remains"])
+        ? Response.json({ ...answer, model_remains: answer["model_remains"].map(withUnlimited) }) : response;
+    },
+  }),
+};
+
+function statusOf(answer: unknown): number | undefined {
+  return isRecord(answer) && isRecord(answer["base_resp"]) ? finiteNumber(answer["base_resp"]["status_code"]) : undefined;
 }
 
-function buildBucketWindows(bucket: TokenPlanBucket): readonly UsageWindow[] {
-  const intervalDuration =
-    bucket.intervalStart !== undefined && bucket.intervalEnd !== undefined
-      ? bucket.intervalEnd - bucket.intervalStart
-      : undefined;
-  const interval = intervalWindowId(intervalDuration);
-  return [
-    buildWindow({
-      bucket,
-      windowId: interval.id,
-      windowLabel: interval.label,
-      remainingPercent: bucket.intervalRemainingPercent,
-      windowStatus: bucket.intervalStatus,
-      resetsAtMs: bucket.intervalEnd,
-    }),
-    buildWindow({
-      bucket,
-      windowId: "7d",
-      windowLabel: "7 Day",
-      remainingPercent: bucket.weeklyRemainingPercent,
-      windowStatus: bucket.weeklyStatus,
-      resetsAtMs: bucket.weeklyEnd,
-    }),
-  ].filter((window): window is UsageWindow => window !== undefined);
+function quotaProblem(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer)) return undefined;
+  const status = statusOf(answer);
+  if (status === undefined) return undefined;
+  if (status !== 0) return STATUS_PROBLEMS.get(status) ?? "upstreamError";
+  const remains = answer["model_remains"];
+  return Array.isArray(remains) && remains.every((value) => isUnavailableBucket(value) || saysNothing(value)) ? "noData" : undefined;
 }
 
 function throwIfLoginCancelled(signal: AbortSignal): void {
@@ -225,71 +137,24 @@ function throwIfLoginCancelled(signal: AbortSignal): void {
 export const minimaxCodeConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
-  async fetchUsage({ request, fetcher, nowMs }): Promise<BridgeSuccessResponse> {
-    if (request.providerId !== PROVIDER_ID) {
-      throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
-    }
-    if (request.credential === undefined) {
-      throw new BridgeError("missingCredential", "minimax-code usage requires a credential");
-    }
-    const secret = request.credential.secret;
-    const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
-    const response = await callProviderHttp({
-      call: {
-        url: REMAINS_URL,
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${secret}`,
-        },
-      },
+  async fetchUsage({ request, fetcher, nowMs }) {
+    let status: number | undefined;
+    return await fetchUpstreamUsage({
+      reader,
+      request,
       fetcher,
-      signal,
+      nowMs,
+      connectorVersion: CONNECTOR_VERSION,
+      sourceKind: "firstPartyApi",
       endpointLabel: "MiniMax Token Plan remains",
+      limitCall: () => ({ limit: "quota", problem: (answer) => {
+        status = statusOf(answer);
+        return quotaProblem(answer);
+      } }),
+    }).catch((error: unknown) => {
+      if (status !== PLAN_STATUS) throw error;
+      throw new BridgeError("upstreamError", "MiniMax 요청 한도에 도달했거나 이용 중인 요금제가 없습니다. 구독 상태를 확인해 주세요.");
     });
-    const payload = await response.json();
-    if (!isRecord(payload)) {
-      throw new BridgeError("malformedPayload", "MiniMax Token Plan remains returned a non-object body");
-    }
-    const baseResp = payload["base_resp"];
-    if (!isRecord(baseResp)) {
-      throw new BridgeError("malformedPayload", "MiniMax Token Plan remains returned no base_resp envelope");
-    }
-    const statusCode = toNumber(baseResp["status_code"]);
-    if (statusCode !== 0) {
-      // HTTP 200 with a non-zero envelope is MiniMax's rejected-credential signal.
-      throw new BridgeError("authRequired", "MiniMax Token Plan rejected the credential");
-    }
-    if (!Array.isArray(payload["model_remains"])) {
-      throw new BridgeError("malformedPayload", "MiniMax Token Plan remains returned no model_remains array");
-    }
-    const windows: UsageWindow[] = [];
-    for (const entry of payload["model_remains"]) {
-      const bucket = parseBucket(entry);
-      if (bucket === undefined || isUnavailablePlan(bucket)) {
-        continue;
-      }
-      windows.push(...buildBucketWindows(bucket));
-    }
-    if (windows.length === 0) {
-      throw new BridgeError("noData", "MiniMax Token Plan remains contained no usable quota windows");
-    }
-    return {
-      schemaVersion: PROTOCOL_VERSION,
-      requestId: request.requestId,
-      providerId: request.providerId,
-      connectorId: request.connectorId,
-      accountRef: request.accountRef,
-      status: "ok",
-      completedAtMs: nowMs,
-      report: {
-        productKind: "quota",
-        sourceKind: "firstPartyApi",
-        fetchedAtMs: nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        windows,
-      },
-    };
   },
 };
 
