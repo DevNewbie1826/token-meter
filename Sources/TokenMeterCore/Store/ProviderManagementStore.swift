@@ -116,7 +116,7 @@ public final class ProviderManagementStore: @unchecked Sendable {
         let fileName = destination.lastPathComponent
         let existingAccounts = accountsByProvider[providerId] ?? []
         let accountWasPresent = existingAccounts.contains { $0.accountRef == accountRef }
-        if isListedDamagedFile(fileName) && !accountWasPresent {
+        if isDamagedFile(destination) && !accountWasPresent {
             // A damaged file cannot prove this account is absent; never
             // discard its bytes for a removal that matches nothing in memory.
             return
@@ -239,13 +239,17 @@ public final class ProviderManagementStore: @unchecked Sendable {
         }
     }
 
-    private func isListedDamagedFile(_ fileName: String) -> Bool {
-        loadErrorsStorage.contains { $0.fileName == fileName }
+    /// Looks at the file itself too: it can be damaged after it was loaded.
+    private func isDamagedFile(_ file: URL) -> Bool {
+        if loadErrorsStorage.contains(where: { $0.fileName == file.lastPathComponent }) { return true }
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        guard let data = try? Data(contentsOf: file) else { return true }
+        return (try? JSONDecoder().decode(ProviderAccountsDocument.self, from: data)) == nil
     }
 
     private func backUpDamagedFileIfNeeded(for destination: URL, providerId: String) throws {
         let fileName = destination.lastPathComponent
-        guard isListedDamagedFile(fileName) else { return }
+        guard isDamagedFile(destination) else { return }
         try ensureStorageDirectory()
         do {
             try OwnerOnlyStoreFile.backupDamagedFile(

@@ -467,6 +467,37 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try backupFileNames(in: directory), ["cursor.json.backup"])
     }
 
+    func testAFileDamagedWhileTheStoreIsOpenIsBackedUpEachTime() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("cursor.json")
+        let accounts = ["first", "second"].map {
+            AccountRecord(
+                providerId: "cursor", accountRef: $0, displayName: $0, credentialRevision: 1)
+        }
+        let store = try ProviderManagementStore(storageDirectory: directory)
+        let backup = store.backupFileURL(forProvider: "cursor")
+        try store.upsert(account: accounts[0])
+
+        try Data("{first damage".utf8).write(to: file)
+        try store.upsert(account: accounts[1])
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(
+            try ProviderManagementStore(storageDirectory: directory).accounts(forProvider: "cursor"),
+            accounts)
+
+        try Data("{second damage".utf8).write(to: file)
+        try store.removeAccount(providerId: "cursor", accountRef: "unknown")
+        XCTAssertEqual(try Data(contentsOf: file), Data("{second damage".utf8))
+        try store.removeAccount(providerId: "cursor", accountRef: "first")
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{second damage".utf8))
+
+        try Data("{third damage".utf8).write(to: file)
+        try store.removeAccount(providerId: "cursor", accountRef: "second")
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{third damage".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testUnreadableDamagedFileIsNotReplacedAndThrowsTypedError() throws {
         try XCTSkipIf(geteuid() == 0, "permission-based unreadable file is not enforceable as root")
         let directory = makeTempDirectory()
