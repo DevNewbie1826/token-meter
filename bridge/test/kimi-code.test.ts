@@ -333,11 +333,11 @@ describe("kimiCodeConnector", () => {
     );
   });
 
-  test("maps a payload with no usable rows to malformedPayload", async () => {
+  test("has nothing to show for a good answer without a quota", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: {}, limits: [] } } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "malformedPayload",
+      "noData",
     );
   });
 
@@ -550,6 +550,12 @@ describe("kimiCodeAuth", () => {
     expect(kimiCodeAuth.methods).toEqual(["device", "apiKey"]);
   });
 
+  test.each([{}, { usage: {}, limits: [] }])("a good API key without a plan %j can be registered", async (body) => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
+    const result = await loginKimiCode("apiKey", { apiKey: "invented-key" }, { onEvent: () => {} }, new AbortController().signal, { fetcher });
+    expect(result.credential).toEqual({ kind: "apiKey", secret: "invented-key" });
+  });
+
   test("API-key login validates against the real usage route", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_PAYLOAD },
@@ -748,22 +754,25 @@ describe("kimiCodeAuth", () => {
 });
 
 describe("Kimi amount wire conformance", () => {
-  test("rejects a remaining-only row as malformedPayload", async () => {
-    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 } } } });
-    await expectKind(
-      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher }),
-      "malformedPayload",
-    );
+  test("shows a quota that names only what is left", async () => {
+    const good = { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", remaining: "40" } };
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 }, limits: [good, { detail: { remaining: 3 } }] } } });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher });
+    expect(response.report.windows.map(({ used, limit, remaining }) => ({ used, limit, remaining }))).toEqual([
+      { used: undefined, limit: undefined, remaining: 17 },
+      { used: 60, limit: 100, remaining: 40 },
+      { used: undefined, limit: undefined, remaining: 3 },
+    ]);
   });
   test("retains over-cap amounts with their exact ratio", async () => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { used: 120, limit: 100 } } } }) });
     expect(response.report.windows[0]).toMatchObject({ used: 120, limit: 100, resolvedFraction: 1.2, severity: "exhausted" });
   });
   test.each([
-    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "ok", resolvedFraction: 0, limit: 100 }],
+    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 }],
     [{ used: 0, limit: 0 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: 0, limit: 0 }],
-    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "ok", resolvedFraction: 0, limit: 100 }],
-  ] as const)("passes impossible amounts %j through the shared connection", async (usage, expected) => {
+    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 }],
+  ] as const)("leaves impossible amounts %j for the app to refuse", async (usage, expected) => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) });
     expect(response.report.windows).toEqual([expected]);
   });
@@ -924,7 +933,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expectNoModelFields(response);
   });
 
-  test("upstream answer 5: adds totalQuota with a 30d window and ignores an empty one", async () => {
+  test("upstream answer 5: adds totalQuota with its reset and ignores an empty one", async () => {
     const reset = "2026-08-20T00:00:00.000Z";
     const totalFetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {

@@ -48,6 +48,7 @@ import type {
   BridgeSuccessResponse,
   OAuthCredential,
 } from "../protocol";
+import type { UpstreamReader } from "#upstream/usage";
 import { kimiUsageProvider } from "#upstream/usage/kimi";
 
 const PROVIDER_ID = "kimi-code";
@@ -61,6 +62,8 @@ const DEVICE_AUTHORIZATION_URL = "https://auth.kimi.com/api/oauth/device_authori
 const TOKEN_URL = "https://auth.kimi.com/api/oauth/token";
 /** Allowed usage base URL (the projection appends "usages"). */
 const DEFAULT_BASE_URL = "https://api.kimi.com/coding/v1";
+const USAGE_URL = `${DEFAULT_BASE_URL}/usages`;
+const ENDPOINT_LABEL = "Kimi usage endpoint";
 /** OMP OAUTH_EXPIRY_SKEW_MS: mint absolute expiries five minutes early. */
 const OAUTH_EXPIRY_SKEW_MS = 5 * 60 * 1000;
 /** Bridge wire contract: pre-rotate when expiry is missing or within 60s. */
@@ -305,6 +308,47 @@ function withUsedUpLimit(fetcher: Fetcher): Fetcher {
   };
 }
 
+const QUOTA_FIELDS = ["usage", "totalQuota", "limits", "usages"] as const;
+
+function isEmpty(value: unknown): boolean {
+  return value === undefined || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
+}
+
+/** Stands for the limit of a quota that names only what is left; upstream leaves such a quota out. */
+const NO_LIMIT = Number.MAX_SAFE_INTEGER;
+
+function withLimit(quota: unknown): unknown {
+  if (!isRecord(quota)) return quota;
+  if (isRecord(quota["detail"])) return { ...quota, detail: withLimit(quota["detail"]) };
+  const onlyLeft = quota["remaining"] !== undefined && quota["limit"] === undefined && quota["used"] === undefined;
+  return onlyLeft ? { ...quota, limit: NO_LIMIT } : quota;
+}
+
+const reader: UpstreamReader = {
+  id: kimiUsageProvider.id,
+  async fetchUsage(params, context) {
+    const report = await kimiUsageProvider.fetchUsage(params, {
+      fetch: async (target, init) => {
+        const response = await context.fetch(target, init);
+        const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
+        if (!isRecord(answer)) return response;
+        const { usage, totalQuota, limits } = answer;
+        return Response.json({
+          ...answer,
+          usage: withLimit(usage),
+          totalQuota: withLimit(totalQuota),
+          limits: Array.isArray(limits) ? limits.map(withLimit) : limits,
+        });
+      },
+    });
+    return report && {
+      limits: report.limits.map((limit) => limit.amount.limit === NO_LIMIT
+        ? { ...limit, amount: { unit: limit.amount.unit, ...(limit.amount.remaining === undefined ? {} : { remaining: limit.amount.remaining }) } }
+        : limit),
+    };
+  },
+};
+
 async function readKimiUsage(input: {
   readonly request: BridgeRequest;
   readonly fetcher: Fetcher;
@@ -315,23 +359,16 @@ async function readKimiUsage(input: {
     ? credential.oauth.identity?.["accountId"]
     : undefined;
   return await fetchUpstreamUsage({
-    reader: kimiUsageProvider,
+    reader,
     request: input.request,
     fetcher: withUsedUpLimit(input.fetcher),
     nowMs: input.nowMs,
     connectorVersion: CONNECTOR_VERSION,
     sourceKind: "firstPartyApi",
-    endpointLabel: "Kimi usage endpoint",
+    endpointLabel: ENDPOINT_LABEL,
     baseUrl: DEFAULT_BASE_URL,
     ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
-    limitCall: (url) =>
-      url === `${DEFAULT_BASE_URL}/usages`
-        ? {
-            limit: "usage",
-            problem: (answer) =>
-              isRecord(answer) && Object.keys(answer).length === 0 ? "noData" : undefined,
-          }
-        : undefined,
+    limitCall: () => ({ limit: "usage", problem: (answer) => (isRecord(answer) && QUOTA_FIELDS.every((field) => isEmpty(answer[field])) ? "noData" : undefined) }),
   });
 }
 
@@ -434,42 +471,20 @@ function withKimiHeaders(fetcher: Fetcher): FetchLike {
   };
 }
 
-/** Validates a pasted API key through the same upstream reader as usage. */
-async function validateKimiApiKey(
-  apiKey: string,
-  fetcher: Fetcher,
-  signal: AbortSignal,
-  nowMs: number,
-): Promise<void> {
-  if (signal.aborted) {
-    throw cancelled();
-  }
-  const abortReason = (): unknown => signal.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" });
-  const guarded: Fetcher = (url, init) => {
-    if (signal.aborted) {
-      return Promise.reject(abortReason());
-    }
-    const abort = Promise.withResolvers<never>();
-    const onAbort = (): void => abort.reject(abortReason());
-    signal.addEventListener("abort", onAbort, { once: true });
-    const combined = init.signal == null ? signal : AbortSignal.any([init.signal, signal]);
-    return Promise.race([
-      fetcher(url, { ...init, signal: combined }),
-      abort.promise,
-    ]).finally(() => signal.removeEventListener("abort", onAbort));
-  };
-  const request: BridgeRequest = {
-    schemaVersion: PROTOCOL_VERSION,
-    requestId: crypto.randomUUID(),
-    operation: "fetchUsage",
-    providerId: PROVIDER_ID,
-    connectorId: PROVIDER_ID,
-    accountRef: "login-validation",
-    requestedAtMs: nowMs,
-    deadlineAtMs: nowMs + 60_000,
-    credential: { kind: "apiKey", secret: apiKey },
-  };
-  await readKimiUsage({ request, fetcher: guarded, nowMs });
+/** The key is good when the usage address accepts it, with or without a plan. */
+async function validateKimiApiKey(apiKey: string, fetcher: Fetcher, signal: AbortSignal): Promise<void> {
+  const response = await callProviderHttp({
+    call: {
+      url: USAGE_URL,
+      method: "GET",
+      headers: { ...getKimiCommonHeaders(), Authorization: `Bearer ${apiKey}` },
+    },
+    fetcher: withUsedUpLimit(fetcher),
+    signal,
+    endpointLabel: ENDPOINT_LABEL,
+    extraSecrets: [apiKey],
+  });
+  await response.json();
 }
 
 export type KimiCodeLoginDeps = {
@@ -516,7 +531,7 @@ export async function loginKimiCode(
     if (apiKey === "") {
       throw new BridgeError("missingCredential", "Kimi Code API key is required");
     }
-    await validateKimiApiKey(apiKey, deps.fetcher ?? platformFetch, signal, deps.now?.() ?? Date.now());
+    await validateKimiApiKey(apiKey, deps.fetcher ?? platformFetch, signal);
     return {
       credential: { kind: "apiKey", secret: apiKey },
       accountLabel: "Kimi Code API key",

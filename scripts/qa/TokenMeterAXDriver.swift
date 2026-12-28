@@ -411,7 +411,7 @@ func verifyLiveKimiQuota(application: AXUIElement) throws {
             guard let status = element(withIdentifier: "kimi-live-status", in: elements) else {
                 return false
             }
-            return text(kAXValueAttribute, of: status).contains("rows:kimi:7d,kimi:5h")
+            return text(kAXValueAttribute, of: status).contains("rows:kimi-code:0,kimi-code:1")
         }
     } catch {
         let elements = collect(from: application)
