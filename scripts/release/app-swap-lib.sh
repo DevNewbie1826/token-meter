@@ -5,7 +5,8 @@
 # All removals use "${VAR:?}" paths. Callers set APP_FOLDER, DATA_DIR, APP_NAME
 # before calling swap_init.
 
-swap_die() { printf '[release-install] FAIL: %s\n' "$*" >&2; exit 1; }
+swap_err() { printf '[release-install] FAIL: %s\n' "$*" >&2; }
+swap_die() { swap_err "$*"; exit 1; }
 swap_log() { printf '[release-install] %s\n' "$*"; }
 
 swap_init() {
@@ -30,11 +31,9 @@ swap_init() {
     "$data_real/"*) swap_die "app folder must not be inside data folder: $APP_FOLDER" ;;
   esac
 
-  STATE_FILE="$APP_FOLDER/.token-meter-swap.state"
   STAGE_ROOT="$APP_FOLDER/.token-meter-stage"
   SWAP_OLD_ROOT="$APP_FOLDER/.token-meter-swap-old"
   BACKUP_ROOT="$APP_FOLDER/.token-meter-previous"
-  TRASH_ROOT="$APP_FOLDER/.token-meter-trash"
   CURRENT_APP="$APP_FOLDER/$APP_NAME"
   BACKUP_APP="$BACKUP_ROOT/$APP_NAME"
   SWAP_OLD_APP="$SWAP_OLD_ROOT/$APP_NAME"
@@ -117,105 +116,73 @@ copy_bundle() {
 verify_bundle_integrity() {
   local bundle="$1"
   local output
-  command -v codesign >/dev/null 2>&1 || swap_die "codesign is required to verify the bundle signature"
+  command -v codesign >/dev/null 2>&1 || { swap_err "codesign is required to verify the bundle signature"; return 1; }
   if ! output="$(codesign --verify --deep --strict "$bundle" 2>&1)"; then
-    swap_die "code signature verification failed for $bundle: $output"
+    swap_err "code signature verification failed for $bundle: $output"
+    return 1
   fi
 }
 
-write_state() {
-  local operation="$1"
-  local phase="$2"
-  local target_version="${3:-}"
-  local target_commit="${4:-}"
-  {
-    printf 'operation=%s\n' "$operation"
-    printf 'phase=%s\n' "$phase"
-    printf 'target_version=%s\n' "$target_version"
-    printf 'target_commit=%s\n' "$target_commit"
-  } > "$STATE_FILE"
+# Refuse to touch anything while a process runs from the installed app, even
+# before recovering an interrupted earlier operation. That operation may have
+# left the installed app in the swap folder. Every executable file is asked
+# about, the helper in Resources too, so a damaged Info.plist hides nothing.
+assert_installed_app_not_running() {
+  local bundle folder executables executable output status
+  for bundle in "$CURRENT_APP" "$SWAP_OLD_APP"; do
+    [[ -e "$bundle" ]] || continue
+    folder="$(cd "$bundle" && pwd -P)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle"
+    executables="$(find -L "$folder" -type f -perm -100)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
+    [[ -n "$executables" ]] || continue
+    command -v lsof >/dev/null 2>&1 \
+      || swap_die "cannot check whether TokenMeter is running: lsof is required but not found"
+    while IFS= read -r executable; do
+      if output="$(lsof -t -a -d txt -- "$executable" 2>&1)"; then status=0; else status=$?; fi
+      case "$status" in
+        0) swap_die "TokenMeter is running (pid ${output//$'\n'/ }) from $executable; quit TokenMeter first" ;;
+        1) [[ -z "$output" ]] || swap_die "cannot check whether TokenMeter is running: lsof failed: $output" ;;
+        *) swap_die "cannot check whether TokenMeter is running: lsof exited $status: $output" ;;
+      esac
+    done <<< "$executables"
+  done
 }
 
-read_state_value() {
-  local key="$1"
-  [[ -f "$STATE_FILE" ]] || return 0
-  sed -n "s/^${key}=//p" "$STATE_FILE" | head -n 1
-}
-
-rotate_swap_old_into_backup() {
-  [[ -d "$SWAP_OLD_APP" ]] || swap_die "internal error: displaced bundle missing at $SWAP_OLD_APP"
-  rm -rf "${TRASH_ROOT:?}"
-  if [[ -d "$BACKUP_ROOT" ]]; then
-    mv "$BACKUP_ROOT" "$TRASH_ROOT"
-  fi
+# Keep the displaced app as the previous one. Until the last move it is still in
+# the swap folder, so an interruption here loses nothing.
+keep_displaced_app() {
+  rm -rf "${BACKUP_ROOT:?}"
   mkdir -p "$BACKUP_ROOT"
   mv "$SWAP_OLD_APP" "$BACKUP_APP"
-  if [[ -f "$SWAP_OLD_ROOT/release.txt" ]]; then
-    mv "$SWAP_OLD_ROOT/release.txt" "$BACKUP_ROOT/release.txt"
-  else
-    release_info "$BACKUP_APP" > "$BACKUP_ROOT/release.txt"
-  fi
   rm -rf "${SWAP_OLD_ROOT:?}"
-  rm -rf "${TRASH_ROOT:?}"
 }
 
-# Repair the on-disk state left by an interrupted install or rollback.
-# Sets RECOVERED_ANY, RECOVERED_RESTORED_OLD and the state values read before
-# the journal is cleared; sourcing scripts read these variables.
-# shellcheck disable=SC2034
-recover_interrupted() {
-  RECOVERED_ANY=0
-  RECOVERED_RESTORED_OLD=0
-  RECOVERED_STATE_OP="$(read_state_value operation)"
-  RECOVERED_STATE_TARGET_VERSION="$(read_state_value target_version)"
-  RECOVERED_STATE_TARGET_COMMIT="$(read_state_value target_commit)"
+describe_app() {
+  if [[ -d "$1" ]]; then
+    printf 'version=%s commit=%s' "$(release_field "$1" version)" "$(release_field "$1" commit)"
+  else
+    printf 'none'
+  fi
+}
 
-  if [[ -d "$SWAP_OLD_ROOT" ]]; then
-    if [[ -d "$SWAP_OLD_APP" ]]; then
-      if [[ ! -e "$CURRENT_APP" ]]; then
-        swap_log "recovery: restoring displaced bundle after an interrupted swap"
-        mv "$SWAP_OLD_APP" "$CURRENT_APP"
-        rm -rf "${SWAP_OLD_ROOT:?}"
-        RECOVERED_RESTORED_OLD=1
-        RECOVERED_ANY=1
-      else
-        swap_log "recovery: finishing interrupted backup rotation"
-        rotate_swap_old_into_backup
-        RECOVERED_ANY=1
-      fi
+# Leftover folders mean that an earlier run was interrupted. Put them in order
+# and end with exit code 3: whether that run had already done what is asked for
+# now cannot be known, so the person decides.
+stop_after_interrupted_run() {
+  [[ -d "$STAGE_ROOT" || -d "$SWAP_OLD_ROOT" ]] || return 0
+  if [[ -d "$SWAP_OLD_APP" ]]; then
+    if [[ -d "$CURRENT_APP" ]]; then
+      keep_displaced_app
     else
-      if [[ -d "$BACKUP_APP" && ! -f "$BACKUP_ROOT/release.txt" ]]; then
-        release_info "$BACKUP_APP" > "$BACKUP_ROOT/release.txt"
-      fi
-      rm -rf "${SWAP_OLD_ROOT:?}"
-      RECOVERED_ANY=1
+      mv "$SWAP_OLD_APP" "$CURRENT_APP"
     fi
   fi
-
-  if [[ -d "$STAGE_ROOT" ]]; then
-    swap_log "recovery: removing leftover stage copy"
-    rm -rf "${STAGE_ROOT:?}"
-    RECOVERED_ANY=1
-  fi
-
-  if [[ -d "$TRASH_ROOT" ]]; then
-    if [[ -d "$BACKUP_ROOT" ]]; then
-      rm -rf "${TRASH_ROOT:?}"
-    elif [[ -d "$TRASH_ROOT/$APP_NAME" ]]; then
-      mkdir -p "$BACKUP_ROOT"
-      mv "$TRASH_ROOT/$APP_NAME" "$BACKUP_APP"
-      if [[ -f "$TRASH_ROOT/release.txt" ]]; then
-        mv "$TRASH_ROOT/release.txt" "$BACKUP_ROOT/release.txt"
-      fi
-      rm -rf "${TRASH_ROOT:?}"
-    else
-      rm -rf "${TRASH_ROOT:?}"
-    fi
-    RECOVERED_ANY=1
-  fi
-
-  if [[ -f "$STATE_FILE" ]]; then
-    rm -f "${STATE_FILE:?}"
-    RECOVERED_ANY=1
-  fi
+  rm -rf "${STAGE_ROOT:?}"
+  rm -rf "${SWAP_OLD_ROOT:?}"
+  swap_log "an interrupted run was put in order; nothing else was changed"
+  swap_log "installed: $(describe_app "$CURRENT_APP")"
+  swap_log "kept: $(describe_app "$BACKUP_APP")"
+  swap_log "run again if you still want to install or return"
+  exit 3
 }
