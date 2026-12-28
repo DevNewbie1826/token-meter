@@ -574,6 +574,25 @@ final class RefreshCoordinatorTests: XCTestCase {
         XCTAssertEqual(due, testNowMs + 10_000)
     }
 
+    func testTimeoutAndTransportUseTheSameTenSecondBackoff() async {
+        let errors: [BridgeServiceError] = [.timeout, .transport("offline")]
+        for error in errors {
+            let clock = ManualClock(nowMs: testNowMs)
+            let script = FetchScript()
+            let coordinator = makeCoordinator(
+                clock: clock,
+                jitter: ManualJitter(fallback: 0.5),
+                script: script
+            )
+            await script.enqueue(.failed(error))
+            _ = await coordinator.refreshNow(
+                key: key, connectorId: "fixture", credentialRevision: 1
+            )
+            let due = await coordinator.nextDueMs(for: key)
+            XCTAssertEqual(due, testNowMs + 10_000, "\(error)")
+        }
+    }
+
     // MARK: - Unknown accounts
 
     func testSnapshotForUntouchedAccountIsNil() async {
