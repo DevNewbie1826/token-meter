@@ -162,29 +162,6 @@
 			"loginFields": []
 		},
 		{
-			"id": "nekos",
-			"displayName": "Nekos Claude",
-			"supportTier": "bestEffort",
-			"connectorTransport": "builtin-nekos",
-			"authMethods": [
-				"apiKey"
-			],
-			"credentialKinds": [
-				"apiKey"
-			],
-			"productKind": "quota",
-			"sourceKind": "firstPartyApi",
-			"authorizationBasis": "apiKey",
-			"declaredUnit": "percent",
-			"declaredWindows": [
-				"3h",
-				"daily",
-				"weekly"
-			],
-			"pollingPolicy": "notPolled",
-			"loginFields": []
-		},
-		{
 			"id": "openai-codex",
 			"displayName": "OpenAI Codex",
 			"supportTier": "excluded",
