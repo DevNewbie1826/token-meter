@@ -1,0 +1,217 @@
+/**
+ * The one connection between the unchanged upstream quota readers and our
+ * protocol. A reader answers null for nearly every failure, so the reason is
+ * taken from the HTTP calls it made.
+ */
+import { resolveUsedFraction } from "#upstream/usage";
+import type { UpstreamCredential, UpstreamLimit, UpstreamReader } from "#upstream/usage";
+import type { Fetcher } from "../dispatch";
+import { BridgeError, PROTOCOL_VERSION, fractionsConsistent, severityForFraction } from "../protocol";
+import type {
+  BridgeCredential,
+  BridgeErrorKind,
+  BridgeRequest,
+  BridgeSuccessResponse,
+  ReportSourceKind,
+  UsageWindow,
+} from "../protocol";
+import { statusError } from "./provider-http";
+
+/** A call that limits depend on. */
+export type LimitCall = {
+  /**
+   * Calls with the same name serve the same limits, and the last one counts:
+   * a second try, another address for the same answer, a session lookup.
+   */
+  readonly limit: string;
+  /**
+   * The limit this call stands in for. Its failure counts beside that of this
+   * call, and a good answer clears it.
+   */
+  readonly insteadOf?: string;
+  /** The answer is a web page, not JSON. */
+  readonly page?: boolean;
+  /** What is wrong in an answer with HTTP 200, such as a refused login or no plan. */
+  readonly problem?: (answer: unknown) => BridgeErrorKind | undefined;
+};
+
+export async function fetchUpstreamUsage(input: {
+  readonly reader: UpstreamReader;
+  readonly request: BridgeRequest;
+  readonly fetcher: Fetcher;
+  readonly nowMs: number;
+  readonly connectorVersion: string;
+  readonly sourceKind: ReportSourceKind;
+  /** Named in error messages, for example "Synthetic quotas". */
+  readonly endpointLabel: string;
+  /** What the reader needs beyond the token. */
+  readonly credentialFields?: Pick<UpstreamCredential, "accountId" | "email" | "orgId" | "enterpriseUrl" | "apiEndpoint">;
+  readonly baseUrl?: string;
+  /**
+   * Describes each address the reader calls; undefined for an extra one, such
+   * as a name or a plan, which never decides anything. Without it every
+   * address has limits of its own.
+   */
+  readonly limitCall?: (url: string) => LimitCall | undefined;
+}): Promise<BridgeSuccessResponse> {
+  const { reader, request, endpointLabel, limitCall = (url: string): LimitCall => ({ limit: url }) } = input;
+  if (request.providerId !== reader.id) {
+    throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
+  }
+  const { credential } = request;
+  if (credential === undefined || credential.kind === "none") {
+    throw new BridgeError("missingCredential", `${endpointLabel} requires a credential`);
+  }
+
+  const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
+  // By limit. Only what its own calls have seen decides the outcome.
+  const failures = new Map<string, BridgeError>();
+  let calls = 0;
+  const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    const url = target instanceof Request ? target.url : String(target);
+    const call = limitCall(url);
+    const fail = (error: BridgeError): void => {
+      if (call !== undefined) failures.set(call.limit, error);
+    };
+    calls += 1;
+    let response: Response;
+    try {
+      response = await input.fetcher(url, { ...init, signal: init.signal ?? signal });
+    } catch (error) {
+      fail(callError(error, endpointLabel));
+      throw error;
+    }
+    if (!response.ok) fail(statusError(response, endpointLabel));
+    if (!response.ok || call === undefined) return response;
+    // The reader drops the limits of an answer it cannot use without a word.
+    let answer: unknown;
+    try {
+      const copy = response.clone();
+      answer = await (call.page ? copy.text() : copy.json());
+    } catch (error) {
+      fail(callError(error, endpointLabel));
+      return response;
+    }
+    const problem = call.problem?.(answer);
+    if (problem !== undefined) {
+      fail(new BridgeError(problem, `${endpointLabel} answered without usable limits`));
+      return response;
+    }
+    failures.delete(call.limit);
+    if (call.insteadOf !== undefined) failures.delete(call.insteadOf);
+    return response;
+  };
+
+  // A reader throws only for a refused login or an answer it cannot read. Both
+  // are named below, without its text: that may quote the server's answer.
+  const report = await reader
+    .fetchUsage(
+      {
+        provider: request.providerId,
+        credential: upstreamCredential(credential, input.credentialFields),
+        ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
+        signal,
+      },
+      { fetch },
+    )
+    .catch(() => null);
+
+  if (report === null || report.limits.length === 0) {
+    const [failure] = [...failures.values()].sort((a, b) => precedence(a) - precedence(b));
+    if (failure !== undefined) throw failure;
+    if (report !== null) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
+    if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
+    throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);
+  }
+  // An account without such a limit has lost nothing.
+  const lost = [...failures.values()].filter(({ kind }) => kind !== "noData");
+
+  return {
+    schemaVersion: PROTOCOL_VERSION,
+    requestId: request.requestId,
+    providerId: request.providerId,
+    connectorId: request.connectorId,
+    accountRef: request.accountRef,
+    status: "ok",
+    completedAtMs: input.nowMs,
+    report: {
+      productKind: "quota",
+      sourceKind: input.sourceKind,
+      fetchedAtMs: input.nowMs,
+      connectorVersion: input.connectorVersion,
+      windows: [...report.limits.map(usageWindow), ...lost.map(lostWindow)],
+    },
+  };
+}
+
+/** Without the text of the error, which may quote the address. */
+function callError(error: unknown, endpointLabel: string): BridgeError {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "AbortError" || name === "TimeoutError") return new BridgeError("timeout", `${endpointLabel} request timed out`);
+  if (name === "SyntaxError") return new BridgeError("malformedPayload", `${endpointLabel} returned a non-JSON body`);
+  return new BridgeError("transport", `network failure contacting ${endpointLabel}`);
+}
+
+/**
+ * Which failure names the reason when several limits failed: a waiting time
+ * must be kept, and a login is refused only when nothing else went wrong.
+ */
+function precedence({ kind, retryAfterMs }: BridgeError): number {
+  if (kind === "rateLimited") return retryAfterMs === undefined ? 1 : 0;
+  if (kind === "authRequired" || kind === "permissionDenied") return 3;
+  return kind === "noData" ? 4 : 2;
+}
+
+/** Field by field, so that nothing else, such as a refresh token, reaches a reader. */
+function upstreamCredential(
+  credential: Exclude<BridgeCredential, { kind: "none" }>,
+  { accountId, email, orgId, enterpriseUrl, apiEndpoint }: Partial<UpstreamCredential> = {},
+): UpstreamCredential {
+  const fields = {
+    ...(accountId === undefined ? {} : { accountId }),
+    ...(email === undefined ? {} : { email }),
+    ...(orgId === undefined ? {} : { orgId }),
+    ...(enterpriseUrl === undefined ? {} : { enterpriseUrl }),
+    ...(apiEndpoint === undefined ? {} : { apiEndpoint }),
+  };
+  if (credential.kind !== "oauth") return { type: "api_key", apiKey: credential.secret, ...fields };
+  const { access, expiresAtMs } = credential.oauth;
+  return { type: "oauth", accessToken: access, ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }), ...fields };
+}
+
+/**
+ * Stands for limits that did not come. It has no amount, so the app counts it
+ * as a limit that could not be read.
+ */
+function lostWindow(_error: BridgeError, index: number): UsageWindow {
+  return { id: `unread:${index + 1}`, unit: "unknown", severity: "unknown" };
+}
+
+/**
+ * One upstream limit as a row. The app refuses a row whose amounts contradict
+ * its fraction, and upstream caps the fraction at 1 or takes it from a more
+ * exact field, so amounts that disagree are left out. Impossible values pass
+ * unchanged: the app counts such a row as one that could not be read.
+ */
+function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow {
+  const { used, limit, remaining, unit } = amount;
+  const ratio = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
+  const stated = resolveUsedFraction({ id, label, amount });
+  const fraction = ratio !== undefined && ratio > 1 && stated === 1 ? ratio : stated;
+  const usedFits = ratio === undefined || fraction === undefined || fractionsConsistent(fraction, ratio, 1);
+  const remainingFits = remaining === undefined || limit === undefined || limit <= 0 || fraction === undefined
+    || fractionsConsistent(Math.max(0, 1 - fraction), remaining, limit);
+  const resetsAt = window?.resetLabel === undefined ? window?.resetsAt : undefined;
+  return {
+    id,
+    label,
+    unit: unit === "kwh" ? "unknown" : unit,
+    severity: severityForFraction(fraction),
+    ...(fraction === undefined ? {} : { resolvedFraction: fraction }),
+    ...(used === undefined || !usedFits ? {} : { used }),
+    // The app refuses a limit of 0, also beside an exact share.
+    ...(limit === undefined || (limit === 0 && fraction !== undefined) ? {} : { limit }),
+    ...(remaining === undefined || !remainingFits ? {} : { remaining }),
+    ...(resetsAt === undefined ? {} : { resetsAtMs: Math.round(resetsAt) }),
+  };
+}
