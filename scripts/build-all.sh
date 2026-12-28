@@ -1,36 +1,71 @@
 #!/bin/bash
-# Assemble the ad-hoc signed TokenMeter.app menu-bar bundle.
+# Assemble and sign TokenMeter.app with a fixed self-made code-signing
+# identity stored in an explicit keychain file.
+#
+# One command from a clean checkout to a signed app bundle:
+#   TOKEN_METER_SIGN_IDENTITY='<identity>' \
+#   TOKEN_METER_KEYCHAIN='<keychain-file>' \
+#   scripts/build-all.sh
 #
 # Produces .omo/build/TokenMeter.app with:
-#   Contents/MacOS/TokenMeter            - swift build -c release executable
-#   Contents/Resources/token-meter-bridge - bun --compile helper
-#   Contents/Info.plist                   - Packaging/Info.plist (menu-bar-only)
+#   Contents/MacOS/TokenMeter                 - swift build -c release executable
+#   Contents/Resources/token-meter-bridge     - bun --compile helper
+#   Contents/Resources/THIRD_PARTY_NOTICES.md - repository root notice
+#   Contents/Resources/token-meter_TokenMeterCore.bundle/
+#   Contents/Info.plist                       - rendered from Packaging/Info.plist
+#                                                + Packaging/version.txt + full commit
 #
-# The bundle contract is scripts/verify-bundle.sh. The compiled helper is
-# copied byte-for-byte and signed; build assembly never patches its contents.
+# The bundle contract is scripts/verify-bundle.sh. No ad-hoc signing fallback
+# exists. By default exactly one .app bundle is left in .omo/build. The QA twin
+# is opt-in with TOKEN_METER_BUILD_QA=1 (not part of the release build).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_DIR="$ROOT/.omo/build/TokenMeter.app"
+BUILD_DIR="$ROOT/.omo/build"
+APP_DIR="$BUILD_DIR/TokenMeter.app"
 APP_BIN="$APP_DIR/Contents/MacOS/TokenMeter"
 BRIDGE_BIN="$APP_DIR/Contents/Resources/token-meter-bridge"
 REGISTRY_BUNDLE=".build/release/token-meter_TokenMeterCore.bundle"
-QA_APP_DIR="$ROOT/.omo/build/TokenMeterQA.app"
+QA_APP_DIR="$BUILD_DIR/TokenMeterQA.app"
 QA_APP_BIN="$QA_APP_DIR/Contents/MacOS/TokenMeter"
 QA_BUILD_PATH="$ROOT/.omo/qa-swift-build"
 QA_REGISTRY_BUNDLE="$QA_BUILD_PATH/release/token-meter_TokenMeterCore.bundle"
-BUNDLE_ID="dev.token-meter.TokenMeter"
-TMP="$ROOT/.omo/build/build-all.tmp"
+VERSION_FILE="$ROOT/Packaging/version.txt"
+TMP="$BUILD_DIR/build-all.tmp"
 
 log() { printf '[build-all] %s\n' "$*"; }
 die() { printf '[build-all] FAIL: %s\n' "$*" >&2; exit 1; }
 
-cleanup() { rm -rf "$TMP"; }
+# Fail before doing any build work when the bundle prerequisites are absent.
+[[ -f "$VERSION_FILE" ]] || die "version file is missing: $VERSION_FILE"
+VERSION="$(tr -d '\r\n' < "$VERSION_FILE")"
+[[ -n "$VERSION" ]] || die "version file is empty: $VERSION_FILE"
+if [[ ! -f "$ROOT/THIRD_PARTY_NOTICES.md" ]]; then
+  die "THIRD_PARTY_NOTICES.md is missing from the repository root ($ROOT); the bundle must carry it"
+fi
+[[ -s "$ROOT/THIRD_PARTY_NOTICES.md" ]] || die "THIRD_PARTY_NOTICES.md is empty at repository root"
+command -v git >/dev/null 2>&1 || die "git is required to record the full release commit"
+COMMIT="$(git rev-parse HEAD)"
+[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "could not read the full commit from git"
+# Validates TOKEN_METER_SIGN_IDENTITY / TOKEN_METER_KEYCHAIN and refuses ad-hoc.
+"$ROOT/scripts/release/sign-bundle.sh" --check-only
+
+mkdir -p "$BUILD_DIR"
+cleanup() {
+  if [[ -n "${TMP:-}" && -e "$TMP" ]]; then
+    rm -rf "${TMP:?}"
+  fi
+}
 trap cleanup EXIT
-rm -rf "$TMP"
+rm -rf "${TMP:?}"
 mkdir -p "$TMP"
+
+# Never leave a stale app bundle behind: after a successful default build
+# exactly one bundle (TokenMeter.app) remains in .omo/build.
+rm -rf "${APP_DIR:?}"
+rm -rf "${QA_APP_DIR:?}"
 
 # ---------------------------------------------------------------- bridge ---
 log "building bridge helper (bun --compile)"
@@ -38,9 +73,11 @@ rm -f bridge/build/token-meter-bridge
 (cd bridge && bun run build) >/dev/null
 [[ -x bridge/build/token-meter-bridge ]] || die "bridge helper did not build"
 
-log "building separate offline QA bridge (not shipped in release)"
-(cd bridge && bun x tsc --noEmit -p qa/tsconfig.json)
-bun build --compile bridge/qa/provider-parity.ts --outfile "$TMP/token-meter-qa-bridge" >/dev/null
+if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
+  log "building separate offline QA bridge (not shipped in release)"
+  (cd bridge && bun x tsc --noEmit -p qa/tsconfig.json)
+  bun build --compile bridge/qa/provider-parity.ts --outfile "$TMP/token-meter-qa-bridge" >/dev/null
+fi
 
 # ----------------------------------------------------------------- swift ---
 log "building Swift release executable"
@@ -49,43 +86,50 @@ swift build -c release -Xswiftc -warnings-as-errors >/dev/null
 [[ -d "$REGISTRY_BUNDLE" ]] || die "Swift registry resource bundle did not build: $REGISTRY_BUNDLE"
 [[ -f "$REGISTRY_BUNDLE/provider-capabilities.json" ]] || die "registry resource provider-capabilities.json missing from $REGISTRY_BUNDLE"
 
-log "building compile-time-isolated Swift QA executable"
-rm -rf "$QA_BUILD_PATH"
-swift build --build-path "$QA_BUILD_PATH" -c release -Xswiftc -DTOKEN_METER_QA -Xswiftc -warnings-as-errors >/dev/null
-[[ -x "$QA_BUILD_PATH/release/TokenMeterApp" ]] || die "Swift QA binary did not build"
-[[ -f "$QA_REGISTRY_BUNDLE/provider-capabilities.json" ]] || die "QA registry resource missing"
+if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
+  log "building compile-time-isolated Swift QA executable"
+  rm -rf "${QA_BUILD_PATH:?}"
+  swift build --build-path "$QA_BUILD_PATH" -c release -Xswiftc -DTOKEN_METER_QA -Xswiftc -warnings-as-errors >/dev/null
+  [[ -x "$QA_BUILD_PATH/release/TokenMeterApp" ]] || die "Swift QA binary did not build"
+  [[ -f "$QA_REGISTRY_BUNDLE/provider-capabilities.json" ]] || die "QA registry resource missing"
+fi
 
 # ------------------------------------------------------------- assemble ----
 log "assembling $APP_DIR"
-rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp .build/release/TokenMeterApp "$APP_BIN"
 cp bridge/build/token-meter-bridge "$BRIDGE_BIN"
 # The packaged capability registry rides inside the Swift resource bundle;
 # TokenMeterCore resolves it at runtime through Bundle.module.
 cp -R "$REGISTRY_BUNDLE" "$APP_DIR/Contents/Resources/"
-cp Packaging/Info.plist "$APP_DIR/Contents/Info.plist"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
+"$ROOT/scripts/release/render-info-plist.sh" \
+  "$ROOT/Packaging/Info.plist" "$VERSION_FILE" "$COMMIT" "$APP_DIR/Contents/Info.plist"
 
-log "assembling compile-time-isolated $QA_APP_DIR"
-rm -rf "$QA_APP_DIR"
-mkdir -p "$QA_APP_DIR/Contents/MacOS" "$QA_APP_DIR/Contents/Resources"
-cp "$QA_BUILD_PATH/release/TokenMeterApp" "$QA_APP_BIN"
-cp bridge/build/token-meter-bridge "$QA_APP_DIR/Contents/Resources/token-meter-bridge"
-cp "$TMP/token-meter-qa-bridge" "$QA_APP_DIR/Contents/Resources/token-meter-qa-bridge"
-cp -R "$QA_REGISTRY_BUNDLE" "$QA_APP_DIR/Contents/Resources/"
-cp Packaging/Info.plist "$QA_APP_DIR/Contents/Info.plist"
+if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
+  log "assembling compile-time-isolated $QA_APP_DIR"
+  mkdir -p "$QA_APP_DIR/Contents/MacOS" "$QA_APP_DIR/Contents/Resources"
+  cp "$QA_BUILD_PATH/release/TokenMeterApp" "$QA_APP_BIN"
+  cp bridge/build/token-meter-bridge "$QA_APP_DIR/Contents/Resources/token-meter-bridge"
+  cp "$TMP/token-meter-qa-bridge" "$QA_APP_DIR/Contents/Resources/token-meter-qa-bridge"
+  cp -R "$QA_REGISTRY_BUNDLE" "$QA_APP_DIR/Contents/Resources/"
+  cp "$ROOT/THIRD_PARTY_NOTICES.md" "$QA_APP_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
+  "$ROOT/scripts/release/render-info-plist.sh" \
+    "$ROOT/Packaging/Info.plist" "$VERSION_FILE" "$COMMIT" "$QA_APP_DIR/Contents/Info.plist"
+fi
 
 # ----------------------------------------------------------------- sign ----
-log "ad-hoc signing bundle"
-codesign --force --sign - --identifier "$BUNDLE_ID.bridge" "$BRIDGE_BIN" >/dev/null 2>&1
-codesign --force --sign - --identifier "$BUNDLE_ID.bin" "$APP_BIN" >/dev/null 2>&1
-codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_DIR" >/dev/null 2>&1
-codesign --verify --strict "$APP_DIR" || die "bundle code signature invalid"
-codesign --force --sign - --identifier "$BUNDLE_ID.qa.bridge" "$QA_APP_DIR/Contents/Resources/token-meter-bridge" >/dev/null 2>&1
-codesign --force --sign - --identifier "$BUNDLE_ID.qa.offline-bridge" "$QA_APP_DIR/Contents/Resources/token-meter-qa-bridge" >/dev/null 2>&1
-codesign --force --sign - --identifier "$BUNDLE_ID.qa.bin" "$QA_APP_BIN" >/dev/null 2>&1
-codesign --force --sign - --identifier "$BUNDLE_ID.qa" "$QA_APP_DIR" >/dev/null 2>&1
-codesign --verify --strict "$QA_APP_DIR" || die "QA bundle code signature invalid"
+log "signing bundle with fixed self-made identity (from parameter keychain)"
+"$ROOT/scripts/release/sign-bundle.sh" "$APP_DIR"
+if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
+  log "signing QA bundle with fixed self-made identity (from parameter keychain)"
+  "$ROOT/scripts/release/sign-bundle.sh" "$QA_APP_DIR"
+fi
+
+# --------------------------------------------------------------- verify ----
+log "verifying bundle contract"
+TOKEN_METER_BUNDLE_ROOT="$APP_DIR" TOKEN_METER_EXPECTED_COMMIT="$COMMIT" \
+  "$ROOT/scripts/verify-bundle.sh"
 
 # ----------------------------------------------------------- smoke test ----
 # Exercise the exact helper shipped in the bundle.
@@ -117,8 +161,27 @@ registry_methods = {p['id']: p['authMethods'] for p in registry['providers']}
 assert listing_methods == registry_methods, (listing_methods, registry_methods)
 PY
 
-log "assembled and signed:"
+# ------------------------------------------------------------ one bundle ---
+EXPECTED_BUNDLES=1
+if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
+  EXPECTED_BUNDLES=2
+fi
+BUNDLES="$(find "$BUILD_DIR" -maxdepth 1 -type d -name '*.app' -print | sort)"
+BUNDLE_COUNT="$(printf '%s\n' "$BUNDLES" | grep -c '\.app$' || true)"
+if [[ "$BUNDLE_COUNT" -ne "$EXPECTED_BUNDLES" ]]; then
+  die "expected $EXPECTED_BUNDLES app bundle(s) in $BUILD_DIR, found $BUNDLE_COUNT: $(printf '%s' "$BUNDLES" | tr '\n' ' ')"
+fi
+if [[ ! -d "$APP_DIR" ]]; then
+  die "expected release bundle is missing: $APP_DIR"
+fi
+if [[ "${TOKEN_METER_BUILD_QA:-0}" != "1" ]]; then
+  log "exactly one app bundle left: $APP_DIR"
+fi
+
+log "assembled and signed with version=$VERSION commit=$COMMIT:"
 find "$APP_DIR" -type f -exec ls -l {} + | awk '{print "[build-all]   " $5 " " $NF}'
 
 log "PASS: bundle assembled at $APP_DIR"
-log "PASS: compile-time-isolated QA bundle assembled at $QA_APP_DIR"
+if [[ "${TOKEN_METER_BUILD_QA:-0}" == "1" ]]; then
+  log "PASS: compile-time-isolated QA bundle assembled at $QA_APP_DIR"
+fi
