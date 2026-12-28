@@ -392,15 +392,10 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     ]);
   });
 
-  test("skips an expired OAuth token without a request and refuses a rejected billing login", async () => {
+  test("lets the service judge a login past its named end, and refuses a rejected billing login", async () => {
     const nowMs = Date.now();
-    const expired = billingFetch(weeklyPayload());
-    const expiredError = await expectKind(
-      () => read(expired.fetch, oauthCredential({ expiresAtMs: nowMs - 1 }), nowMs),
-      "authRequired",
-    );
-    expect(expiredError.message).not.toContain(ACCESS_TOKEN);
-    expect(expired.calls).toEqual([]);
+    const past = await read(billingFetch(weeklyPayload()).fetch, oauthCredential({ expiresAtMs: nowMs - 1 }), nowMs);
+    expect(past.report.windows).toEqual((await read(billingFetch(weeklyPayload()).fetch)).report.windows);
 
     const calls: string[] = [];
     const refusing: Fetcher = async (url) => {
@@ -421,8 +416,6 @@ describe("xai-oauth upstream answer: refused login, waiting time and one failed 
       return Response.json(weeklyPayload());
     };
     await expectKind(() => read(fetcher, { kind: "apiKey", secret: "invented-key" }), "invalidPolicy");
-    const nowMs = Date.now();
-    await expectKind(() => read(fetcher, oauthCredential({ expiresAtMs: nowMs - 1 }), nowMs), "authRequired");
     expect(calls).toEqual([]);
   });
 
