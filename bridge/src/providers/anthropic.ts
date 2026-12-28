@@ -271,6 +271,7 @@ async function fetchUsageOnce(
   fetcher: Fetcher,
   nowMs: number,
   effective?: OAuthCredential,
+  signal?: AbortSignal,
 ): Promise<BridgeSuccessResponse> {
   return await fetchUpstreamUsage({
     reader: claudeUsageProvider,
@@ -280,6 +281,7 @@ async function fetchUsageOnce(
     connectorVersion: CONNECTOR_VERSION,
     sourceKind: "privateApi",
     endpointLabel: "Anthropic usage",
+    ...(signal === undefined ? {} : { signal }),
     ...(effective === undefined ? {} : { credentialFields: credentialFields(effective) }),
     limitCall,
   });
@@ -304,13 +306,13 @@ export async function fetchAnthropicUsage(input: AnthropicUsageInput): Promise<B
 
     let response: BridgeSuccessResponse;
     try {
-      response = await fetchUsageOnce(request, fetcher, nowMs, effective);
+      response = await fetchUsageOnce(request, fetcher, nowMs, effective, signal);
     } catch (error) {
       // 401 mid-flow: rotate once and retry once (bridge common rule).
       if (error instanceof BridgeError && error.kind === "authRequired" && rotated === undefined && canRotate(effective)) {
         effective = await rotateAnthropicToken(effective, fetcher, signal, nowMs);
         rotated = effective;
-        response = await fetchUsageOnce(request, fetcher, nowMs, effective);
+        response = await fetchUsageOnce(request, fetcher, nowMs, effective, signal);
       } else {
         throw error;
       }

@@ -45,6 +45,8 @@ export async function fetchUpstreamUsage(input: {
   /** What the reader needs beyond the token. */
   readonly credentialFields?: Pick<UpstreamCredential, "accountId" | "email" | "orgId" | "enterpriseUrl" | "apiEndpoint">;
   readonly baseUrl?: string;
+  /** Ends with the whole request, for a provider that has already spent time on renewing the login. */
+  readonly signal?: AbortSignal;
   /**
    * Describes each address the reader calls; undefined for an extra one, such
    * as a name or a plan. Nothing of its answer is passed on, so it is not
@@ -61,7 +63,7 @@ export async function fetchUpstreamUsage(input: {
     throw new BridgeError("missingCredential", `${endpointLabel} requires a credential`);
   }
 
-  const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
+  const signal = input.signal ?? AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
   // By limit. Only what its own calls have seen decides the outcome.
   const failures = new Map<string, BridgeError>();
   const replaced = new Set<string>();
@@ -115,7 +117,9 @@ export async function fetchUpstreamUsage(input: {
         ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
         signal,
       },
-      { fetch },
+      // The app decides when to ask again. An aborted wait ends a reader's own
+      // second try, and the failure it has seen stays the reason.
+      { fetch, retryWait: () => Promise.reject(new DOMException("asked once per refresh", "AbortError")) },
     )
     .catch(() => null);
 

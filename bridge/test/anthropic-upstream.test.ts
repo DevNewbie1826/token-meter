@@ -238,19 +238,14 @@ describe("anthropic upstream reader parity — requests and wire envelope", () =
     expect(serialized).not.toContain("org_from_header");
   });
 
-  test("reports exhausted extra usage for a spend-only seat and never exposes the profile plan", async () => {
+  test("reports exhausted extra usage for a spend-only seat", async () => {
     const spent = {
       five_hour: null,
       seven_day: null,
       limits: [],
       extra_usage: { is_enabled: true, monthly_limit: 15_000, used_credits: 15_009 },
     };
-    const { response } = await fetchUsage((call) => {
-      if (call.url === PROFILE_URL) {
-        return json({ organization: { organization_type: "claude_enterprise", rate_limit_tier: "default_claude_zero" } });
-      }
-      return json(spent);
-    });
+    const { response } = await fetchUsage(() => json(spent));
     expect(response.report.windows).toEqual([
       extraRow({ used: 150.09, limit: 150, severity: "exhausted" }),
     ]);
@@ -258,7 +253,7 @@ describe("anthropic upstream reader parity — requests and wire envelope", () =
 });
 
 describe("anthropic upstream reader parity — usage endpoint and headers answers", () => {
-  test("surfaces the Fable weekly scoped row and shared session/weekly fallbacks from limits[]", async () => {
+  test("surfaces the Fable weekly scoped row from limits[] beside the named rows", async () => {
     const [fiveHourReset, sevenDayReset, fableReset] = [inHours(5), inHours(72), inHours(96)];
     const limitRow = (kind: string, percent: number, resets_at: string, scope: unknown = null, is_active = true) => ({
       kind,
@@ -459,7 +454,7 @@ describe("anthropic upstream reader parity — extra usage answers", () => {
       { extra_usage: { is_enabled: true, monthly_limit: 5_000, used_credits: 5_000 } },
       extraRow({ used: 50, limit: 50, severity: "exhausted" }),
     ],
-  ])("normalizes capped %s without inventing a reset window", async (_name, extra, expected) => {
+  ])("normalizes %s without inventing a reset window", async (_name, extra, expected) => {
     const { response } = await fetchUsage(() => json({ five_hour: { utilization: 42 }, ...extra }));
     expect(response.report.windows).toEqual([FIVE_HOUR_42, expected]);
   });
@@ -534,7 +529,7 @@ describe("anthropic upstream reader parity — extra usage answers", () => {
   });
 });
 
-describe("anthropic upstream reader parity — retries and typed errors", () => {
+describe("anthropic upstream reader parity — typed errors", () => {
   test("does not retry a 429 and maps its Retry-After to rateLimited", async () => {
     const { error, calls } = await errorFrom(() =>
       json({ error: "rate_limited" }, 429, { "retry-after": "1" }),
@@ -552,37 +547,16 @@ describe("anthropic upstream reader parity — retries and typed errors", () => 
     expect(error.message).not.toContain(ACCESS);
   });
 
-  test("retries a 503 after its Retry-After delay and then succeeds", async () => {
-    let usageAttempts = 0;
-    const { response, calls } = await fetchUsage((call) => {
-      if (call.url !== USAGE_URL) return json({ five_hour: null });
-      usageAttempts += 1;
-      return usageAttempts === 1
-        ? json({}, 503, { "retry-after": "1" })
-        : json(USAGE_PAYLOAD);
-    });
-    expect(calls.filter((call) => call.url === USAGE_URL)).toHaveLength(2);
-    expect(response.status).toBe("ok");
-    expect(response.report.windows.map((window) => window.id)).toEqual([
-      "anthropic:5h",
-      "anthropic:7d",
-      "anthropic:7d:fable",
-    ]);
-  });
-
-  test("stops the retry wait at the request deadline without waiting for Retry-After", async () => {
-    let usageCalls = 0;
-    const startedAt = Date.now();
-    const { error } = await errorFrom((call) => {
-      if (call.url !== USAGE_URL) return json({ five_hour: null });
-      usageCalls += 1;
-      return json({}, 503, { "retry-after": "60" });
-    }, usageRequest({ deadlineAtMs: NOW_MS + 50 }));
-    // The connection reports the earlier 503 once no limits came back; the wait
-    // itself was cut at the 50 ms deadline instead of sleeping 60 seconds.
-    expect(error.kind).toBe("upstreamError");
-    expect(usageCalls).toBe(1);
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  test.each([
+    ["500", () => json({}, 500), "upstreamError"],
+    ["503 with a waiting time", () => json({}, 503, { "retry-after": "60" }), "upstreamError"],
+    ["broken JSON", () => new Response('{"five_hour":', { headers: { "content-type": "application/json" } }), "malformedPayload"],
+    ["no number", () => json({ five_hour: null }), "noData"],
+    ["a lost connection", () => { throw new TypeError("fetch failed"); }, "transport"],
+  ] as const)("asks once and names the failure: %s", async (_name, answer, kind) => {
+    const { error, calls } = await errorFrom(answer);
+    expect(error.kind).toBe(kind);
+    expect(calls.map((call) => call.url)).toEqual([USAGE_URL]);
   });
 
   test("refuses a stored login the reader does not accept without a request", async () => {
