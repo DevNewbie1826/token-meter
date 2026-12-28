@@ -16,6 +16,7 @@ import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, isRecord } from "../protocol";
+import type { BridgeErrorKind } from "../protocol";
 
 const PROVIDER_ID = "synthetic";
 const CONNECTOR_VERSION = "synthetic-1";
@@ -78,6 +79,18 @@ function finiteNumber(value: unknown): number | undefined {
 
 function dollars(value: unknown): number | undefined {
   return typeof value === "string" ? finiteNumber(Number(value.replace(/^\$/, "").replaceAll(",", "").trim())) : undefined;
+}
+
+/** A refusal sent inside HTTP 200, in the OpenAI-compatible error shape. */
+function refusalKind(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer)) return undefined;
+  const error = answer["error"];
+  if (error === undefined || error === null || error === false) return undefined;
+  const type = isRecord(error) && typeof error["type"] === "string" ? error["type"] : "";
+  const code = isRecord(error) && typeof error["code"] === "string" ? error["code"] : "";
+  if (type === "rate_limit_error" || code === "rate_limit_exceeded") return "rateLimited";
+  if (type === "permission_error" || code === "insufficient_quota") return "permissionDenied";
+  return "authRequired";
 }
 
 const reader: UpstreamReader = {
@@ -146,7 +159,7 @@ export async function loginSynthetic(
   events.onEvent({ type: "waiting", detail: "Validating API key..." });
   try {
     // OMP `validateApiKeyAgainstModelsEndpoint`: GET models, Bearer, 15s timeout.
-    await callProviderHttp({
+    const validation = await callProviderHttp({
       call: {
         url: MODELS_URL,
         method: "GET",
@@ -156,6 +169,10 @@ export async function loginSynthetic(
       signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
       endpointLabel: "Synthetic models",
     });
+    const refusal = refusalKind(await validation.json());
+    if (refusal !== undefined) {
+      throw new BridgeError(refusal, "Synthetic key validation was refused");
+    }
   } catch (error) {
     if (signal.aborted) {
       throw cancelled();

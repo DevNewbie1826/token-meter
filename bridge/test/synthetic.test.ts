@@ -234,6 +234,24 @@ describe("syntheticAuth", () => {
     expect(fetcher.calls).toHaveLength(1);
   });
 
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${MODELS_URL}`]: { status: 200, body: { error: { message: "Invalid API key" } } },
+    });
+    const error = await expectBridgeError(() =>
+      loginSynthetic(
+        "apiKey",
+        { apiKey: KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
   test("rejects an empty key, the wrong method, and a cancelled signal", async () => {
     const fetcher = mockFetcher([]);
     const events: AuthEvent[] = [];
