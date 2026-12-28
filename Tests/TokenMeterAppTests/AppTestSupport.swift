@@ -198,6 +198,7 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
     var usageGateByProvider: [String: @Sendable () async -> Void] = [:]
     /// Handed to the model before the answer, like a helper that renewed it.
     var rotation: (@Sendable () async -> BridgeCredential)?
+    var rotationByProvider: [String: @Sendable () async -> BridgeCredential] = [:]
     var initialLoginEvents: @Sendable (LoginRequest) -> [AuthEvent] = { _ in [] }
     var loginOutcome: (@Sendable (LoginRequest, any AppTestLoginSession.Control) async -> LoginResult)?
 
@@ -220,7 +221,11 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         let (handler, callback, started, startedForProvider, gate) = recordUsage(request)
         started?()
         startedForProvider?(request.providerId)
-        if let rotation { await onRotation(await rotation()) }
+        if let providerRotation = rotationByProvider[request.providerId] {
+            await onRotation(await providerRotation())
+        } else if let rotation {
+            await onRotation(await rotation())
+        }
         if let gate { await gate() }
         callback?()
         return handler(request)
