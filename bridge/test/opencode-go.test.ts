@@ -213,7 +213,8 @@ describe("opencodeGoConnector", () => {
         body: usagePayload({ rolling: { status: "ok", percent: "abc" }, weekly: null }),
       },
     });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("partialPayload");
+    expect(await bridgeErrorFrom(() => runFetch(fetcher)))
+      .toMatchObject({ kind: "partialPayload", message: "OpenCode Go usage response was missing or malformed windows" });
   });
 });
 

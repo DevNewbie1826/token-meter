@@ -124,6 +124,10 @@ export const opencodeGoConnector = {
       sourceKind: "firstPartyApi",
       endpointLabel: "OpenCode Go usage",
       limitCall: () => ({ limit: "usage", problem: quotaProblem }),
+    }).catch((error: unknown) => {
+      // Some limits were good: the person reads why none is shown.
+      if (!(error instanceof BridgeError) || error.kind !== "partialPayload") throw error;
+      throw new BridgeError("partialPayload", "OpenCode Go usage response was missing or malformed windows");
     });
   },
 } satisfies ConnectorModule;
