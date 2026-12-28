@@ -553,7 +553,7 @@ final class TokenMeterViewModel: ObservableObject {
                 }
             } catch {
                 publishFailure(
-                    .dependency("Credential file load failed"),
+                    .dependency("로그인 파일을 못 읽었어요"),
                     provider: provider,
                     account: account
                 )
@@ -925,11 +925,18 @@ final class TokenMeterViewModel: ObservableObject {
             guard let record = (try? store.accounts(forProvider: provider.id))?.first else {
                 continue
             }
-            let storedCredential = try? credentialStore.load(for: record.accountRef)
+            // A login file that cannot be read does not say that this account
+            // has no login: the account stays and its card shows the error.
+            let hasNoLogin: Bool
+            do {
+                hasNoLogin = try credentialStore.load(for: record.accountRef) == nil
+            } catch {
+                hasNoLogin = false
+            }
             let canRestoreWithoutCredentialFile =
                 record.credentialRevision == 0
                 && provider.credentialKinds.contains(.none)
-            guard storedCredential != nil || canRestoreWithoutCredentialFile else {
+            guard !hasNoLogin || canRestoreWithoutCredentialFile else {
                 try? store.removeAccount(
                     providerId: provider.id,
                     accountRef: record.accountRef
