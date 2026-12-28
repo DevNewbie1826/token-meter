@@ -448,10 +448,17 @@ describe("upstream connection: one of several calls fails", () => {
     const never = (signal: AbortSignal | null | undefined) => new Promise<Response>((_resolve, reject) => {
       signal?.addEventListener("abort", () => { stopped = true; reject(signal.reason); });
     });
+    // A longer wait that is already known is kept beside a rate limit of the main call.
+    const limited = (seconds: string) => new Response("", { status: 429, headers: { "retry-after": seconds } });
+    expect(await failure(run(async () => { await Bun.sleep(16); return limited("9"); }, () => limited("90"))))
+      .toMatchObject({ kind: "rateLimited", retryAfterMs: 90_000 });
     // The failure of the extra call is not counted.
     expect((await run(good, good)).report.windows.map((window) => window.id)).toEqual(["more"]);
-    expect((await failure(run(() => new Response("", { status: 401 }), never))).kind).toBe("authRequired");
-    expect(stopped).toBe(true);
+    for (const [status, kind] of [[401, "authRequired"], [500, "upstreamError"], [429, "rateLimited"]] as const) {
+      stopped = false;
+      expect((await failure(run(() => new Response("", { status }), never))).kind).toBe(kind);
+      expect(stopped).toBe(true);
+    }
     expect((await failure(run(() => new Response("", { status: 500 }), good))).kind).toBe("upstreamError");
     expect((await failure(run(() => new Response("<html>"), good))).kind).toBe("malformedPayload");
     expect((await failure(run(() => { throw new TypeError("fetch failed"); }, good))).kind).toBe("transport");
@@ -461,7 +468,7 @@ describe("upstream connection: one of several calls fails", () => {
 
   test.each([
     // main, the other call, what is told
-    [401, 429, "authRequired"], [403, 429, "permissionDenied"], [429, 500, "rateLimited"], [500, 429, "rateLimited"], [401, 500, "authRequired"],
+    [401, 429, "authRequired"], [403, 429, "permissionDenied"], [429, 500, "rateLimited"], [500, 429, "upstreamError"], [401, 500, "authRequired"],
   ] as const)("main %i beside %i is %s, whichever answers first", async (main, other, kind) => {
     for (const slow of ["main", "other"]) {
       const error = await failure(read({
