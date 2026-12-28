@@ -41,10 +41,6 @@ final class QuitTests: XCTestCase {
             renderedParts(of: QuitButton().body, as: KeyboardShortcut.self).contains(KeyboardShortcut("q")))
     }
 
-    func testTheAppMenuQuitsWithCommandQWhileTheManagementWindowIsOpen() {
-        XCTAssertFalse(renderedParts(of: TokenMeterApp().body, as: QuitButton.self).isEmpty)
-    }
-
     func testTheWindowsAreGoneAtOnceWhileTheAppStillEndsAFetch() async throws {
         let started = expectation(description: "fetch started")
         let model = TokenMeterViewModel(

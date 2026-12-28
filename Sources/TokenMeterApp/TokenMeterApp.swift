@@ -178,6 +178,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
 
 #if TOKEN_METER_QA
     private var qaBringFrontObserver: NSObjectProtocol?
+    private var qaPressQuitObserver: NSObjectProtocol?
     private var qaCaptureObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -204,6 +205,21 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             let distributed = DistributedNotificationCenter.default()
+            // Presses Cmd+Q in the real menu of this process and no other.
+            qaPressQuitObserver = distributed.addObserver(
+                forName: Notification.Name("dev.herdr.token-meter.qa.press-quit"),
+                object: String(ProcessInfo.processInfo.processIdentifier),
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    let key = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                        windowNumber: 0, context: nil, characters: "q",
+                        charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)
+                    if let key, NSApp.mainMenu?.performKeyEquivalent(with: key) == true { return }
+                    FileHandle.standardOutput.write(Data("TOKEN_METER_QA_NO_QUIT_KEY\n".utf8))
+                }
+            }
             qaBringFrontObserver = distributed.addObserver(
                 forName: Notification.Name("dev.herdr.token-meter.qa.bring-front"),
                 object: nil,
