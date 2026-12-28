@@ -157,7 +157,6 @@ export async function loginSynthetic(
       fetcher: deps.fetcher ?? platformFetch,
       signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
       endpointLabel: "Synthetic models",
-      extraSecrets: [secret],
     });
   } catch (error) {
     if (signal.aborted) {

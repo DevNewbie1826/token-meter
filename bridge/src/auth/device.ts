@@ -30,6 +30,7 @@
  *   optional because the bridge credential union models refresh as optional.
  */
 
+import { failureText } from "../connectors/provider-http";
 import type { AuthEvents } from "./types";
 
 /** Injectable fetcher (OMP FetchImpl minus the TLS-pinning extras). */
@@ -280,7 +281,7 @@ async function requestDeviceAuthorization(
   } catch (error) {
     if (signal?.aborted) throw new DeviceFlowCancelledError(DEVICE_FLOW_CANCEL_MESSAGE);
     throw new DeviceFlowFailedError(
-      `Device authorization request failed: ${error instanceof Error ? error.message : String(error)}`,
+      `Device authorization request failed: ${failureText(error)}`,
     );
   }
 
@@ -296,9 +297,7 @@ async function requestDeviceAuthorization(
     payload = await response.json();
   } catch (error) {
     throw new DeviceFlowFailedError(
-      `Device authorization response returned invalid JSON: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `Device authorization response cannot be read: ${failureText(error)}`,
     );
   }
   return parseDeviceAuthorization(payload);
@@ -351,7 +350,7 @@ async function pollDeviceToken(
   } catch (error) {
     if (signal?.aborted) throw new DeviceFlowCancelledError(DEVICE_FLOW_CANCEL_MESSAGE);
     throw new DeviceFlowFailedError(
-      `Device flow token polling failed: ${error instanceof Error ? error.message : String(error)}`,
+      `Device flow token polling failed: ${failureText(error)}`,
     );
   }
 
@@ -360,9 +359,7 @@ async function pollDeviceToken(
     payload = await response.json();
   } catch (error) {
     throw new DeviceFlowFailedError(
-      `Device flow token polling returned invalid JSON: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `Device flow token polling answer cannot be read: ${failureText(error)}`,
     );
   }
 
