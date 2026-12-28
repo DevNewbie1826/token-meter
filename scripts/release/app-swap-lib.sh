@@ -113,8 +113,8 @@ copy_bundle() {
   fi
 }
 
-# True when two bundle folders hold the same entries, symlink targets and file
-# contents. Used to notice that the requested bundle is already installed.
+# True when two bundle folders hold the same entries, symlink targets, file
+# contents and execute bits. Used to notice that the requested bundle is already installed.
 bundles_identical() {
   python3 - "$1" "$2" <<'PY'
 import hashlib, os, sys
@@ -136,7 +136,7 @@ def tree(root):
                 with open(path, "rb") as handle:
                     for chunk in iter(lambda: handle.read(65536), b""):
                         digest.update(chunk)
-                entries.append(("F", rel, digest.hexdigest()))
+                entries.append(("F", rel, digest.hexdigest(), os.stat(path).st_mode & 0o111))
     entries.sort()
     return entries
 
