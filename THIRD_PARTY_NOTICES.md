@@ -37,7 +37,7 @@ oh-my-pi source code pinned at commits
   - `Sources/TokenMeterCore/Resources/provider-capabilities.json`
   - the `providerDefinition` facts in the provider files listed above
 
-`bridge/src/providers/nekos.ts` is app-owned and is not derived from
+`bridge/src/providers/thefarmer.ts` is app-owned and is not derived from
 oh-my-pi. The sync tooling under `bridge/scripts/` reads oh-my-pi source
 facts without importing or executing oh-my-pi code.
 
