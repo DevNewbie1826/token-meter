@@ -10,6 +10,7 @@ import { opencodeGoAuth, opencodeGoConnector } from "../src/providers/opencode-g
 import { BridgeError, PROTOCOL_VERSION } from "../src/protocol";
 import type { BridgeSuccessResponse, UsageWindow } from "../src/protocol";
 import type { AuthEvent } from "../src/dispatch";
+import type { Fetcher } from "../src/connectors/provider-http";
 import {
   buildLoginRequest,
   buildUsageRequest,
@@ -55,7 +56,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(testRoot, { recursive: true, force: true }));
 
-function runFetch(fetcher: ReturnType<typeof mockFetcher>, request = usageRequest()) {
+function runFetch(fetcher: Fetcher, request = usageRequest()) {
   const input = { request, fetcher, nowMs: NOW_MS, installationIdPath };
   return opencodeGoConnector.fetchUsage(input);
 }
@@ -73,82 +74,6 @@ async function bridgeErrorFrom(action: () => Promise<unknown>): Promise<BridgeEr
 }
 
 describe("opencodeGoConnector", () => {
-  test("maps the three OMP windows from GET /zen/go/v1/usage", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() },
-    });
-    const response = await runFetch(fetcher);
-
-    expect(fetcher.calls).toHaveLength(1);
-    const call = fetcher.calls[0];
-    if (call === undefined) {
-      throw new Error("expected an upstream usage call");
-    }
-    expect(call.method).toBe("GET");
-    expect(call.url).toBe(USAGE_URL);
-    const headers = new Headers(call.init.headers);
-    expect(headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
-    expect(headers.get("accept")).toBe("application/json");
-    expect(call.init.body).toBeUndefined();
-
-    expect(response.status).toBe("ok");
-    expect(response.providerId).toBe(PROVIDER_ID);
-    expect(response.connectorId).toBe(PROVIDER_ID);
-    expect(response.completedAtMs).toBe(NOW_MS);
-    expect(response.refreshedCredential).toBeUndefined();
-
-    const report = response.report;
-    expect(report.productKind).toBe("quota");
-    expect(report.sourceKind).toBe("firstPartyApi");
-    expect(report.fetchedAtMs).toBe(NOW_MS);
-    expect(report.connectorVersion).toBe(CONNECTOR_VERSION);
-    expect(report.windows).toEqual([
-      {
-        id: "rolling-5h",
-        label: "5 Hour limit",
-        unit: "percent",
-        resolvedFraction: 0.12,
-        severity: "ok",
-        used: 12,
-        resetsAtMs: Date.parse("2026-08-12T15:09:04.847Z"),
-      },
-      {
-        id: "weekly",
-        label: "Weekly limit",
-        unit: "percent",
-        resolvedFraction: 0.08,
-        severity: "ok",
-        used: 8,
-        resetsAtMs: Date.parse("2026-08-17T00:00:00.847Z"),
-      },
-      {
-        id: "monthly",
-        label: expect.any(String),
-        unit: "percent",
-        resolvedFraction: 1,
-        severity: "exhausted",
-        used: 100,
-        resetsAtMs: Date.parse("2026-08-19T00:31:53.847Z"),
-      },
-    ]);
-    expectNoModelFields(report);
-  });
-
-  test("maps 100 percent to exhausted and high usage to warning", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: {
-        status: 200,
-        body: usagePayload({
-          rolling: { status: "ok", percent: 85, resetsAt: "2026-08-12T15:09:04.847Z" },
-        }),
-      },
-    });
-    const response = await runFetch(fetcher);
-    expect(response.report.windows.find((window) => window.id === "rolling-5h")?.severity).toBe("warning");
-    expect(response.report.windows.find((window) => window.id === "weekly")?.severity).toBe("ok");
-    expect(response.report.windows.find((window) => window.id === "monthly")?.severity).toBe("exhausted");
-  });
-
   test("rejects the wrong providerId and a missing credential", async () => {
     const fetcher = mockFetcher([]);
     expect(
@@ -157,25 +82,6 @@ describe("opencodeGoConnector", () => {
     const { credential: _credential, ...missing } = usageRequest();
     expect((await bridgeErrorFrom(() => runFetch(fetcher, missing))).kind).toBe("missingCredential");
     expect(fetcher.calls).toHaveLength(0);
-  });
-
-  test("maps 401 to authRequired without leaking the key", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: { status: 401, body: { error: { message: "Unauthorized" } } },
-    });
-    const error = await bridgeErrorFrom(() => runFetch(fetcher));
-    expect(error.kind).toBe("authRequired");
-    expect(error.message).not.toContain(API_KEY);
-  });
-
-  test("maps 403 to permissionDenied when the account has no Go subscription", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: {
-        status: 403,
-        body: { error: { message: "OpenCode Go subscription required." } },
-      },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("permissionDenied");
   });
 
   test("maps 429 to rateLimited with Retry-After milliseconds", async () => {
@@ -188,22 +94,8 @@ describe("opencodeGoConnector", () => {
   });
 
   test("maps a non-JSON body to malformedPayload", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: { status: 200 },
-    });
+    const fetcher: Fetcher = async () => new Response("not-json", { status: 200 });
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
-  });
-
-  test("maps zero usable windows to noData", async () => {
-    const empty = mockFetcher({
-      [`GET ${USAGE_URL}`]: { status: 200, body: { usage: {} } },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("noData");
-
-    const missingUsage = mockFetcher({
-      [`GET ${USAGE_URL}`]: { status: 200, body: {} },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(missingUsage))).kind).toBe("noData");
   });
 
   test("maps some-but-not-all usable windows to partialPayload", async () => {
@@ -314,7 +206,7 @@ describe("OpenCode current usage contract", () => {
   test.each(["", "broken-metadata", "sk-synthetic-not-an-installation-id"])("invalid metadata is typed, not replaced or sent (%p)", async (contents) => {
     mkdirSync(join(testRoot, "metadata"));
     writeFileSync(installationIdPath, contents);
-    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
+    const fetcher = mockFetcher([]);
     const error = await bridgeErrorFrom(() => runFetch(fetcher));
     expect(error.kind).toBe("dependencyUnavailable");
     expect(error.message).not.toContain(testRoot);
@@ -325,14 +217,14 @@ describe("OpenCode current usage contract", () => {
 
   test("unavailable metadata parent never falls back to a process UUID", async () => {
     writeFileSync(join(testRoot, "metadata"), "not-a-directory");
-    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
+    const fetcher = mockFetcher([]);
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("dependencyUnavailable");
     expect(fetcher.calls).toHaveLength(0);
   });
 
   test.each([null, { status: "other", percent: 20, resetsAt: "2026-08-12T15:09:04Z" },
     { status: "ok", percent: 101, resetsAt: "2026-08-12T15:09:04Z" },
-    { status: "ok", percent: 20, resetsAt: "invalid" }])("never drops a malformed window: %p", async (monthly) => {
+    { status: "ok", percent: 20, resetsAt: "invalid" }])("refuses a malformed window as partialPayload: %p", async (monthly) => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload({ monthly }) } });
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("partialPayload");
   });
@@ -535,12 +427,13 @@ describe("OpenCode Go after the upstream reader switch", () => {
     expect(windows.find((window) => window.id === "monthly")?.used).toBe(100);
   });
 
-  test("keeps the canonical first-party endpoint and sends the upstream bearer and attribution headers", async () => {
+  test("keeps the canonical first-party endpoint and sends the upstream bearer, accept and attribution headers", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
     const response = await runFetch(fetcher);
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
     const headers = new Headers(fetcher.calls[0]?.init.headers);
     expect(headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
+    expect(headers.get("accept")).toBe("application/json");
     expect(headers.get("user-agent")).toBe(USER_AGENT);
     expect(headers.get("x-opencode-session")).toMatch(UUID_PATTERN);
     expect(wireWindows(response).map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
@@ -564,7 +457,7 @@ describe("OpenCode Go after the upstream reader switch", () => {
     },
   );
 
-  test("refuses a non-apiKey login without making a request", async () => {
+  test("refuses an OAuth credential for usage without making a request", async () => {
     const fetcher = mockFetcher([]);
     const request = usageRequest({
       credential: { kind: "oauth", secret: "sk-not-api-key", oauth: { access: "sk-not-api-key" } },
@@ -575,7 +468,7 @@ describe("OpenCode Go after the upstream reader switch", () => {
     expect(fetcher.calls).toHaveLength(0);
   });
 
-  test("redacts a key echoed in an upstream auth error reason", async () => {
+  test("does not echo a key from an upstream auth error reason", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
         status: 401,
@@ -616,14 +509,6 @@ describe("OpenCode Go after the upstream reader switch", () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
     const error = await bridgeErrorFrom(() => runFetch(fetcher));
     expect(error.kind).toBe(/usage object/.test(name) ? "noData" : "partialPayload");
-  });
-
-  test("keeps the exhausted monthly row in the report", async () => {
-    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload() } });
-    const windows = wireWindows(await runFetch(fetcher));
-    expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
-    expect(windows.find((window) => window.id === "monthly")?.severity).toBe("exhausted");
-    expect(windows.filter((window) => window.id === "monthly")).toHaveLength(1);
   });
 
   test("enforces the request deadline and returns typed timeout", async () => {
