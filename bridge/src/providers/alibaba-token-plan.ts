@@ -83,31 +83,13 @@ const ALIBABA_TOKEN_PLAN_CN_BASE_URL = "https://token-plan.cn-beijing.maas.aliyu
 const INTERNATIONAL_AUTH_URL = "https://home.qwencloud.com/billing/subscription/token-plan-individual";
 const CHINA_AUTH_URL = "https://www.aliyun.com/benefit/scene/tokenplan";
 
-const INTL_SESSION_URL = "https://home.qwencloud.com/tool/user/info.json";
-const CN_SESSION_URL = "https://bailian.console.aliyun.com/cn-beijing?tab=plan";
-const USAGE_GATEWAY_HOSTS: ReadonlySet<string> = new Set([
-  "cs-data.qwencloud.com",
-  "bailian-cs.console.aliyun.com",
-]);
-const QUOTA_LIMIT = "quota";
-
-/** Describes the two calls the unchanged copy makes so failures carry the right name. */
-function quotaLimitCall(url: string): LimitCall | undefined {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:") return undefined;
-    if (parsed.pathname === "/data/api.json" && USAGE_GATEWAY_HOSTS.has(parsed.hostname)) {
-      return {
-        limit: QUOTA_LIMIT,
-        problem: (answer) => (isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined),
-      };
-    }
-    if (url === INTL_SESSION_URL) return { limit: QUOTA_LIMIT };
-    if (url === CN_SESSION_URL) return { limit: QUOTA_LIMIT, page: true };
-  } catch {
-    return undefined;
-  }
-  return undefined;
+/** The session lookup and the gateway behind it serve the same limits, and the last answer counts. */
+function quotaLimitCall(url: string): LimitCall {
+  if (!url.includes("/data/api.json")) return { limit: "quota" };
+  return {
+    limit: "quota",
+    problem: (answer) => (isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined),
+  };
 }
 
 // --- Usage connector ---
