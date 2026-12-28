@@ -157,22 +157,16 @@ export type CursorUsageInput = {
 };
 
 /**
- * Calls that serve limits, each with its own name: the legacy bucket, the
- * dashboard summary, GetPlanInfo (which decides a weekly merged plan's pool
- * and the weekly reset) and GetCurrentPeriodUsage. GetMe only supplies the
- * profile name and is extra.
+ * The usage question decides. The dashboard adds its limits, a weekly plan has
+ * its own meter there, and the plan information says which of them count. GetMe
+ * only names the account and is not asked. A rate limit of one holds for all.
  */
-const LIMIT_CALLS: Readonly<Record<string, string>> = {
-  [AUTH_USAGE_URL]: "legacy",
-  "https://cursor.com/api/usage-summary": "summary",
-  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo": "plan-info",
-  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": "current-period",
+const LIMIT_CALLS: Readonly<Record<string, LimitCall>> = {
+  [AUTH_USAGE_URL]: { limit: "legacy", ends: "always" },
+  "https://cursor.com/api/usage-summary": { limit: "summary", ends: [429] },
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo": { ends: [429] },
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": { limit: "current-period", ends: [429] },
 };
-
-function cursorLimitCall(url: string): LimitCall | undefined {
-  const limit = LIMIT_CALLS[url];
-  return limit === undefined ? undefined : { limit };
-}
 
 /** A good answer without a usable limit is an account with nothing to show; failed calls are named before that. */
 const reader: UpstreamReader = {
@@ -191,63 +185,35 @@ export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeS
   if (originalCredential === undefined || originalCredential.kind === "none") {
     throw new BridgeError("missingCredential", "cursor usage requires a credential");
   }
-  const deadlineSignal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
-  const boundedFetcher: Fetcher = (url, init) => {
-    const signal = init.signal === undefined || init.signal === null
-      ? deadlineSignal
-      : AbortSignal.any([init.signal, deadlineSignal]);
-    return fetcher(url, { ...init, signal });
-  };
+  const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
 
   let refreshed: OAuthCredential | undefined;
   try {
     let credential: UsableCredential = originalCredential;
     if (needsCursorRotation(credential, nowMs)) {
-      credential = await rotateCursorToken(credential, boundedFetcher, deadlineSignal, nowMs);
+      credential = await rotateCursorToken(credential, fetcher, signal, nowMs);
       refreshed = credential;
     }
 
-    const readUsage = async (active: UsableCredential): Promise<BridgeSuccessResponse> => {
-      let primaryUnauthorized = false;
-      const observingFetcher: Fetcher = async (url, init) => {
-        const response = await boundedFetcher(url, init);
-        if (url === AUTH_USAGE_URL && response.status === 401) {
-          primaryUnauthorized = true;
-        }
-        return response;
-      };
-      let response: BridgeSuccessResponse | undefined;
-      let failed: unknown;
-      try {
-        response = await fetchUpstreamUsage({
-          reader,
-          request: { ...request, credential: active },
-          fetcher: observingFetcher,
-          nowMs,
-          connectorVersion: CONNECTOR_VERSION,
-          sourceKind: "privateApi",
-          endpointLabel: "Cursor quota",
-          limitCall: cursorLimitCall,
-        });
-      } catch (error) {
-        failed = error;
-      }
-      if (!primaryUnauthorized) {
-        if (failed !== undefined) throw failed;
-        if (response === undefined) throw new BridgeError("internalError", "Cursor quota produced no response");
-        return response;
-      }
-      // Bridge rotation contract: one rotate + retry on a 401 from /auth/usage.
-      if (active.kind !== "oauth" || refreshed !== undefined || !canRotate(active)) {
-        if (failed instanceof BridgeError && failed.kind === "authRequired") throw failed;
-        throw new BridgeError("authRequired", "Cursor quota returned HTTP 401");
-      }
-      const rotated = await rotateCursorToken(active, boundedFetcher, deadlineSignal, nowMs);
-      refreshed = rotated;
-      return await readUsage(rotated);
-    };
+    const readUsage = (active: UsableCredential) => fetchUpstreamUsage({
+      reader,
+      request: { ...request, credential: active },
+      fetcher,
+      signal,
+      nowMs,
+      connectorVersion: CONNECTOR_VERSION,
+      sourceKind: "privateApi",
+      endpointLabel: "Cursor quota",
+      limitCall: (url) => LIMIT_CALLS[url],
+    });
 
-    const response = await readUsage(credential);
+    const response = await readUsage(credential).catch(async (error: unknown) => {
+      // Bridge rotation contract: one rotate + retry on a 401 from /auth/usage.
+      if (!(error instanceof BridgeError) || error.kind !== "authRequired"
+        || credential.kind !== "oauth" || refreshed !== undefined || !canRotate(credential)) throw error;
+      refreshed = await rotateCursorToken(credential, fetcher, signal, nowMs);
+      return await readUsage(refreshed);
+    });
     return refreshed === undefined ? response : { ...response, refreshedCredential: refreshed };
   } catch (error) {
     // Rotation durability: Cursor's exchange can retire the old refresh
