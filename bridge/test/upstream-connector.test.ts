@@ -126,6 +126,18 @@ describe("upstream connection: why there is no report", () => {
     expect(error.message).toBe("network failure contacting Synthetic quotas");
   });
 
+  test("a refused request does not wait for the rest of its answer", async () => {
+    const endless = new Response(new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode("{")); } }), { status: 401 });
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        await (await fetch("https://example.com/usage")).text();
+        return null;
+      },
+    };
+    expect((await failure(read({ reader, fetcher: async () => endless }))).kind).toBe("authRequired");
+  }, 1_000);
+
   test("an answer that breaks off is a network failure", async () => {
     const broken = () => new Response(new ReadableStream({ pull(stream) { stream.error(new TypeError("reset")); } }));
     expect((await failure(read({ fetcher: async () => broken() }))).kind).toBe("transport");
@@ -160,7 +172,7 @@ describe("upstream connection: why there is no report", () => {
       }) },
       limitCall: (url) => url.includes("/data/api.json")
         ? { limit: "quota", problem: (answer) => isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined }
-        : { limit: "quota", page: url.includes("bailian") },
+        : { limit: "quota" },
       fetcher: async (url) => url.includes("/data/api.json") ? Response.json(gateway) : session,
     });
     const json = () => Response.json({ data: { secToken: "invented" } });
@@ -332,60 +344,41 @@ describe("upstream connection: one of several calls fails", () => {
     const readCopilot = (statuses: Record<string, number>, waiting = ["billing", "copilot_internal"]) => read({
       providerId: "github-copilot",
       reader: githubCopilotUsageProvider,
-      limitCall: (url) => url.endsWith("/user") && !url.endsWith("/copilot_internal/user") ? undefined
-        : url.endsWith("/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
+      limitCall: (url) => url.endsWith("/copilot_internal/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
       fetcher: async (url) => {
         const [part, status] = Object.entries(statuses).find(([name]) => url.includes(name)) ?? ["", undefined];
         return status === undefined
           ? Response.json({ login: "invented", quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 200, percent_remaining: 66.6, unlimited: false } } })
-          : new Response("", { status, headers: waiting.includes(part) ? { "retry-after": "120" } : {} });
+          : new Response(status === 200 ? JSON.stringify({ quota_snapshots: {} }) : "", {
+            status, headers: waiting.includes(part) ? { "retry-after": part === "billing" ? "120" : "121" } : {},
+          });
       },
     });
     const copilot = (...args: Parameters<typeof readCopilot>) => failure(readCopilot(...args));
     expect((await readCopilot({ billing: 503 })).report.windows.map((window) => window.id)).toEqual(["copilot:premium"]);
-    for (const waiting of ["billing", "copilot_internal"]) {
-      expect(await copilot({ billing: 429, copilot_internal: 429 }, [waiting])).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
-    }
+    expect(await copilot({ billing: 429, copilot_internal: 429 }, ["billing"])).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    // The longest known wait, and an empty answer does not take it away.
+    expect(await copilot({ billing: 429, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 121_000 });
+    expect(await copilot({ billing: 429, copilot_internal: 200 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
     expect(await copilot({ billing: 429, copilot_internal: 401 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
-    expect(await copilot({ billing: 401, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    expect(await copilot({ billing: 401, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 121_000 });
     expect((await copilot({ billing: 404, copilot_internal: 401 })).kind).toBe("upstreamError");
     expect((await copilot({ billing: 401, copilot_internal: 404 })).kind).toBe("upstreamError");
     expect((await copilot({ billing: 401, copilot_internal: 401 })).kind).toBe("authRequired");
   });
 
-  test("an extra call never decides the reason", async () => {
-    const codex = (badge: Response) => failure(read({
-      providerId: "openai-codex",
-      reader: openaiCodexUsageProvider,
+  test("an extra call is not made, and the limits come without it", async () => {
+    const asked: string[] = [];
+    const usage = { five_hour: { utilization: 20, resets_at: day(1) } };
+    const response = await read({
+      providerId: "anthropic",
+      reader: claudeUsageProvider,
       credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
-      limitCall: (url) => url.endsWith("/wham/usage") ? { limit: "usage" } : undefined,
-      fetcher: async (url) => url.endsWith("/wham/usage") ? Response.json({ plan_type: "plus", rate_limit: {} }) : badge,
-    }));
-    const kind = (await codex(Response.json({}))).kind;
-    expect((await codex(new Response("", { status: 401 }))).kind).toBe(kind);
-    expect(kind).not.toBe("authRequired");
-  });
-
-  test("a slow extra call does not turn the reason into a timeout", async () => {
-    const error = await failure(read({
-      deadlineAtMs: NOW_MS + 20,
-      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage" } : undefined,
-      reader: {
-        id: "synthetic",
-        fetchUsage: async (_params, { fetch }) => {
-          await Promise.all([fetch("https://example.com/usage"), fetch("https://example.com/name").catch(() => undefined)]);
-          return null;
-        },
-      },
-      fetcher: async (url, init) => url.endsWith("/usage") ? Response.json({}) : new Promise((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-      }),
-    }));
-    expect(error.kind).toBe("malformedPayload");
-  });
-
-  test("a failed call without limits stays silent", async () => {
-    expect(await ids(readXai("https://auth.x.ai/oauth2/userinfo"))).toEqual(["xai-oauth:credits:1w", "xai-oauth:included:1mo"]);
+      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      fetcher: async (url) => { asked.push(url); return Response.json(usage); },
+    });
+    expect(asked).toEqual(["https://api.anthropic.com/api/oauth/usage"]);
+    expect(response.report.windows.map((window) => window.id)).toEqual(["anthropic:5h"]);
   });
 
   test("an address that answered on a second try does not count", async () => {
@@ -457,6 +450,17 @@ describe("upstream connection: login and rows", () => {
     expect(window).toEqual({
       id: "row", label: "Row", unit: "usd", severity: "warning", resolvedFraction: 0.92385, limit: 24,
     });
+  });
+
+  test.each([
+    [{ used: -1, limit: 100, usedFraction: 0 }],
+    [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }],
+    [{ limit: 100, remaining: 101, usedFraction: 0 }],
+    [{ used: 42, limit: 0, usedFraction: 0 }],
+  ])("impossible amounts %j stay in the row, so that the app refuses it", async (amount) => {
+    const { usedFraction: _healthy, ...amounts } = amount;
+    expect(await row({ ...amount, unit: "requests" }))
+      .toEqual({ id: "row", label: "Row", unit: "unknown", severity: "unknown", ...amounts });
   });
 
   test("a limit of 0 does not cost the row its exact share", async () => {
