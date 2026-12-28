@@ -40,7 +40,8 @@ scripts/release/compare-requirement.sh <build-1.app> <build-2.app>
 ```
 
 `compare-requirement.sh` takes build 1's designated requirement and runs
-`codesign --verify --strict -R <requirement> <build-2.app>`.
+`codesign --verify --strict -R "=<requirement>" <build-2.app>` (the leading
+`=` makes codesign read the requirement text, not a file path).
 
 ## 2. Tag and release notes (H4, prepared, not executed by the build)
 
