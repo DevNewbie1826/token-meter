@@ -3,6 +3,12 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "imports": {
+    "#upstream/*": {
+      "types": "./src/connectors/upstream-copies.d.ts",
+      "default": "./upstream/copies/packages/ai/src/*.ts"
+    }
+  },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
