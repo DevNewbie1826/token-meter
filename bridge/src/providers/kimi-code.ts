@@ -353,6 +353,7 @@ async function readKimiUsage(input: {
   readonly request: BridgeRequest;
   readonly fetcher: Fetcher;
   readonly nowMs: number;
+  readonly signal?: AbortSignal;
 }): Promise<BridgeSuccessResponse> {
   const { credential } = input.request;
   const accountId = credential?.kind === "oauth"
@@ -367,6 +368,7 @@ async function readKimiUsage(input: {
     sourceKind: "firstPartyApi",
     endpointLabel: ENDPOINT_LABEL,
     baseUrl: DEFAULT_BASE_URL,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
     limitCall: () => ({ limit: "usage", problem: (answer) => (isRecord(answer) && QUOTA_FIELDS.every((field) => isEmpty(answer[field])) ? "noData" : undefined) }),
   });
@@ -398,7 +400,7 @@ export const kimiCodeConnector: ConnectorModule = {
       }
 
       try {
-        return withRefreshed(await readKimiUsage({ request: { ...request, credential: active }, fetcher, nowMs }));
+        return withRefreshed(await readKimiUsage({ request: { ...request, credential: active }, fetcher, nowMs, signal }));
       } catch (error) {
         const retryWithRotation =
           active.kind === "oauth"
@@ -415,7 +417,7 @@ export const kimiCodeConnector: ConnectorModule = {
         // 401 mid-flow: rotate once, retry the usage call once.
         active = await rotateKimiToken({ credential: active, fetcher, signal, nowMs });
         refreshedCredential = active;
-        return withRefreshed(await readKimiUsage({ request: { ...request, credential: active }, fetcher, nowMs }));
+        return withRefreshed(await readKimiUsage({ request: { ...request, credential: active }, fetcher, nowMs, signal }));
       }
     } catch (error) {
       // Rotation durability: Kimi's refresh grant burns the old refresh

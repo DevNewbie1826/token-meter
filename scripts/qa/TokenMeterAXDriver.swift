@@ -411,7 +411,11 @@ func verifyLiveKimiQuota(application: AXUIElement) throws {
             guard let status = element(withIdentifier: "kimi-live-status", in: elements) else {
                 return false
             }
-            return text(kAXValueAttribute, of: status).contains("rows:kimi-code:0,kimi-code:1")
+            // The ids only count the rows; which limit a row is stands in its name.
+            return text(kAXValueAttribute, of: status).hasPrefix("rows:")
+                && ["Weekly limit", "5h limit"].allSatisfy { name in
+                    elements.contains { observableText(of: $0).contains { $0.hasPrefix(name) } }
+                }
         }
     } catch {
         let elements = collect(from: application)

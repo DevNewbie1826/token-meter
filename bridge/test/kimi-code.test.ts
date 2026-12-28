@@ -452,6 +452,27 @@ describe("kimiCodeConnector", () => {
     expectNoModelFields(response);
   });
 
+  test("renewing the login does not give the usage request new time", async () => {
+    const fetcher: Fetcher = async (url, init) => {
+      if (url === TOKEN_URL) {
+        await Bun.sleep(60);
+        return Response.json({ access_token: ACCESS_2, expires_in: 3600 });
+      }
+      const renewed = new Headers(init.headers).get("authorization")?.endsWith(ACCESS_2) === true;
+      if (renewed) {
+        await new Promise<void>((resolve, reject) => {
+          setTimeout(resolve, 100);
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      return new Response(null, { status: 401 });
+    };
+    const error = await kimiCodeConnector.fetchUsage({
+      request: { ...usageRequest(), deadlineAtMs: NOW_MS + 120 }, fetcher, nowMs: NOW_MS,
+    }).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toMatchObject({ kind: "timeout", refreshedCredential: { kind: "oauth" } });
+  });
+
   test("still fails authRequired when the retried usage call 401s again", async () => {
     const calls: RecordedCall[] = [];
     let usageCalls = 0;
