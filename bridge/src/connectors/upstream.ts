@@ -26,11 +26,9 @@ export type LimitCall = {
   readonly limit: string;
   /**
    * The limit this call stands in for. Its failure counts beside that of this
-   * call, and a good answer clears it.
+   * call, until limits have come.
    */
   readonly insteadOf?: string;
-  /** The answer is a web page, not JSON. */
-  readonly page?: boolean;
   /** What is wrong in an answer with HTTP 200, such as a refused login or no plan. */
   readonly problem?: (answer: unknown) => BridgeErrorKind | undefined;
 };
@@ -49,8 +47,8 @@ export async function fetchUpstreamUsage(input: {
   readonly baseUrl?: string;
   /**
    * Describes each address the reader calls; undefined for an extra one, such
-   * as a name or a plan, which never decides anything. Without it every
-   * address has limits of its own.
+   * as a name or a plan. Nothing of its answer is passed on, so it is not
+   * asked at all. Without it every address has limits of its own.
    */
   readonly limitCall?: (url: string) => LimitCall | undefined;
 }): Promise<BridgeSuccessResponse> {
@@ -66,12 +64,14 @@ export async function fetchUpstreamUsage(input: {
   const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
   // By limit. Only what its own calls have seen decides the outcome.
   const failures = new Map<string, BridgeError>();
+  const replaced = new Set<string>();
   let calls = 0;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = target instanceof Request ? target.url : String(target);
     const call = limitCall(url);
+    if (call === undefined) return new Response(null, { status: 404 });
     const fail = (error: BridgeError): void => {
-      if (call !== undefined) failures.set(call.limit, error);
+      failures.set(call.limit, error);
     };
     calls += 1;
     let response: Response;
@@ -81,13 +81,16 @@ export async function fetchUpstreamUsage(input: {
       fail(callError(error, endpointLabel));
       throw error;
     }
-    if (!response.ok) fail(statusError(response, endpointLabel));
-    if (!response.ok || call === undefined) return response;
+    if (!response.ok) {
+      fail(statusError(response, endpointLabel));
+      // The status says it all; the rest of the answer may never come.
+      void response.body?.cancel().catch(() => undefined);
+      return new Response(null, { status: response.status, headers: response.headers });
+    }
     // The reader drops the limits of an answer it cannot use without a word.
     let answer: unknown;
     try {
-      const copy = response.clone();
-      answer = await (call.page ? copy.text() : copy.json());
+      answer = await response.clone().json();
     } catch (error) {
       fail(callError(error, endpointLabel));
       return response;
@@ -98,7 +101,7 @@ export async function fetchUpstreamUsage(input: {
       return response;
     }
     failures.delete(call.limit);
-    if (call.insteadOf !== undefined) failures.delete(call.insteadOf);
+    if (call.insteadOf !== undefined) replaced.add(call.insteadOf);
     return response;
   };
 
@@ -117,14 +120,15 @@ export async function fetchUpstreamUsage(input: {
     .catch(() => null);
 
   if (report === null || report.limits.length === 0) {
-    const [failure] = [...failures.values()].sort((a, b) => precedence(a) - precedence(b));
+    const [failure] = [...failures.values()]
+      .sort((a, b) => precedence(a) - precedence(b) || (b.retryAfterMs ?? -1) - (a.retryAfterMs ?? -1));
     if (failure !== undefined) throw failure;
     if (report !== null) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
     if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
     throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);
   }
   // An account without such a limit has lost nothing.
-  const lost = [...failures.values()].filter(({ kind }) => kind !== "noData");
+  const lost = [...failures].filter(([limit, { kind }]) => kind !== "noData" && !replaced.has(limit));
 
   return {
     schemaVersion: PROTOCOL_VERSION,
@@ -154,12 +158,13 @@ function callError(error: unknown, endpointLabel: string): BridgeError {
 
 /**
  * Which failure names the reason when several limits failed: a waiting time
- * must be kept, and a login is refused only when nothing else went wrong.
+ * must be kept, the longest one, and a login is refused only when nothing
+ * else went wrong.
  */
-function precedence({ kind, retryAfterMs }: BridgeError): number {
-  if (kind === "rateLimited") return retryAfterMs === undefined ? 1 : 0;
-  if (kind === "authRequired" || kind === "permissionDenied") return 3;
-  return kind === "noData" ? 4 : 2;
+function precedence({ kind }: BridgeError): number {
+  if (kind === "rateLimited") return 0;
+  if (kind === "authRequired" || kind === "permissionDenied") return 2;
+  return kind === "noData" ? 3 : 1;
 }
 
 /** Field by field, so that nothing else, such as a refresh token, reaches a reader. */
@@ -183,7 +188,7 @@ function upstreamCredential(
  * Stands for limits that did not come. It has no amount, so the app counts it
  * as a limit that could not be read.
  */
-function lostWindow(_error: BridgeError, index: number): UsageWindow {
+function lostWindow(_failure: unknown, index: number): UsageWindow {
   return { id: `unread:${index + 1}`, unit: "unknown", severity: "unknown" };
 }
 
@@ -195,13 +200,23 @@ function lostWindow(_error: BridgeError, index: number): UsageWindow {
  */
 function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow {
   const { used, limit, remaining, unit } = amount;
+  const reset = window?.resetLabel === undefined && window?.resetsAt !== undefined ? { resetsAtMs: Math.round(window.resetsAt) } : {};
+  // Upstream makes a healthy share of less than nothing, or of 42 out of 0.
+  if ((used ?? 0) < 0 || (limit ?? 0) < 0 || (remaining !== undefined && limit !== undefined && remaining > limit)
+    || (limit === 0 && (used ?? 0) > 0 && (amount.usedFraction ?? 0) < 1)) {
+    return {
+      id, label, unit: "unknown", severity: "unknown", ...reset,
+      ...(used === undefined ? {} : { used }),
+      ...(limit === undefined ? {} : { limit }),
+      ...(remaining === undefined ? {} : { remaining }),
+    };
+  }
   const ratio = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
   const stated = resolveUsedFraction({ id, label, amount });
   const fraction = ratio !== undefined && ratio > 1 && stated === 1 ? ratio : stated;
   const usedFits = ratio === undefined || fraction === undefined || fractionsConsistent(fraction, ratio, 1);
   const remainingFits = remaining === undefined || limit === undefined || limit <= 0 || fraction === undefined
     || fractionsConsistent(Math.max(0, 1 - fraction), remaining, limit);
-  const resetsAt = window?.resetLabel === undefined ? window?.resetsAt : undefined;
   return {
     id,
     label,
@@ -212,6 +227,6 @@ function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow 
     // The app refuses a limit of 0, also beside an exact share.
     ...(limit === undefined || (limit === 0 && fraction !== undefined) ? {} : { limit }),
     ...(remaining === undefined || !remainingFits ? {} : { remaining }),
-    ...(resetsAt === undefined ? {} : { resetsAtMs: Math.round(resetsAt) }),
+    ...reset,
   };
 }
