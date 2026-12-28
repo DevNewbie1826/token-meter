@@ -309,13 +309,10 @@ public struct UsageResponseDecoder: Sendable {
         if let remainingFraction, remainingFraction > 1 {
             throw BridgeServiceError.malformedPayload("invalid remainingFraction")
         }
-        let resetsAtMs = try StrictJSON.roundedIntegerValue(
+        let resetsAtMs = try StrictJSON.resetMilliseconds(
             entry["resetsAtMs"],
             name: "resetsAtMs"
         )
-        if let resetsAtMs, resetsAtMs <= 0 {
-            throw BridgeServiceError.malformedPayload("invalid resetsAtMs")
-        }
         let windowSeconds = try StrictJSON.integerValue(
             entry["windowSeconds"],
             name: "windowSeconds"

@@ -59,16 +59,26 @@ struct QuotaRowView: View {
     }
 
     private var windowLabel: String {
-        // A decoded period is rendered as a uniform Korean period name even
-        // when the provider supplied an English period label. With no period
-        // value the existing nonempty label / limitId fallback stays intact.
+        // With a decoded period, the provider label carries only the scope
+        // (for example "Opus") and the row reads "7일 · Opus"; no label
+        // reads just the Korean period. Without a period value the existing
+        // label / limitId fallback stays unchanged.
         if let periodLabel {
+            if let scope = trimmedLabel {
+                return "\(periodLabel) · \(scope)"
+            }
             return periodLabel
         }
         if let label = row.label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return label
         }
         return row.limitId
+    }
+
+    private var trimmedLabel: String? {
+        guard let label = row.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !label.isEmpty else { return nil }
+        return label
     }
 
     private var periodLabel: String? {

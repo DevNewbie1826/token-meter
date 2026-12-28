@@ -86,18 +86,6 @@ final class QuotaProjectionTests: XCTestCase {
     // MARK: - Unit-independent severity
 
     func testSameUsedShareResolvesSameSeverityForEveryUnit() {
-        let fractions: [Double?] = [nil, 0.0, 0.5, 0.7999, 0.8, 0.9499, 0.95, 0.9999, 1.0, 1.5]
-        for fraction in fractions {
-            let expected = QuotaSeverity.resolve(fraction: fraction)
-            for unit in UsageUnit.allCases {
-                XCTAssertEqual(
-                    QuotaSeverity.resolve(fraction: fraction, unit: unit),
-                    expected,
-                    "fraction \(String(describing: fraction)) unit \(unit.rawValue) must share one severity"
-                )
-            }
-        }
-
         let units = UsageUnit.allCases
         let report = makeReport(limits: units.enumerated().map { index, unit in
             makeLimit(limitId: "unit:\(index)", unit: unit, fraction: 0.6)

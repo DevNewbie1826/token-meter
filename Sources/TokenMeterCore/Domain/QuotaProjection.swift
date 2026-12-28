@@ -16,19 +16,14 @@ public enum QuotaSeverity: Equatable, Sendable {
     case exhausted
     case unknown
 
+    /// Row severity is unit-independent: the same used share must resolve
+    /// to the same state (and colour) whatever unit carries it.
     public static func resolve(fraction: Double?) -> QuotaSeverity {
         guard let fraction, fraction.isFinite else { return .unknown }
         if fraction >= 1.0 { return .exhausted }
         if fraction >= 0.95 { return .critical }
         if fraction >= 0.80 { return .warning }
         return .ok
-    }
-
-    /// Row severity is unit-independent: the same used share must resolve
-    /// to the same state (and colour) whatever unit carries it. The `unit`
-    /// overload is kept for source compatibility.
-    public static func resolve(fraction: Double?, unit: UsageUnit) -> QuotaSeverity {
-        resolve(fraction: fraction)
     }
 }
 

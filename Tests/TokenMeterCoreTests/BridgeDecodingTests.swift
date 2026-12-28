@@ -872,12 +872,33 @@ extension BridgeDecodingTests {
                 expected - testNowMs
             )
         }
-        let unsafe = try rawUsageResponseData(windows: [[
-            "id": "a", "unit": "requests", "resolvedFraction": 0.4, "severity": "ok",
-            "resetsAtMs": 1e30,
-        ]])
-        expectBridgeError(.malformedPayload("invalid resetsAtMs")) {
-            _ = try UsageResponseDecoder().decode(unsafe)
+        let unusableValues: [Any] = [0, -60, 1e30, -1e30]
+        for unusable in unusableValues {
+            let data = try rawUsageResponseData(windows: [[
+                "id": "a", "unit": "requests", "resolvedFraction": 0.4, "severity": "ok",
+                "resetsAtMs": unusable,
+            ]])
+            guard case let .report(report) = try UsageResponseDecoder().decode(data, expectingRequestId: testRequestId) else {
+                return XCTFail("unusable reset \(unusable) must keep the row")
+            }
+            XCTAssertEqual(report.limits.count, 1)
+            XCTAssertEqual(report.limits.first?.limitId, "a")
+            XCTAssertEqual(report.limits.first?.utilization.fraction, 0.4)
+            XCTAssertNil(report.limits.first?.resetsAtMs, "unusable reset \(unusable) must be nil")
+            XCTAssertNil(QuotaProjector().rows(for: report, nowMs: testNowMs).first?.resetsInMs)
+        }
+    }
+
+    func testWrongTypedResetTimeStillMakesThatRowMalformed() throws {
+        let invalidValues: [Any] = ["not-a-time", true]
+        for invalid in invalidValues {
+            let data = try rawUsageResponseData(windows: [[
+                "id": "a", "unit": "requests", "resolvedFraction": 0.4, "severity": "ok",
+                "resetsAtMs": invalid,
+            ]])
+            expectBridgeError(.malformedPayload("invalid resetsAtMs")) {
+                _ = try UsageResponseDecoder().decode(data)
+            }
         }
     }
 
@@ -886,6 +907,7 @@ extension BridgeDecodingTests {
             ["id": "bad-unit", "unit": "gallons", "resolvedFraction": 0.2, "severity": "ok"],
             ["id": "healthy", "unit": "requests", "resolvedFraction": 0.25, "severity": "ok", "windowSeconds": 18_000],
             ["id": "bad-limit", "unit": "requests", "used": 1, "limit": 0, "severity": "unknown"],
+            ["id": "bad-reset-type", "unit": "percent", "resolvedFraction": 0.4, "severity": "ok", "resetsAtMs": "soon"],
             ["id": "healthy-2", "unit": "percent", "resolvedFraction": 0.5, "severity": "ok"],
         ])
         guard case let .report(report) = try UsageResponseDecoder().decode(data, expectingRequestId: testRequestId) else {
