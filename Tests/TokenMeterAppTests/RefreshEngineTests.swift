@@ -342,7 +342,7 @@ final class RefreshEngineTests: XCTestCase {
         }
         let renewed = BridgeCredential.oauth(access: "renewed-access")
         bridge.usageHandler = { request in
-            testReport(for: request, limits: [], refreshedCredential: renewed)
+            .report(testReport(for: request, limits: [], refreshedCredential: renewed))
         }
         let fetch = Task { await model.refresh(providerId: "github-copilot") }
         await fulfillment(of: [started], timeout: 2)

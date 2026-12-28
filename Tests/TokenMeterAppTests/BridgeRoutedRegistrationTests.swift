@@ -606,7 +606,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             before,
             try ProviderManagementStore(storageDirectory: records)
                 .accounts(forProvider: "minimax-code"),
-            model.card(for: "minimax-code")?.error.map(model.errorText)
+            model.card(for: "minimax-code")?.error.map { model.errorText($0) }
         )
     }
 
