@@ -168,11 +168,23 @@ const LIMIT_CALLS: Readonly<Record<string, LimitCall>> = {
   "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": { limit: "current-period", ends: [429] },
 };
 
-/** A good answer without a usable limit is an account with nothing to show; failed calls are named before that. */
-const reader: UpstreamReader = {
-  id: cursorUsageProvider.id,
-  fetchUsage: async (params, context) => (await cursorUsageProvider.fetchUsage(params, context)) ?? { limits: [] },
-};
+/**
+ * A good answer without a usable limit is an account with nothing to show;
+ * failed calls are named before that. The copy waits for the DashboardService
+ * before it gives out finished limits, so each call there gets a sixth of the
+ * time: 5 of the app's 30 seconds.
+ */
+function cursorReader(timeMs: number): UpstreamReader {
+  return {
+    id: cursorUsageProvider.id,
+    fetchUsage: async (params, context) => (await cursorUsageProvider.fetchUsage(params, {
+      ...context,
+      fetch: (target, init) => context.fetch(target, String(target).includes("DashboardService")
+        ? { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, timeMs / 6))]) }
+        : init),
+    })) ?? { limits: [] },
+  };
+}
 
 type UsableCredential = Exclude<BridgeCredential, { kind: "none" }>;
 
@@ -196,7 +208,7 @@ export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeS
     }
 
     const readUsage = (active: UsableCredential) => fetchUpstreamUsage({
-      reader,
+      reader: cursorReader(request.deadlineAtMs - nowMs),
       request: { ...request, credential: active },
       fetcher,
       signal,

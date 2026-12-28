@@ -875,6 +875,36 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
 // Upstream answers: ranking payloads and provider fetch answers
 // ---------------------------------------------------------------------------
 
+describe("cursorConnector after the switch — the dashboard only adds", () => {
+  const planUrl = "POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
+  const periodUrl = "POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+  const usageUrl = "GET https://api2.cursor.sh/auth/usage", summaryUrl = "GET https://cursor.com/api/usage-summary";
+  const usage = jsonResponse({ startOfMonth: "2026-08-01T00:00:00.000Z", "gpt-4": { numRequests: 120, maxRequestUsage: 500 } });
+  const summary = jsonResponse({ billingCycleEnd: SUMMARY_END_ISO, individualUsage: { plan: { enabled: true, autoPercentUsed: 92 } } });
+  const plan = jsonResponse({ planInfo: {} });
+
+  test.each([401, 403])("a refused summary (%i) is no refused login when the usage question was answered", async (status) => {
+    const { fetch, calls } = recorder({ [usageUrl]: jsonResponse({}), [summaryUrl]: jsonResponse({}, { status }), [planUrl]: plan });
+    expect((await errorFrom(fetch, oauthCredential(OAUTH_TOKEN))).kind).toBe("noData");
+    expect(calls.length).toBe(3);
+  });
+
+  test("limits do not wait for a dashboard address that never answers", async () => {
+    const weekly = jsonResponse({ planInfo: { includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY" } });
+    const stalled = (url: string, routes: Routes): Fetcher => {
+      const { fetch } = recorder(routes);
+      return (target, init) => url === `POST ${target}`
+        ? new Promise((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(init.signal?.reason)); })
+        : fetch(target, init);
+    };
+    const deadline = { requestedAtMs: NOW_MS, deadlineAtMs: NOW_MS + 600 };
+    const ids = async (fetch: Fetcher) => (await runCursor(fetch, oauthCredential(OAUTH_TOKEN), deadline)).report.windows.map(({ id }) => id);
+    const good = ["cursor:requests:gpt-4", "cursor:usd:individual-auto"];
+    expect(await ids(stalled(planUrl, { [usageUrl]: usage, [summaryUrl]: summary }))).toEqual(good);
+    expect(await ids(stalled(periodUrl, { [usageUrl]: usage, [summaryUrl]: summary, [planUrl]: weekly }))).toEqual([...good, "unread:1"]);
+  });
+});
+
 describe("cursorConnector after the switch — ranking payloads and provider answers", () => {
   test("maps split plan rails to percent rows (11% auto, 100% Other Models)", async () => {
     const client = recorder(

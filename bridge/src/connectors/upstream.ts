@@ -84,6 +84,7 @@ export async function fetchUpstreamUsage(input: {
   // name a longer wait.
   const ends: BridgeError[] = [];
   const mainFailed = Promise.withResolvers<null>();
+  let mainAnswered = false;
   let decided: BridgeError | undefined;
   let late: BridgeError | undefined;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -130,6 +131,7 @@ export async function fetchUpstreamUsage(input: {
       fail(new BridgeError(problem, `${endpointLabel} answered without usable limits`));
       return response;
     }
+    if (call.ends === "always") mainAnswered = true;
     if (call.limit !== undefined) failures.delete(call.limit);
     if (call.insteadOf !== undefined) replaced.add(call.insteadOf);
     return response;
@@ -157,7 +159,8 @@ export async function fetchUpstreamUsage(input: {
   const end = decided?.kind === "rateLimited" ? [...ends].sort(first)[0] : decided ?? ends.find(isRefusal) ?? [...ends].sort(first)[0];
   if (end !== undefined) throw end;
   // Of two that count the same the later one: it was asked because of the first.
-  const [failure] = [...failures.values()].reverse().sort(first);
+  // A main call that was answered has proved the login, whoever else refuses it.
+  const [failure] = [...failures.values()].reverse().filter((error) => !mainAnswered || !isRefusal(error)).sort(first);
   if (report === null || report.limits.length === 0) {
     if (failure?.kind === "rateLimited") throw failure;
     if (late !== undefined) throw late;
