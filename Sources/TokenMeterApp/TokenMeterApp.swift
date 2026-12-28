@@ -157,7 +157,11 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     /// Quits only after every helper has ended and every token that has
     /// arrived is stored.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.hasOpenOperations else { return .terminateNow }
+        guard let model else { return .terminateNow }
+        guard model.hasOpenOperations else {
+            model.beginQuitting()
+            return .terminateNow
+        }
         // Ending the helpers can take seconds; the user must see at once that
         // the app is going.
         sender.windows.forEach { $0.orderOut(nil) }

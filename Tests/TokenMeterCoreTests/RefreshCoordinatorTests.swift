@@ -448,6 +448,58 @@ final class RefreshCoordinatorTests: XCTestCase {
         }
     }
 
+    func testAnAnswerAskedForBeforeTheResetDoesNotCountAsItsRequest() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock, jitter: ManualJitter(fallback: 0.5), script: script)
+        let report = makeReport(limits: [
+            makeLimit(limitId: "fixture:5h", unit: .percent, fraction: 0.2, resetsAtMs: testNowMs + 60_000),
+        ])
+        for _ in 0..<3 { await script.enqueue(.report(report)) }
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        clock.advance(byMilliseconds: 59_000)
+        await script.holdSubsequentCalls()
+        async let straddling = coordinator.refreshNow(
+            key: key, connectorId: "fixture", credentialRevision: 1)
+        let started = await script.waitForCallCount(2)
+        XCTAssertTrue(started)
+        clock.advance(byMilliseconds: 2_000)
+        await script.releaseHeldCalls()
+        _ = await straddling
+        let check = await coordinator.nextDueMs(for: key)
+        XCTAssertEqual(check, clock.monotonicMs() + 30_000)
+
+        clock.advance(byMilliseconds: 30_000)
+        _ = await coordinator.refreshIfDue(key: key, connectorId: "fixture", credentialRevision: 1)
+        let ordinary = await coordinator.nextDueMs(for: key)
+        XCTAssertEqual(ordinary, clock.monotonicMs() + 900_000)
+    }
+
+    func testANewLoginKeepsNothingButAWaitingTime() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock, jitter: ManualJitter(fallback: 0.5), script: script)
+        await script.enqueue(.report(makeReport(limits: [
+            makeLimit(limitId: "fixture:5h", unit: .percent, fraction: 0.2),
+        ])))
+        await script.enqueue(.failed(.rateLimited(retryAfterMs: 60_000)))
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+
+        await coordinator.noteNewLogin(key: key)
+
+        let snapshot = await coordinator.snapshot(for: key)
+        XCTAssertEqual(snapshot?.rows, [])
+        XCTAssertNil(snapshot?.freshness)
+        XCTAssertEqual(snapshot?.error, .rateLimited(retryAfterMs: 60_000))
+        let lastSuccess = await coordinator.lastSuccessAtMs(for: key)
+        XCTAssertNil(lastSuccess)
+        let due = await coordinator.nextDueMs(for: key)
+        XCTAssertEqual(due, testNowMs + 60_000)
+    }
+
     func testAWaitingTimeOfZeroIsAnOrdinaryRetry() async {
         for retryAfterMs in [0, -5] {
             let clock = ManualClock(nowMs: testNowMs)

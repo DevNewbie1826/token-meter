@@ -77,8 +77,8 @@ public actor RefreshCoordinator {
     public static let transientBackoffBaseMs: Int64 = 10_000
     /// Backoff (and Retry-After-less rate-limit) cap.
     public static let transientBackoffCapMs: Int64 = 800_000
-    /// Delay after a reset time, and the least time between a request and the
-    /// one that a wake-up or a returned network asks for.
+    /// Delay after a reset time, and how soon after a request the one comes at
+    /// the latest that a wake-up or a returned network asks for.
     public static let resetDelayMs: Int64 = 30_000
     public static let eventDelayMs: Int64 = 10_000
 
@@ -96,6 +96,8 @@ public actor RefreshCoordinator {
         /// Monotonic, like `dueAtMs` and `endedAtMs`. Outlives `lastGood`.
         var lastSuccessAtMs: Int64?
         var pendingError: BridgeServiceError?
+        /// Wall clock, to compare with reset times.
+        var requestedAtMs: Int64 = 0
         var endedAtMs: Int64?
         var dueAtMs: Int64?
         var dueKind: DueKind?
@@ -241,14 +243,17 @@ public actor RefreshCoordinator {
         flights.removeValue(forKey: key)?.cancel()
     }
 
-    /// A completed new login ends a suspension and an ordinary backoff. A
-    /// fetch with the old login no longer counts.
+    /// A new login may be another account: nothing of the old one stays, and
+    /// its running fetch no longer counts. Only a provider's waiting time holds.
     public func noteNewLogin(key: AccountKey) {
         dropFlight(key)
-        guard var state = states[key], state.dueKind != .rateLimit else { return }
-        state.isSuspended = false
-        state.pendingError = nil
-        state.dueAtMs = nil
+        guard let old = states[key] else { return }
+        var state = AccountState()
+        if old.dueKind == .rateLimit {
+            state.pendingError = old.pendingError
+            state.dueAtMs = old.dueAtMs
+            state.dueKind = .rateLimit
+        }
         states[key] = state
     }
 
@@ -267,7 +272,7 @@ public actor RefreshCoordinator {
         let job = FetchJob(accountKey: key, connectorId: connectorId, credentialRevision: credentialRevision)
         let fetcher = self.fetcher
         let flightID = UUID()
-        if states[key] == nil { states[key] = AccountState() }
+        states[key, default: AccountState()].requestedAtMs = clock.nowMs()
         let task = Task.detached(priority: .utility) { [weak self] () -> AccountSnapshot in
             let outcome = await fetcher(job)
             guard let self else {
@@ -385,7 +390,8 @@ public actor RefreshCoordinator {
     /// moves on by less than an interval, the default interval holds.
     private func delayAfterSuccess(_ state: inout AccountState, resets: [Int64]) -> Int64 {
         let nowMs = clock.nowMs()
-        if let planned = state.plannedResetAtMs, planned <= nowMs { state.countedResetAtMs = planned }
+        // An answer asked for before the reset does not count as its request.
+        if let planned = state.plannedResetAtMs, planned <= state.requestedAtMs { state.countedResetAtMs = planned }
         let counted = state.countedResetAtMs
         state.plannedResetAtMs = resets.filter { reset in
             counted.map { reset >= $0 + Self.defaultRefreshIntervalMs } ?? true

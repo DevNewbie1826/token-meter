@@ -205,6 +205,92 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(model.card(for: "anthropic")?.rows.count, 1)
     }
 
+    func testTheCardOfANewLoginShowsNothingOfTheAccountBefore() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(engineReport(request)) }
+        let model = makeModel(bridge: bridge, clock: MutableAppTestClock(nowMs: t0))
+        await model.register(
+            providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"), accountLabel: "A")
+        XCTAssertEqual(model.card(for: "synthetic")?.rows.count, 1)
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGate = { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let started = expectation(description: "first fetch of the new login started")
+        bridge.onUsageStarted = { started.fulfill() }
+        bridge.usageHandler = { _ in .failure(.transport("offline")) }
+        let again = Task {
+            await model.register(
+                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"), accountLabel: "B")
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let waiting = try XCTUnwrap(model.card(for: "synthetic"))
+        XCTAssertEqual(waiting.accountName, "B")
+        XCTAssertEqual(waiting.rows, [])
+        XCTAssertNil(waiting.lastSuccessAtMs)
+
+        release.yield(())
+        await again.value
+        let failed = try XCTUnwrap(model.card(for: "synthetic"))
+        XCTAssertEqual(failed.rows, [])
+        XCTAssertNil(failed.lastSuccessAtMs)
+        XCTAssertEqual(failed.error, .transport("offline"))
+    }
+
+    func testTheOldLoginStaysWhenTheRecordOfANewOneCannotBeWritten() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let model = makeModel(
+            credentials: credentials, bridge: bridge,
+            metadata: try ProviderManagementStore(storageDirectory: directory),
+            clock: MutableAppTestClock(nowMs: t0))
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
+        let account = try XCTUnwrap(model.accountRef(for: "synthetic"))
+        let before = try XCTUnwrap(credentials.stored(for: account)?.credential)
+
+        // A file where the folder was: no record can be written.
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId, completedAtMs: 2,
+                credential: .staticCredential(kind: .apiKey, secret: "another-account")))
+        }
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+
+        XCTAssertTrue(credentials.stored(for: account)?.credential == before)
+        XCTAssertEqual(model.managementError, "계정 정보를 저장하지 못했습니다. 이전 로그인은 그대로 있습니다.")
+    }
+
+    func testQuittingWritesARenewedLoginThatCouldNotBeWrittenBefore() async throws {
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let model = makeModel(
+            credentials: credentials, bridge: bridge, clock: MutableAppTestClock(nowMs: t0))
+        await model.register(providerId: "anthropic", method: .browser)
+        let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        let renewed = BridgeCredential.oauth(access: "renewed-access")
+        credentials.failsSaving = true
+        bridge.usageHandler = { _ in
+            .failure(.credentialUpdated(renewed, underlying: .rateLimited(retryAfterMs: 17_000)))
+        }
+        await model.refresh(providerId: "anthropic")
+        XCTAssertFalse(credentials.stored(for: account)?.credential == renewed)
+
+        credentials.failsSaving = false
+        let delegate = TokenMeterAppDelegate()
+        delegate.model = model
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateNow)
+        XCTAssertTrue(credentials.stored(for: account)?.credential == renewed)
+    }
+
     func testAWaitingTimeStaysWhenTheRenewedLoginCannotBeSaved() async throws {
         let credentials = AppTestCredentialStore()
         let bridge = AppTestBridge()

@@ -371,6 +371,16 @@ final class TokenMeterViewModel: ObservableObject {
         stopAutomaticRefresh()
         stopPanelClock()
         activeLogins.values.forEach { $0.session.cancel() }
+        saveUnsavedLogins()
+    }
+
+    /// The last chance for a renewed login that could not be written before.
+    private func saveUnsavedLogins() {
+        for (key, credential) in unsavedCredentials {
+            guard let provider = catalog.providers.first(where: { $0.id == key.providerId }),
+                  let account = accountsByProvider[key.providerId] else { continue }
+            persistRefreshedCredential(credential, provider: provider, account: account)
+        }
     }
 
     /// Waits until the answers the helpers had already given are stored. A
@@ -382,6 +392,7 @@ final class TokenMeterViewModel: ObservableObject {
         for _ in 0..<250 where hasOpenOperations {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
+        saveUnsavedLogins()
     }
 
     // MARK: - Automatic refresh
@@ -707,13 +718,15 @@ final class TokenMeterViewModel: ObservableObject {
         let existing = accountsByProvider[provider.id]
         let accountRef = existing?.accountRef ?? UUID().uuidString
         let label = normalizedAccountLabel(accountLabel, provider: provider)
+        let previous = existing == nil ? nil : (try? credentialStore.load(for: accountRef))?.credential
 
         do {
             let revision = try credentialStore.save(credential: credential, for: accountRef)
             let account = RegisteredProviderAccount(
                 accountRef: accountRef,
                 accountLabel: label,
-                credentialRevision: revision
+                credentialRevision: revision,
+                notBeforeMs: existing?.notBeforeMs
             )
             do {
                 try persistAccount(providerID: provider.id, account: account)
@@ -721,7 +734,11 @@ final class TokenMeterViewModel: ObservableObject {
                 if existing == nil {
                     try? credentialStore.delete(for: accountRef)
                 }
-                managementError = "계정 정보를 저장하지 못했습니다."
+                var message = "계정 정보를 저장하지 못했습니다."
+                if let previous, (try? credentialStore.save(credential: previous, for: accountRef)) != nil {
+                    message += " 이전 로그인은 그대로 있습니다."
+                }
+                managementError = message
                 return
             }
 
@@ -733,6 +750,7 @@ final class TokenMeterViewModel: ObservableObject {
             newCredentials[key] = credential
             unsavedCredentials.removeValue(forKey: key)
             await refreshCoordinator.noteNewLogin(key: key)
+            await updateCard(for: key)
             await refresh(providerId: provider.id)
         } catch {
             managementError = "auth.json에 자격 증명을 저장하지 못했습니다."

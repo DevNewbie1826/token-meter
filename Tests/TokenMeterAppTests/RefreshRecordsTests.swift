@@ -120,6 +120,34 @@ final class RefreshRecordsTests: XCTestCase {
         }
     }
 
+    func testAWaitingTimeHoldsAfterARestartAlsoWhenTheAccountWasRegisteredAgain() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credentials = AppTestCredentialStore()
+        let clock = MutableAppTestClock(nowMs: t0)
+        let first = AppTestBridge()
+        stubLogins(first)
+        first.usageHandler = { _ in .failure(.rateLimited(retryAfterMs: 3_600_000)) }
+        let before = makeModel(
+            credentials: credentials, bridge: first,
+            metadata: try ProviderManagementStore(storageDirectory: directory), clock: clock)
+        for _ in 0..<2 {
+            await before.register(
+                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+        }
+        XCTAssertEqual(first.usageRequests.count, 1)
+
+        let second = AppTestBridge()
+        let after = makeModel(
+            credentials: credentials, bridge: second,
+            metadata: try ProviderManagementStore(storageDirectory: directory), clock: clock)
+        for _ in 0..<200 where after.card(for: "synthetic")?.error == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(after.card(for: "synthetic")?.rateLimitUntilMs, t0 + 3_600_000)
+        XCTAssertEqual(second.usageRequests.count, 0)
+    }
+
     func testAClockThatWasSetBackDoesNotMakeOldValuesFresh() async throws {
         let bridge = AppTestBridge()
         stubLogins(bridge)
