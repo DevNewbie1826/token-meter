@@ -349,7 +349,8 @@ export function classifyModel(
   return { class: "unknown" };
 }
 
-const ORG_SCOPED_AUTH_PROVIDERS = new Set(["anthropic", "openai-codex"]);
+// Upstream rules.json marks these three providers orgScopedIdentity.
+const ORG_SCOPED_AUTH_PROVIDERS = new Set(["anthropic", "openai-codex", "devin"]);
 
 export function authPolicyFor(provider: string): { orgScopedIdentity?: boolean } | undefined {
   if (!ORG_SCOPED_AUTH_PROVIDERS.has(provider)) return undefined;
@@ -366,9 +367,9 @@ export const COPILOT_GITHUB_HEADERS = {
 
 export function readCopilotTokenBilling(data: unknown): boolean | undefined {
   if (!isRecord(data)) return undefined;
-  const snapshots = isRecord(data.quota_snapshots) ? data.quota_snapshots : undefined;
-  const premium = snapshots && isRecord(snapshots.premium_interactions) ? snapshots.premium_interactions : undefined;
-  const flags = [data.token_based_billing, premium?.token_based_billing];
+  const snapshots = isRecord(data["quota_snapshots"]) ? data["quota_snapshots"] : undefined;
+  const premium = snapshots && isRecord(snapshots["premium_interactions"]) ? snapshots["premium_interactions"] : undefined;
+  const flags = [data["token_based_billing"], premium?.["token_based_billing"]];
   if (flags.includes(true)) return true;
   return flags.includes(false) ? false : undefined;
 }
