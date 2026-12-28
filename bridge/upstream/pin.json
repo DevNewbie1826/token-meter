@@ -1,0 +1,10 @@
+{
+  "tag": "v19.8.15",
+  "version": "19.8.15",
+  "commit": "104132af441ab8eeff2c08f724d4a9b84228667e",
+  "released": "2026-12-27",
+  "files": {
+    "LICENSE": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
+    "packages/ai/package.json": "01e5ebd16b4cdd6f62bc87d0dec5c7b8ad032f8ab06446c3ebc5417226d2ba12"
+  }
+}
