@@ -503,7 +503,7 @@ async function exchangeCodexToken(
 }
 
 
-const PASTE_HINT = `Complete the OpenAI Codex sign-in in your browser. After approval you are redirected to ${REDIRECT_URI}?code=... — paste that full redirected URL (or just the code) when prompted.`;
+const PASTE_HINT = `브라우저에서 OpenAI Codex 로그인을 마쳐 주세요. 승인 뒤에는 ${REDIRECT_URI}?code=... 주소로 이동하니, 그 주소 전체나 코드를 붙여넣어 주세요.`;
 
 /**
  * Login result shared by both methods: OMP identity (account id, email, plan
