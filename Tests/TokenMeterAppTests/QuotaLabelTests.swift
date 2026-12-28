@@ -26,7 +26,9 @@ final class QuotaLabelTests: XCTestCase {
     private func window(
         id: String,
         label: String? = nil,
-        fraction: Double
+        fraction: Double,
+        windowSeconds: Int64? = nil,
+        resetsAtMs: Double? = nil
     ) -> [String: Any] {
         var entry: [String: Any] = [
             "id": id,
@@ -39,6 +41,12 @@ final class QuotaLabelTests: XCTestCase {
         ]
         if let label {
             entry["label"] = label
+        }
+        if let windowSeconds {
+            entry["windowSeconds"] = NSNumber(value: windowSeconds)
+        }
+        if let resetsAtMs {
+            entry["resetsAtMs"] = NSNumber(value: resetsAtMs)
         }
         return entry
     }
@@ -192,5 +200,85 @@ final class QuotaLabelTests: XCTestCase {
             try renderedStrings(of: rows[0]).contains("overall-3h"),
             "an empty label must fall back to the existing limitId display"
         )
+    }
+
+    // MARK: - C1: name, used amount, state and reset time on every row
+
+    func testRenderedRowShowsNameUsedShareStateAndResetTime() throws {
+        let resetAt = Double(nowMs + 45 * 60_000)
+        let rows = try projectedRows([
+            window(
+                id: "claude:5h",
+                label: "Claude 5 Hour",
+                fraction: 0.42,
+                windowSeconds: 18_000,
+                resetsAtMs: resetAt
+            ),
+        ])
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.severity, .ok)
+        let strings = try renderedStrings(of: row)
+        XCTAssertTrue(strings.contains("5시간"), "name: \(strings.sorted())")
+        XCTAssertTrue(strings.contains("42% 사용"), "used share amount: \(strings.sorted())")
+        XCTAssertTrue(strings.contains("45분 후 리셋"), "remaining reset time: \(strings.sorted())")
+        let accessibility = try renderedStrings(of: row, accessibility: true)
+        XCTAssertTrue(
+            accessibility.contains { $0.contains("정상") },
+            "state label: \(accessibility.sorted())"
+        )
+    }
+
+    func testRenderedRowWithoutFractionStillShowsNameAmountAndState() throws {
+        let rows = try projectedRows([
+            ["id": "opaque", "unit": "tokens", "used": 3, "severity": "unknown"],
+        ])
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertNil(row.fraction)
+        let strings = try renderedStrings(of: row)
+        XCTAssertTrue(strings.contains("opaque"), "name: \(strings.sorted())")
+        XCTAssertTrue(strings.contains("3 tokens 사용"), "amount: \(strings.sorted())")
+        let accessibility = try renderedStrings(of: row, accessibility: true)
+        XCTAssertTrue(
+            accessibility.contains { $0.contains("알 수 없음") },
+            "state label: \(accessibility.sorted())"
+        )
+    }
+
+    // MARK: - C3: uniform Korean period names
+
+    func testRenderedPeriodNamesAreKoreanAndUniform() throws {
+        let rows = try projectedRows([
+            window(id: "five-hour", label: "5 Hour limit", fraction: 0.1, windowSeconds: 18_000),
+            window(id: "seven-day", label: "7 Day limit", fraction: 0.2, windowSeconds: 604_800),
+            window(id: "monthly", label: "Monthly limit", fraction: 0.3, windowSeconds: 2_592_000),
+        ])
+        let expected = ["5시간", "7일", "월간"]
+        for (row, name) in zip(rows, expected) {
+            let strings = try renderedStrings(of: row)
+            XCTAssertTrue(strings.contains(name), "expected \(name), rendered \(strings.sorted())")
+            XCTAssertFalse(
+                strings.contains("Hour limit") || strings.contains("Day limit") || strings.contains("Monthly limit"),
+                "English period label must not render: \(strings.sorted())"
+            )
+        }
+    }
+
+    // MARK: - C8: duplicate periods and ids both render with distinct identities
+
+    func testDuplicatePeriodAndDuplicateIdRowsBothRenderWithDistinctIdentities() throws {
+        let rows = try projectedRows([
+            window(id: "dup", label: "Claude 7 Day", fraction: 0.1, windowSeconds: 604_800),
+            window(id: "dup", label: "Claude 7 Day", fraction: 0.2, windowSeconds: 604_800),
+            window(id: "other", label: "Kimi 7 Day", fraction: 0.3, windowSeconds: 604_800),
+        ])
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows.map(\.limitId), ["dup", "dup#2", "other"])
+        XCTAssertEqual(Set(rows.map(\.limitId)).count, 3)
+        for row in rows {
+            XCTAssertTrue(try renderedStrings(of: row).contains("7일"))
+        }
+        XCTAssertTrue(try renderedStrings(of: rows[0]).contains("10% 사용"))
+        XCTAssertTrue(try renderedStrings(of: rows[1]).contains("20% 사용"))
+        XCTAssertTrue(try renderedStrings(of: rows[2]).contains("30% 사용"))
     }
 }
