@@ -2,10 +2,10 @@
  * Cursor provider answers AFTER the quota reader becomes the unchanged
  * upstream copy (bridge/upstream/copies/packages/ai/src/usage/cursor.ts).
  *
- * Every case comes from the pinned upstream answer
- * bridge/upstream/answers/cursor-usage.test.ts.txt and goes through the
- * public connector entry the helper dispatches through
- * (cursorConnector.fetchUsage). All hosts, tokens and payloads are invented.
+ * Most cases come from the pinned upstream answers
+ * (bridge/upstream/answers/cursor-usage.test.ts.txt), the failures are our
+ * own. All go through the entry that the helper calls. The addresses are the
+ * real ones, no request leaves the test; accounts and tokens are invented.
  */
 import { describe, expect, test } from "bun:test";
 import type { Fetcher } from "../src/connectors/provider-http";
@@ -850,7 +850,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
     expectNoSecret(response, "fallback@example.com", "auth0|user_789");
   });
 
-  test("counts failed plan information as one that could not be read", async () => {
+  test("shows the limits without a warning when only the plan information fails", async () => {
     const client = recorder(
       oauthRoutes({
         authUsage: {},
@@ -866,7 +866,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       }),
     );
     const response = await runCursor(client.fetch, oauthCredential(OAUTH_TOKEN));
-    expect(response.report.windows.map((window) => window.id)).toEqual(["cursor:usd:individual-overall", "unread:1"]);
+    expect(response.report.windows.map((window) => window.id)).toEqual(["cursor:usd:individual-overall"]);
     expect(client.calls).toHaveLength(3);
   });
 });
@@ -1144,11 +1144,11 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
 
 describe("cursorConnector after the switch — typed failures that must survive", () => {
   test.each([
-    [401, {}, "authRequired", undefined],
-    [403, {}, "permissionDenied", undefined],
-    [429, { "retry-after": "2" }, "rateLimited", 2000],
-    [500, {}, "upstreamError", undefined],
-  ] as const)("maps HTTP %i to %s", async (status, headers, kind, retryAfterMs) => {
+    [401, "authRequired", {}, undefined],
+    [403, "permissionDenied", {}, undefined],
+    [429, "rateLimited", { "retry-after": "2" }, 2000],
+    [500, "upstreamError", {}, undefined],
+  ] as const)("maps HTTP %i to %s", async (status, kind, headers, retryAfterMs) => {
     const token = "invented-bearer-token";
     const fetch: Fetcher = async () => new Response("{}", { status, headers });
     const error = await errorFrom(fetch, bearerCredential(token));

@@ -3,6 +3,7 @@ import usedOnlyPayload from "../fixtures/cursor/used-only.json";
 import { cursorAuth, cursorConnector, extractCursorAccessTokenUserId, loginCursor, refreshCursorCredential } from "../src/providers/cursor";
 import { BridgeError } from "../src/protocol";
 import type { BridgeCredential, BridgeRequest, UsageWindow } from "../src/protocol";
+import type { Fetcher } from "../src/connectors/provider-http";
 import type { AuthEvent, AuthEvents } from "../src/dispatch";
 import type { UsageRequestOverrides } from "./helpers";
 import { buildLoginRequest, buildUsageRequest, expectNoModelFields, mockFetcher } from "./helpers";
@@ -488,6 +489,31 @@ describe("cursorConnector — OAuth rotation", () => {
     expect(refreshed?.kind === "oauth" ? refreshed.oauth.access : undefined).toBe(NEW_TOKEN);
   });
 
+  test("renews a refused login at once, while another call never answers", async () => {
+    const calls: string[] = [];
+    const fetcher: Fetcher = (url, init) => {
+      const call = `${init.method ?? "GET"} ${url}`;
+      const first = !calls.includes(call);
+      calls.push(call);
+      if (call === `GET ${AUTH_USAGE_URL}`) {
+        return Promise.resolve(first ? new Response("{}", { status: 401 }) : Response.json({ requests: { used: 1, limit: 10 } }));
+      }
+      if (call === `POST ${REFRESH_URL}`) {
+        return Promise.resolve(Response.json({ accessToken: NEW_TOKEN, refreshToken: "new-refresh" }));
+      }
+      if (call === `POST ${GET_PLAN_INFO_URL}` && first) return new Promise(() => {});
+      return Promise.resolve(Response.json({}));
+    };
+    const response = await cursorConnector.fetchUsage({
+      request: usageRequest({ credential: oauthCredential({ expiresAtMs: NOW_MS + 3_600_000, refresh: "old-refresh" }) }),
+      fetcher,
+      nowMs: NOW_MS,
+    });
+    expect(response.report.windows.map((window) => window.used)).toEqual([1]);
+    expect(response.refreshedCredential?.kind).toBe("oauth");
+    expect(calls.filter((call) => call === `POST ${REFRESH_URL}`)).toHaveLength(1);
+  });
+
   test("rotates once and retries once on a mid-flow 401", async () => {
     let usageHits = 0;
     const fetcher = mockFetcher([
@@ -942,7 +968,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     expect(new Headers(fetcher.calls[1]?.init.headers).get("Authorization")).toBe(`Bearer ${NEW_TOKEN}`);
     expect(new Headers(fetcher.calls[2]?.init.headers).get("Cookie")).toBe(dashboardCookie(NEW_TOKEN));
   });
-  test("preserves rotation and returns the malformed legacy row for the app to count as unread", async () => {
+  test("passes an impossible amount on as it came and keeps the renewed login", async () => {
     const fetcher = mockFetcher({
       [`POST ${REFRESH_URL}`]: { status: 200, body: { accessToken: NEW_TOKEN, refreshToken: "new-refresh" } },
       [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: { requests: { used: -1, limit: 100 } } },
