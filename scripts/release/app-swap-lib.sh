@@ -127,16 +127,16 @@ verify_bundle_integrity() {
 
 # Refuse to touch anything while a process runs from the installed app, even
 # before recovering an interrupted earlier operation. That operation may have
-# left the installed app in the swap folder. The files themselves are asked
-# about, so a damaged Info.plist does not hide a running app.
+# left the installed app in the swap folder. Every executable file is asked
+# about, the helper in Resources too, so a damaged Info.plist hides nothing.
 assert_installed_app_not_running() {
   local bundle folder executables executable output status
   for bundle in "$CURRENT_APP" "$SWAP_OLD_APP"; do
-    folder="$bundle/Contents/MacOS"
+    folder="$bundle/Contents"
     [[ -d "$folder" ]] || continue
     folder="$(cd "$folder" && pwd -P)" \
-      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle/Contents/MacOS"
-    executables="$(find -L "$folder" -type f)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle/Contents"
+    executables="$(find -L "$folder" -type f -perm -100)" \
       || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
     [[ -n "$executables" ]] || continue
     command -v lsof >/dev/null 2>&1 \
