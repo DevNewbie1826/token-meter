@@ -372,14 +372,13 @@ async function dispatch(request: BridgeRequest, fixturePath: string | undefined)
   if (request.credential?.kind === "none") {
     throw new BridgeError("missingCredential", `provider "${request.providerId}" requires a credential`);
   }
-  const effectiveRequest = request;
   return await withRotationScope(
     {
       deadlineAtMs: request.deadlineAtMs,
       onRotated: credential => writeRotationNotice(request, credential),
     },
     () => connector.fetchUsage({
-      request: effectiveRequest,
+      request: request,
       fetcher: platformFetch,
       nowMs: Date.now(),
     }),
