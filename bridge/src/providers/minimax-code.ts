@@ -27,13 +27,12 @@ import { minimaxCodeUsageProvider } from "#upstream/usage/minimax-code";
 import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
-import { fetchUpstreamUsage, type LimitCall } from "../connectors/upstream";
+import { fetchUpstreamUsage } from "../connectors/upstream";
 import { BridgeError, isRecord } from "../protocol";
 import type { BridgeErrorKind } from "../protocol";
 
 const PROVIDER_ID = "minimax-code";
 const CONNECTOR_VERSION = "minimax-code-1";
-const QUOTA_LIMIT = "quota";
 const AUTH_URL = "https://platform.minimax.io/subscribe/token-plan";
 /** OMP API_BASE_URL_INTL + the chat-completions path appended by validateOpenAICompatibleApiKey. */
 const VALIDATION_URL = "https://api.minimax.io/v1/chat/completions";
@@ -63,50 +62,36 @@ function finiteNumber(value: unknown): number | undefined {
 }
 
 /**
- * The upstream answer for a model outside the plan has both windows status 3
- * (unlimited) and zero totals; the reader drops those buckets and returns null
- * when nothing else is left. MiniMax also reports a rejected key inside HTTP
- * 200 as a non-zero `base_resp.status_code`.
+ * MiniMax reports failures inside HTTP 200. Only these codes speak about the
+ * key, see https://platform.minimax.io/docs/api-reference/errorcode ; nearly
+ * all others ask to try again later.
  */
+const STATUS_PROBLEMS = new Map<number, BridgeErrorKind>([
+  [1002, "rateLimited"],
+  [1004, "authRequired"],
+  [2049, "authRequired"],
+  // Not a key of this plan.
+  [2057, "authRequired"],
+  // For this address also: no active subscription.
+  [2062, "noData"],
+]);
+
+/** The reader leaves out a model that is not in the plan: both windows unlimited, with zero totals. */
 function isUnavailableBucket(value: unknown): boolean {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    finiteNumber(value["current_interval_total_count"]) === 0 &&
-    finiteNumber(value["current_weekly_total_count"]) === 0 &&
-    finiteNumber(value["current_interval_status"]) === 3 &&
-    finiteNumber(value["current_weekly_status"]) === 3
-  );
+  return isRecord(value)
+    && finiteNumber(value["current_interval_total_count"]) === 0
+    && finiteNumber(value["current_weekly_total_count"]) === 0
+    && finiteNumber(value["current_interval_status"]) === 3
+    && finiteNumber(value["current_weekly_status"]) === 3;
 }
 
-function minimaxProblem(answer: unknown): BridgeErrorKind | undefined {
-  if (!isRecord(answer)) {
-    return undefined;
-  }
-  const baseResp = answer["base_resp"];
-  if (!isRecord(baseResp)) {
-    return undefined;
-  }
-  const statusCode = finiteNumber(baseResp["status_code"]);
-  if (statusCode === undefined) {
-    return undefined;
-  }
-  if (statusCode !== 0) {
-    return "authRequired";
-  }
+function quotaProblem(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer) || !isRecord(answer["base_resp"])) return undefined;
+  const status = finiteNumber(answer["base_resp"]["status_code"]);
+  if (status === undefined) return undefined;
+  if (status !== 0) return STATUS_PROBLEMS.get(status) ?? "upstreamError";
   const remains = answer["model_remains"];
-  if (!Array.isArray(remains)) {
-    return undefined;
-  }
-  if (remains.length === 0 || remains.every(isUnavailableBucket)) {
-    return "noData";
-  }
-  return undefined;
-}
-
-function minimaxLimitCall(): LimitCall {
-  return { limit: QUOTA_LIMIT, problem: minimaxProblem };
+  return Array.isArray(remains) && remains.every(isUnavailableBucket) ? "noData" : undefined;
 }
 
 function throwIfLoginCancelled(signal: AbortSignal): void {
@@ -127,7 +112,7 @@ export const minimaxCodeConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "MiniMax Token Plan remains",
-      limitCall: minimaxLimitCall,
+      limitCall: () => ({ limit: "quota", problem: quotaProblem }),
     });
   },
 };
