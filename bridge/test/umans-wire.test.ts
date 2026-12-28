@@ -25,36 +25,16 @@ describe("Umans wire conformance", () => {
     expect(response.report.windows.map(window => window.resolvedFraction)).toEqual([used / 100, used / 100, used / 100]);
     expect(response.report.windows.map(window => window.severity)).toEqual([severity, severity, severity]);
   });
-  test.each([
-    [
-      -1,
-      100,
-      {
-        id: "umans:concurrency",
-        label: "Concurrency",
-        unit: "requests",
-        resolvedFraction: -0.01,
-        severity: "ok",
-        used: -1,
-        limit: 100,
-      },
-    ],
-    [
-      0,
-      0,
-      {
-        id: "umans:concurrency",
-        label: "Concurrency",
-        unit: "requests",
-        severity: "unknown",
-        used: 0,
-        limit: 0,
-      },
-    ],
-  ] as const)("passes impossible amounts %s/%s through for the app to skip", async (used, limit, window) => {
-    const response = await runFetch(
-      mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { concurrent_sessions: used }, limits: { concurrency: { limit } } } } }),
-    );
-    expect(response.report.windows).toEqual([window]);
+  // The app refuses such a row and counts it beside the good ones. Without a
+  // good one it refuses the whole answer.
+  test.each([[-1, 100], [0, 0]])("an impossible amount %s/%s does not cost the good row beside it", async (used, limit) => {
+    const response = await runFetch(mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {
+      usage: { requests_in_window: 48, concurrent_sessions: used },
+      limits: { requests: { limit: 200 }, concurrency: { limit } },
+    } } }));
+    expect(response.report.windows).toMatchObject([
+      { id: "umans:requests", used: 48, limit: 200, resolvedFraction: 0.24 },
+      { id: "umans:concurrency", used, limit },
+    ]);
   });
 });

@@ -204,7 +204,7 @@ describe("umans upstream answers after the switch", () => {
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("upstreamError");
   });
 
-  test("refuses a login that is not an API key without any request", async () => {
+  test("refuses an OAuth login without any request", async () => {
     const fetcher = mockFetcher([]);
     const error = await bridgeErrorFrom(() =>
       runFetch(
