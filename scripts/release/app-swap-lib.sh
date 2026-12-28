@@ -125,32 +125,31 @@ verify_bundle_integrity() {
   fi
 }
 
-# Refuse to touch anything while a process runs from the installed app's
-# executable file, even before recovering an interrupted earlier operation.
+# Refuse to touch anything while a process runs from the installed app, even
+# before recovering an interrupted earlier operation. That operation may have
+# left the installed app in the swap folder. The files themselves are asked
+# about, so a damaged Info.plist does not hide a running app.
 assert_installed_app_not_running() {
-  [[ -d "$CURRENT_APP" ]] || return 0
-  local plist="$CURRENT_APP/Contents/Info.plist"
-  [[ -f "$plist" ]] || return 0
-  local name app_real executable output status
-  name="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleExecutable", ""))' "$plist" 2>/dev/null)" \
-    || swap_die "cannot read $plist to check whether TokenMeter is running"
-  [[ -n "$name" && "$name" != */* && "$name" != "." && "$name" != ".." ]] || return 0
-  app_real="$(cd "$CURRENT_APP" && pwd -P)"
-  executable="$app_real/Contents/MacOS/$name"
-  [[ -e "$executable" ]] || return 0
-  command -v lsof >/dev/null 2>&1 \
-    || swap_die "cannot check whether TokenMeter is running: lsof is required but not found"
-  if output="$(lsof -t -a -d txt -- "$executable" 2>&1)"; then status=0; else status=$?; fi
-  case "$status" in
-    0)
-      output="${output%$'\n'}"
-      output="${output//$'\n'/ }"
-      swap_die "TokenMeter is running (pid $output) from $executable; quit TokenMeter first" ;;
-    1)
-      [[ -z "$output" ]] || swap_die "cannot check whether TokenMeter is running: lsof failed: $output"
-      return 0 ;;
-    *) swap_die "cannot check whether TokenMeter is running: lsof exited $status: $output" ;;
-  esac
+  local bundle folder executables executable output status
+  for bundle in "$CURRENT_APP" "$SWAP_OLD_APP"; do
+    folder="$bundle/Contents/MacOS"
+    [[ -d "$folder" ]] || continue
+    folder="$(cd "$folder" && pwd -P)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle/Contents/MacOS"
+    executables="$(find -L "$folder" -type f)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
+    [[ -n "$executables" ]] || continue
+    command -v lsof >/dev/null 2>&1 \
+      || swap_die "cannot check whether TokenMeter is running: lsof is required but not found"
+    while IFS= read -r executable; do
+      if output="$(lsof -t -a -d txt -- "$executable" 2>&1)"; then status=0; else status=$?; fi
+      case "$status" in
+        0) swap_die "TokenMeter is running (pid ${output//$'\n'/ }) from $executable; quit TokenMeter first" ;;
+        1) [[ -z "$output" ]] || swap_die "cannot check whether TokenMeter is running: lsof failed: $output" ;;
+        *) swap_die "cannot check whether TokenMeter is running: lsof exited $status: $output" ;;
+      esac
+    done <<< "$executables"
+  done
 }
 
 write_state() {
