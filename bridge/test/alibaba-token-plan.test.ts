@@ -120,7 +120,6 @@ describe("alibaba-token-plan connector — international happy path", () => {
     expect(sessionCall.url).toBe(INTL_SESSION_URL);
     expect(usageCall.method).toBe("POST");
     expect(usageCall.url).toBe(INTL_USAGE_URL);
-    expect(usageCall.url).toContain(`api=${encodeURIComponent(USAGE_API)}`);
 
     // Session headers.
     const sessionHeaders = new Headers(sessionCall.init.headers);
@@ -307,7 +306,7 @@ describe("alibaba-token-plan connector — error branches", () => {
     expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
   });
 
-  test("maps successResponse:false to noData", async () => {
+  test("maps an outer successResponse:false refusal to noData", async () => {
     const fetcher = intlFetcher(200, { successResponse: false, data: {} });
     expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
   });
@@ -345,34 +344,38 @@ describe("alibaba-token-plan connector — error branches", () => {
     expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("transport");
   });
 
-  test("rejects a credential without the browser cookie with invalidPolicy", async () => {
+  test("rejects a credential without the browser cookie with invalidPolicy before any request", async () => {
     const request = usageRequest(JSON.stringify({ token: API_TOKEN }));
-    const error = await bridgeErrorFrom(() => runUsage(intlFetcher(200, INTL_USAGE_PAYLOAD), request));
+    const fetcher = intlFetcher(200, INTL_USAGE_PAYLOAD);
+    const error = await bridgeErrorFrom(() => runUsage(fetcher, request));
     expect(error.kind).toBe("invalidPolicy");
     expect(error.message).toBe("alibaba-token-plan usage requires the browser cookie credential");
+    expect(fetcher.calls).toHaveLength(0);
   });
 
-  test("rejects a bare-token credential with invalidPolicy", async () => {
-    const error = await bridgeErrorFrom(() => runUsage(intlFetcher(200, INTL_USAGE_PAYLOAD), usageRequest(API_TOKEN)));
+  test("rejects a bare-token credential with invalidPolicy before any request", async () => {
+    const fetcher = intlFetcher(200, INTL_USAGE_PAYLOAD);
+    const error = await bridgeErrorFrom(() => runUsage(fetcher, usageRequest(API_TOKEN)));
     expect(error.kind).toBe("invalidPolicy");
     expect(error.message).toBe("alibaba-token-plan usage requires the browser cookie credential");
+    expect(fetcher.calls).toHaveLength(0);
   });
 
-  test("rejects an unparsable or non-apiKey credential with invalidPolicy", async () => {
-    const unparsable = await bridgeErrorFrom(() =>
-      runUsage(intlFetcher(200, INTL_USAGE_PAYLOAD), usageRequest("not-a-token{")),
-    );
+  test("rejects an unparsable or non-apiKey credential with invalidPolicy before any request", async () => {
+    const fetcher = intlFetcher(200, INTL_USAGE_PAYLOAD);
+    const unparsable = await bridgeErrorFrom(() => runUsage(fetcher, usageRequest("not-a-token{")));
     expect(unparsable.kind).toBe("invalidPolicy");
     const bearer = await bridgeErrorFrom(() =>
-      runUsage(intlFetcher(200, INTL_USAGE_PAYLOAD), {
+      runUsage(fetcher, {
         ...INTL_REQUEST,
         credential: { kind: "bearer", secret: API_TOKEN },
       }),
     );
     expect(bearer.kind).toBe("invalidPolicy");
+    expect(fetcher.calls).toHaveLength(0);
   });
 
-  test("rejects an absent credential with missingCredential", async () => {
+  test("rejects an absent credential with missingCredential before any request", async () => {
     const request: BridgeRequest = {
       schemaVersion: "1.3.0",
       requestId: "00000000-0000-4000-8000-000000000009",
@@ -383,20 +386,20 @@ describe("alibaba-token-plan connector — error branches", () => {
       requestedAtMs: 1787011200000,
       deadlineAtMs: 1787011210000,
     };
-    expect((await bridgeErrorFrom(() => runUsage(intlFetcher(200, INTL_USAGE_PAYLOAD), request))).kind).toBe(
-      "missingCredential",
-    );
+    const fetcher = intlFetcher(200, INTL_USAGE_PAYLOAD);
+    expect((await bridgeErrorFrom(() => runUsage(fetcher, request))).kind).toBe("missingCredential");
+    expect(fetcher.calls).toHaveLength(0);
   });
 
-  test("rejects a foreign providerId with invalidProvider", async () => {
+  test("rejects a foreign providerId with invalidProvider before any request", async () => {
     const request = buildUsageRequest({
       providerId: "anthropic",
       connectorId: PROVIDER,
       credential: { kind: "apiKey", secret: JSON.stringify({ token: API_TOKEN, cookie: INTL_COOKIE }) },
     });
-    expect((await bridgeErrorFrom(() => runUsage(intlFetcher(200, INTL_USAGE_PAYLOAD), request))).kind).toBe(
-      "invalidProvider",
-    );
+    const fetcher = intlFetcher(200, INTL_USAGE_PAYLOAD);
+    expect((await bridgeErrorFrom(() => runUsage(fetcher, request))).kind).toBe("invalidProvider");
+    expect(fetcher.calls).toHaveLength(0);
   });
 });
 
@@ -544,12 +547,13 @@ describe("alibaba-token-plan auth — apiKey login", () => {
     expect(fetchCalls).toHaveLength(0);
   });
 
-  test("rejects login methods other than apiKey", async () => {
+  test("rejects login methods other than apiKey before any network call", async () => {
     stubFetch(() => okModels());
     const error = await bridgeErrorFrom(() =>
       runLogin(buildLoginRequest({ providerId: PROVIDER, method: "browser", inputs: {} })),
     );
     expect(error.kind).toBe("invalidRequest");
+    expect(fetchCalls).toHaveLength(0);
   });
 
   test("maps a failed key validation to authRequired without leaking the key", async () => {

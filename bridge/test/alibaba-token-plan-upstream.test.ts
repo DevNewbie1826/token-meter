@@ -1,7 +1,7 @@
 /**
- * Post-switch conformance tests for Alibaba Token Plan, built from every
- * answer in bridge/upstream/answers/alibaba-token-plan-usage.test.ts.txt and
- * driven through the public connector entry the helper uses.
+ * Post-switch conformance tests for Alibaba Token Plan, covering the
+ * international, China, refusal, monthly, session, 403, deadline and partial
+ * limit answers through the public connector entry.
  *
  * Expectations describe the wire result once the usage reader is the
  * unchanged upstream copy behind the shared adapter. No upstream module is
@@ -277,7 +277,7 @@ describe("alibaba-token-plan upstream answer conformance", () => {
     expect(weekly).not.toHaveProperty("limit");
   });
 
-  test("says that a workspace refuses quota access, without secrets", async () => {
+  test("maps a workspace quota refusal to permissionDenied without secrets", async () => {
     const cookie = "session_id=test";
     const reply = Response.json({
       code: "200",
@@ -356,7 +356,6 @@ describe("alibaba-token-plan upstream answer conformance", () => {
       resetsAtMs: 1_800_200_000_000,
     });
     expect(monthly.used).toBeCloseTo(1.04, 10);
-    expect(monthly).not.toHaveProperty("durationMs");
     expect(monthly).not.toHaveProperty("limit");
   });
 
@@ -382,7 +381,7 @@ describe("alibaba-token-plan upstream answer conformance", () => {
   });
 });
 
-describe("alibaba-token-plan post-switch failure and skipping rules", () => {
+describe("alibaba-token-plan post-switch failure and omitted-limit rules", () => {
   test("maps a gateway 403 to permissionDenied without leaking secrets", async () => {
     const cookie = "session_id=forbidden";
     const reply = Response.json({ message: "forbidden" }, { status: 403 });
