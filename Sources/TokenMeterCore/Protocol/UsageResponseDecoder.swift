@@ -14,8 +14,9 @@
 //
 // Utilization precedence: explicit resolvedFraction, used/positive limit,
 // then inverted remainingFraction. Raw remaining never invents a denominator.
-// Redundant ratios agree within 1e-9 and explicit used fractions must also
-// preserve the existing wire-severity consistency check.
+// Redundant ratios agree within 1e-9; that tolerance may cross a severity
+// band edge, so only the explicit fraction's band is checked against the
+// wire severity.
 import Foundation
 
 public enum UsageResponse: Equatable, Sendable {
@@ -384,9 +385,9 @@ public struct UsageResponseDecoder: Sendable {
                 throw BridgeServiceError.malformedPayload("invalid used/limit ratio")
             }
             if let fraction {
-                guard abs(fraction - ratio) <= epsilon,
-                      QuotaSeverity.resolve(fraction: fraction) == QuotaSeverity.resolve(fraction: ratio)
-                else { throw BridgeServiceError.malformedPayload("inconsistent fraction") }
+                guard abs(fraction - ratio) <= epsilon else {
+                    throw BridgeServiceError.malformedPayload("inconsistent fraction")
+                }
             } else {
                 resolved = ratio
             }
