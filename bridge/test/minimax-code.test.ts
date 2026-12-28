@@ -342,6 +342,24 @@ describe("minimaxCodeAuth", () => {
     expect(fetcher.calls).toHaveLength(1);
   });
 
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${VALIDATION_URL}`]: { status: 200, body: { base_resp: { status_code: 1004 }, status_msg: "login fail" } },
+    });
+    const error = await bridgeErrorFrom(() =>
+      loginMiniMaxCode(
+        "apiKey",
+        { apiKey: API_KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(API_KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
   test("rejects an empty key before any network call and maps abort to timeout", async () => {
     const events: AuthEvent[] = [];
     const fetcher = mockFetcher([]);
