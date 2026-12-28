@@ -302,9 +302,9 @@ describe("alibaba-token-plan connector — error branches", () => {
     expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps a payload without utilization windows to malformedPayload", async () => {
+  test("maps a payload without utilization windows to noData", async () => {
     const fetcher = intlFetcher(200, { successResponse: true, data: { DataV2: { data: {} } } });
-    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
   });
 
   test("maps successResponse:false to malformedPayload", async () => {

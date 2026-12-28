@@ -88,7 +88,13 @@ function quotaLimitCall(url: string): LimitCall {
   if (!url.includes("/data/api.json")) return { limit: "quota" };
   return {
     limit: "quota",
-    problem: (answer) => (isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined),
+    problem: (answer) => {
+      if (!isRecord(answer)) return undefined;
+      if (answer["code"] === "ConsoleNeedLogin") return "authRequired";
+      // A plan without any limit: a good answer, and no percentage in it.
+      const refused = answer["successResponse"] === false || !isRecord(answer["data"]) || answer["data"]["success"] === false;
+      return refused || JSON.stringify(answer).includes("Percentage") ? undefined : "noData";
+    },
   };
 }
 
