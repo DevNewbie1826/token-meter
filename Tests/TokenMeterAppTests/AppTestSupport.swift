@@ -55,6 +55,12 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
         return values[accountRef]
     }
 
+    var storedRefs: Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return Set(values.keys)
+    }
+
     var deleted: [String] {
         lock.lock()
         defer { lock.unlock() }

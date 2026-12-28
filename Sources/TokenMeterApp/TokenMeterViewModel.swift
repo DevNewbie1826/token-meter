@@ -845,6 +845,8 @@ final class TokenMeterViewModel: ObservableObject {
     }
 
     private func restoreHold(_ account: RegisteredProviderAccount, providerId: String) async {
+        // The account may have been removed or replaced while the caller waited.
+        guard accountsByProvider[providerId]?.accountRef == account.accountRef else { return }
         let error: BridgeServiceError
         if account.refusedRevision == account.credentialRevision {
             error = .authRequired

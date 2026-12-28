@@ -290,6 +290,7 @@ final class RefreshEngineTests: XCTestCase {
 
         XCTAssertEqual(model.accountRef(for: "synthetic"), account)
         XCTAssertTrue(credentials.stored(for: account)?.credential == before)
+        XCTAssertEqual(credentials.storedRefs, [account], "the new login is taken away again")
         XCTAssertEqual(model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
     }
 
@@ -306,16 +307,22 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
         let account = try XCTUnwrap(model.accountRef(for: "synthetic"))
         try credentials.delete(for: account)
-        // Not even the clean-up of the new login succeeds.
-        credentials.failsDeleting = true
         try FileManager.default.removeItem(at: directory)
         try Data().write(to: directory)
 
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
 
-        XCTAssertNil(credentials.stored(for: account))
+        XCTAssertEqual(credentials.storedRefs, [])
         XCTAssertEqual(
             model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
+
+        // When the clean-up fails too, the new login stays in the file, but
+        // never under the name of the account.
+        credentials.failsDeleting = true
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+        XCTAssertEqual(model.accountRef(for: "synthetic"), account)
+        XCTAssertEqual(credentials.storedRefs.count, 1)
+        XCTAssertNil(credentials.stored(for: account))
     }
 
     func testQuittingWritesARenewedLoginThatCouldNotBeWrittenBefore() async throws {
