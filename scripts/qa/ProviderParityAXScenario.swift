@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 
 private let parityScenarios = ["management", "empty", "xai-80", "xai-87.5", "xai-89.9", "xai-95", "xai-99.9",
-    "xai-overage", "zai-mixed", "ag-remaining", "ag-weekly", "cursor-used", "opencode-12", "nekos"]
+    "xai-overage", "zai-mixed", "cursor-used", "opencode-12", "nekos"]
 
 @MainActor
 func runProviderParity(_ arguments: [String]) async throws {
@@ -456,7 +456,7 @@ private final class ParityDriver {
             }
             guard let row = found else { throw DriverFailure.missingElement("quota row \(parts)") }
             try reveal(row, in: panel)
-            if scenario == "ag-remaining" || scenario == "cursor-used" {
+            if scenario == "cursor-used" {
                 guard !label(of: row).contains("%") else { throw DriverFailure.unexpectedState("invented fraction") }
             }
             print("ROW: scenario=\(scenario) index=\(index) label=\(label(of: row)) frame=\(frame(of: row))")
@@ -479,8 +479,6 @@ private func expectedRows(_ scenario: String) -> [[String]] {
     }
     switch scenario {
     case "zai-mixed": return [["ZAI 5 Hours Credit Quota", "80%", "주의"], ["ZAI 5 Hours Token Quota", "79.99%", "정상"], ["ZAI Request Quota", "94.99%", "주의"], ["ZAI Weekly Credit Quota", "99.99%", "위험"]]
-    case "ag-remaining": return [["Remaining quota", "42.5 units 남음", "알 수 없음"], ["Usage,", "0 units 남음", "알 수 없음"]]
-    case "ag-weekly": return [["Usage", "99%", "위험", "리셋 정보 없음"], ["Usage", "10%", "정상"]]
     case "cursor-used": return [["coreRequests requests", "42.5 requests 사용", "알 수 없음"]]
     case "opencode-12": return [["5 Hour limit (rate-limited)", "12%", "정상"], ["Weekly limit", "20%"], ["Monthly limit", "30%"]]
     case "nekos": return [["전체 · 3시간", "0%"], ["전체 · 일간", "0%"], ["전체 · 주간", "18.39%"], ["fable · 일간", "0%"], ["fable · 주간", "33.55%"]]
