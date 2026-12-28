@@ -137,18 +137,14 @@ import {
 import type { CallbackResult, LoopbackCallbackHandle } from "../auth/loopback";
 import { generatePKCE } from "../auth/pkce";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
+import { fetchUpstreamUsage } from "../connectors/upstream";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type {
-  BridgeCredential,
-  BridgeRequest,
-  BridgeSuccessResponse,
-  OAuthCredential,
-  UsageReport,
-  UsageWindow,
-} from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
+import type { UpstreamCredential, UpstreamLimit, UpstreamReader } from "#upstream/usage";
+import { openaiCodexUsageProvider } from "#upstream/usage/openai-codex";
 
 const PROVIDER_ID = "openai-codex";
 const CONNECTOR_VERSION = "openai-codex-1";
@@ -175,38 +171,15 @@ const DEVICE_POLL_SAFETY_MARGIN_MS = 3_000;
 /** OMP DEVICE_MAX_POLLS: upper bound on device-code polling. */
 const DEVICE_MAX_POLLS = 120;
 
-// OMP packages/catalog/src/wire/codex.ts.
-const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 /** OMP OPENAI_HEADER_VALUES.ORIGINATOR_CODEX. */
 const ORIGINATOR_CODEX = "pi";
-
-// OMP packages/utils/src/dirs.ts: USER_AGENT = `omp/${VERSION}` at the pin.
-const USER_AGENT = "omp/17.3.7";
-
-// OMP packages/ai/src/usage/openai-codex.ts + openai-codex-reset.ts.
-const USAGE_PATH = "wham/usage";
-const RESET_CREDITS_PATH = "wham/rate-limit-reset-credits";
 
 /** Bridge pre-rotation window: rotate when expiry is missing or this close. */
 const ROTATION_WINDOW_MS = 60_000;
 
 // ---------------------------------------------------------------------------
-// Shared small helpers (OMP pi-catalog toNumber, oauth decodeJwt, usage
-// base64UrlDecode/parseJwt)
+// Shared small helpers (OMP oauth decodeJwt)
 // ---------------------------------------------------------------------------
-
-function toNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
 
 type CodexTokenProfile = {
   readonly accountId: string | undefined;
@@ -255,286 +228,6 @@ function getTokenProfile(
     email: payload?.email ?? idPayload?.email,
     planType: payload?.planType ?? idPayload?.planType,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Usage normalization (OMP packages/ai/src/usage/openai-codex.ts)
-// ---------------------------------------------------------------------------
-
-interface ParsedUsageWindow {
-  readonly usedPercent?: number;
-  readonly limitWindowSeconds?: number;
-  readonly resetAfterSeconds?: number;
-  readonly resetAt?: number;
-}
-
-interface ParsedAdditionalUsage {
-  readonly limitName?: string;
-  readonly meteredFeature?: string;
-  readonly allowed?: boolean;
-  readonly limitReached?: boolean;
-  readonly primary?: ParsedUsageWindow;
-  readonly secondary?: ParsedUsageWindow;
-}
-
-interface ParsedUsage {
-  readonly allowed?: boolean | undefined;
-  readonly limitReached?: boolean | undefined;
-  readonly primary?: ParsedUsageWindow | undefined;
-  readonly secondary?: ParsedUsageWindow | undefined;
-  readonly additional: readonly ParsedAdditionalUsage[];
-}
-
-function toBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
-}
-
-function parseUsageWindow(value: unknown): ParsedUsageWindow | undefined {
-  if (!isRecord(value)) return undefined;
-  const usedPercent = toNumber(value["used_percent"]);
-  const limitWindowSeconds = toNumber(value["limit_window_seconds"]);
-  const resetAfterSeconds = toNumber(value["reset_after_seconds"]);
-  const resetAt = toNumber(value["reset_at"]);
-  if (
-    usedPercent === undefined &&
-    limitWindowSeconds === undefined &&
-    resetAfterSeconds === undefined &&
-    resetAt === undefined
-  ) {
-    return undefined;
-  }
-  return {
-    ...(usedPercent !== undefined ? { usedPercent } : {}),
-    ...(limitWindowSeconds !== undefined ? { limitWindowSeconds } : {}),
-    ...(resetAfterSeconds !== undefined ? { resetAfterSeconds } : {}),
-    ...(resetAt !== undefined ? { resetAt } : {}),
-  };
-}
-
-function parseAdditionalRateLimit(value: unknown): ParsedAdditionalUsage | null {
-  if (!isRecord(value)) return null;
-  const limitName = typeof value["limit_name"] === "string" ? value["limit_name"] : undefined;
-  const meteredFeature = typeof value["metered_feature"] === "string" ? value["metered_feature"] : undefined;
-  const rateLimit = isRecord(value["rate_limit"]) ? value["rate_limit"] : undefined;
-  if (rateLimit === undefined) return null;
-  const primary = parseUsageWindow(rateLimit["primary_window"]);
-  const secondary = parseUsageWindow(rateLimit["secondary_window"]);
-  const allowed = toBoolean(rateLimit["allowed"]);
-  const limitReached = toBoolean(rateLimit["limit_reached"]);
-  if (primary === undefined && secondary === undefined && allowed === undefined && limitReached === undefined) {
-    return null;
-  }
-  return {
-    ...(limitName !== undefined ? { limitName } : {}),
-    ...(meteredFeature !== undefined ? { meteredFeature } : {}),
-    ...(allowed !== undefined ? { allowed } : {}),
-    ...(limitReached !== undefined ? { limitReached } : {}),
-    ...(primary !== undefined ? { primary } : {}),
-    ...(secondary !== undefined ? { secondary } : {}),
-  };
-}
-
-function parseUsagePayload(value: unknown): ParsedUsage | null {
-  if (!isRecord(value)) return null;
-  const rateLimit = isRecord(value["rate_limit"]) ? value["rate_limit"] : undefined;
-  const additionalRaw = Array.isArray(value["additional_rate_limits"]) ? value["additional_rate_limits"] : [];
-  const additional = additionalRaw
-    .map(parseAdditionalRateLimit)
-    .filter((entry): entry is ParsedAdditionalUsage => entry !== null);
-  if (rateLimit === undefined && additional.length === 0) return null;
-  const parsed: ParsedUsage = {
-    ...(rateLimit !== undefined ? { allowed: toBoolean(rateLimit["allowed"]) } : {}),
-    ...(rateLimit !== undefined ? { limitReached: toBoolean(rateLimit["limit_reached"]) } : {}),
-    ...(rateLimit !== undefined ? { primary: parseUsageWindow(rateLimit["primary_window"]) } : {}),
-    ...(rateLimit !== undefined ? { secondary: parseUsageWindow(rateLimit["secondary_window"]) } : {}),
-    additional,
-  };
-  if (
-    parsed.primary === undefined &&
-    parsed.secondary === undefined &&
-    parsed.allowed === undefined &&
-    parsed.limitReached === undefined &&
-    parsed.additional.length === 0
-  ) {
-    return null;
-  }
-  return parsed;
-}
-
-/**
- * OMP parseResetCredits: the rate_limit_reset_credits block of /wham/usage,
- * reduced to the banked-reset count (the credit objects have no bridge
- * surface).
- */
-function parseResetCredits(value: unknown): number | undefined {
-  if (!isRecord(value)) return undefined;
-  const block = value["rate_limit_reset_credits"];
-  if (!isRecord(block)) return undefined;
-  const availableCount = toNumber(block["available_count"]);
-  if (availableCount === undefined) return undefined;
-  return Math.max(0, Math.trunc(availableCount));
-}
-
-/**
- * OMP listCodexResetCredits payload parse: null on a non-object (the fetch
- * failure paths stay in the caller), otherwise the reported available_count
- * with the available-credit count as fallback.
- */
-function parseResetCreditList(value: unknown): number | null {
-  if (!isRecord(value)) return null;
-  const credits = Array.isArray(value["credits"])
-    ? value["credits"].filter((entry): entry is Record<string, unknown> => isRecord(entry))
-    : [];
-  const reported = toNumber(value["available_count"]);
-  if (reported !== undefined) {
-    return Math.max(0, Math.trunc(reported));
-  }
-  return credits.filter((entry) => {
-    const status = entry["status"];
-    return (typeof status === "string" ? status : "available") === "available";
-  }).length;
-}
-
-/** OMP formatWindowLabel: "5 Hours", "1 Hour". */
-function formatWindowLabel(value: number, unit: "hour" | "day"): string {
-  const rounded = Math.round(value);
-  const suffix = rounded === 1 ? unit : `${unit}s`;
-  return `${rounded} ${suffix}`;
-}
-
-/** OMP buildWindowLabel: window id + label from limit_window_seconds. */
-function buildWindowIdentity(seconds: number, key: "primary" | "secondary"): { id: string; label: string } {
-  const daySeconds = 86_400;
-  if (seconds >= daySeconds) {
-    const days = Math.round(seconds / daySeconds);
-    return { id: `${days}d`, label: formatWindowLabel(days, "day") };
-  }
-  const hours = Math.max(1, Math.round(seconds / 3600));
-  return { id: `${hours}h`, label: formatWindowLabel(hours, "hour") };
-}
-
-/**
- * OMP resolveResetTime: reset_at coerced seconds->ms when it predates the
- * ms era, else now + reset_after_seconds.
- */
-function resolveResetTimeMs(window: ParsedUsageWindow, nowMs: number): number | undefined {
-  if (window.resetAt !== undefined) {
-    const resetAtMs = window.resetAt > 1_000_000_000_000 ? window.resetAt : window.resetAt * 1000;
-    if (Number.isFinite(resetAtMs)) return resetAtMs;
-  }
-  if (window.resetAfterSeconds !== undefined) {
-    return nowMs + window.resetAfterSeconds * 1000;
-  }
-  return undefined;
-}
-
-/** One bridge UsageWindow per OMP-normalized Codex limit. */
-function buildCodexWindow(args: {
-  readonly id: string;
-  readonly key: "primary" | "secondary";
-  readonly window: ParsedUsageWindow;
-  readonly allowed?: boolean | undefined;
-  readonly limitReached?: boolean | undefined;
-  readonly displayName?: string;
-  readonly nowMs: number;
-}): UsageWindow {
-  const identity =
-    args.window.limitWindowSeconds !== undefined
-      ? buildWindowIdentity(args.window.limitWindowSeconds, args.key)
-      : {
-          id: args.key,
-          label: args.key === "primary" ? "Primary window" : "Secondary window",
-        };
-  const label =
-    args.displayName !== undefined ? `${identity.label} (${args.displayName})` : identity.label;
-  const resetsAtMs = resolveResetTimeMs(args.window, args.nowMs);
-  const usedPercent = args.window.usedPercent;
-  if (usedPercent === undefined) {
-    return {
-      id: args.id,
-      label,
-      unit: "percent",
-      severity: "unknown",
-      ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-    };
-  }
-  const clamped = Math.min(Math.max(usedPercent, 0), 100);
-  const usedFraction = clamped / 100;
-  return {
-    id: args.id,
-    label,
-    unit: "percent",
-    resolvedFraction: usedFraction,
-    severity: severityForFraction(usedFraction),
-    used: clamped,
-    limit: 100,
-    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-  };
-}
-
-/** OMP additionalLimitSlug: spark/bengalfox probes, else slugified source. */
-function additionalLimitSlug(limitName: string | undefined, meteredFeature: string | undefined): string {
-  const probe = `${limitName ?? ""} ${meteredFeature ?? ""}`.toLowerCase();
-  if (probe.includes("spark") || probe.includes("bengalfox")) return "spark";
-  const source = (meteredFeature ?? limitName ?? "extra").toLowerCase();
-  return (
-    source
-      .replace(/^codex[-_]/, "")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "extra"
-  );
-}
-
-/** OMP additionalDisplayName. */
-function additionalDisplayName(slug: string, limitName: string | undefined): string {
-  if (slug === "spark") return "Spark";
-  if (limitName !== undefined) return limitName;
-  return slug.replace(/(^|-)([a-z])/g, (_match, separator: string, character: string) =>
-    `${separator === "-" ? " " : ""}${character.toUpperCase()}`,
-  );
-}
-
-function buildCodexWindows(parsed: ParsedUsage, nowMs: number): UsageWindow[] {
-  const windows: UsageWindow[] = [];
-  const flags = { allowed: parsed.allowed, limitReached: parsed.limitReached };
-  if (parsed.primary !== undefined) {
-    windows.push(buildCodexWindow({ id: "openai-codex:primary", key: "primary", window: parsed.primary, ...flags, nowMs }));
-  }
-  if (parsed.secondary !== undefined) {
-    windows.push(
-      buildCodexWindow({ id: "openai-codex:secondary", key: "secondary", window: parsed.secondary, ...flags, nowMs }),
-    );
-  }
-  for (const extra of parsed.additional) {
-    const slug = additionalLimitSlug(extra.limitName, extra.meteredFeature);
-    const displayName = additionalDisplayName(slug, extra.limitName);
-    const extraFlags = { allowed: extra.allowed, limitReached: extra.limitReached };
-    if (extra.primary !== undefined) {
-      windows.push(
-        buildCodexWindow({
-          id: `openai-codex:${slug}:primary`,
-          key: "primary",
-          window: extra.primary,
-          displayName,
-          ...extraFlags,
-          nowMs,
-        }),
-      );
-    }
-    if (extra.secondary !== undefined) {
-      windows.push(
-        buildCodexWindow({
-          id: `openai-codex:${slug}:secondary`,
-          key: "secondary",
-          window: extra.secondary,
-          displayName,
-          ...extraFlags,
-          nowMs,
-        }),
-      );
-    }
-  }
-  return windows;
 }
 
 // ---------------------------------------------------------------------------
@@ -605,40 +298,9 @@ async function renewCodexToken(
 const rotateCodexToken = durableRotation(renewCodexToken);
 
 // ---------------------------------------------------------------------------
-// Usage connector (OMP packages/ai/src/usage/openai-codex.ts)
+// Usage connector (unchanged OMP packages/ai/src/usage/openai-codex.ts via
+// the shared upstream connection)
 // ---------------------------------------------------------------------------
-
-/** OMP normalizeCodexBaseUrl: canonical ChatGPT origins only, path collapsed. */
-export function normalizeCodexBaseUrl(baseUrl: string | undefined): string {
-  const trimmed = baseUrl?.trim().replace(/\/+$/, "");
-  if (trimmed === undefined || trimmed === "") return CODEX_BASE_URL;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return CODEX_BASE_URL;
-  }
-  const host = parsed.host.toLowerCase();
-  if (host !== "chatgpt.com" && host !== "chat.openai.com") return CODEX_BASE_URL;
-  return `${parsed.origin}/backend-api`;
-}
-
-function codexUrl(baseUrl: string, path: string): string {
-  const normalized = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-  return `${normalized}${path}`;
-}
-
-/** OMP usage headers: Bearer + USER_AGENT, ChatGPT-Account-Id when known. */
-function usageHeaders(accessToken: string, accountId: string | undefined): Record<string, string> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${accessToken}`,
-    "User-Agent": USER_AGENT,
-  };
-  if (accountId !== undefined) {
-    headers["ChatGPT-Account-Id"] = accountId;
-  }
-  return headers;
-}
 
 export type OpenAICodexUsageInput = {
   readonly request: BridgeRequest;
@@ -646,10 +308,91 @@ export type OpenAICodexUsageInput = {
   readonly nowMs: number;
 };
 
+type CodexUpstreamReport = {
+  readonly limits: readonly UpstreamLimit[];
+  readonly resetCredits?: { readonly availableCount?: number };
+};
+
+/**
+ * The shared connection maps limits only; the unchanged copy also reports
+ * saved reset credits. Observe the copy's own report without adding a request
+ * or a second parser.
+ */
+function codexReaderWithResetCredits(): {
+  readonly reader: UpstreamReader;
+  resetCredits(): number | undefined;
+} {
+  let availableCount: number | undefined;
+  return {
+    reader: {
+      id: openaiCodexUsageProvider.id,
+      async fetchUsage(params, context) {
+        const report = (await openaiCodexUsageProvider.fetchUsage(params, context)) as CodexUpstreamReport | null;
+        const count = report?.resetCredits?.availableCount;
+        if (typeof count === "number" && Number.isFinite(count)) {
+          availableCount = count;
+        }
+        return report;
+      },
+    },
+    resetCredits: () => availableCount,
+  };
+}
+
+async function fetchCodexUpstreamUsage(input: {
+  readonly request: BridgeRequest;
+  readonly fetcher: Fetcher;
+  readonly nowMs: number;
+  readonly credential: OAuthCredential;
+}): Promise<{ readonly response: BridgeSuccessResponse; readonly resetCredits: number | undefined }> {
+  const { request, fetcher, nowMs, credential } = input;
+  const identity = credential.oauth.identity;
+  const accountId = identity?.["accountId"];
+  const email = identity?.["email"];
+  const baseUrl = identity?.["baseUrl"];
+  const credentialFields: Partial<UpstreamCredential> = {
+    ...(accountId !== undefined && accountId !== "" ? { accountId } : {}),
+    ...(email !== undefined && email !== "" ? { email } : {}),
+  };
+  const capture = codexReaderWithResetCredits();
+  const upstreamRequest: BridgeRequest = { ...request, credential };
+  const response = await fetchUpstreamUsage({
+    reader: capture.reader,
+    request: upstreamRequest,
+    fetcher,
+    nowMs,
+    connectorVersion: CONNECTOR_VERSION,
+    sourceKind: "privateApi",
+    endpointLabel: "OpenAI Codex usage endpoint",
+    ...(Object.keys(credentialFields).length === 0 ? {} : { credentialFields }),
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    carriesLimits: (url) => url.endsWith("/wham/usage"),
+  });
+  return { response, resetCredits: capture.resetCredits() };
+}
+
+function finishCodexResponse(
+  response: BridgeSuccessResponse,
+  resetCredits: number | undefined,
+  rotated: OAuthCredential | undefined,
+): BridgeSuccessResponse {
+  let next = response;
+  if (resetCredits !== undefined) {
+    const index = next.report.windows.findIndex((entry) => entry.id === "openai-codex:primary");
+    const primary = index >= 0 ? next.report.windows[index] : undefined;
+    if (primary !== undefined) {
+      const windows = [...next.report.windows];
+      windows[index] = { ...primary, resetCredits: Math.max(0, Math.trunc(resetCredits)) };
+      next = { ...next, report: { ...next.report, windows } };
+    }
+  }
+  return rotated === undefined ? next : { ...next, refreshedCredential: rotated };
+}
+
 export async function fetchOpenAICodexUsage(input: OpenAICodexUsageInput): Promise<BridgeSuccessResponse> {
   const { request, fetcher, nowMs } = input;
   if (request.providerId !== PROVIDER_ID) {
-    throw new BridgeError("invalidProvider", `openai-codex connector received providerId "${request.providerId}"`);
+    throw new BridgeError("invalidProvider", "openai-codex connector received providerId \"" + request.providerId + "\"");
   }
   const credential = request.credential;
   if (credential === undefined) {
@@ -675,103 +418,23 @@ export async function fetchOpenAICodexUsage(input: OpenAICodexUsageInput): Promi
     rotated = current;
   }
 
-  const identity = oauth.identity;
-  const accountId =
-    (identity !== undefined && identity["accountId"] !== undefined && identity["accountId"] !== ""
-      ? identity["accountId"]
-      : undefined) ?? getTokenProfile(current.oauth.access).accountId;
-  const baseUrl = normalizeCodexBaseUrl(identity?.["baseUrl"]);
-  const usageUrl = codexUrl(baseUrl, USAGE_PATH);
-
-  const fetchUsagePayload = async (access: string): Promise<unknown> => {
-    const response = await callProviderHttp({
-      call: { url: usageUrl, method: "GET", headers: usageHeaders(access, accountId) },
-      fetcher,
-      signal,
-      endpointLabel: "OpenAI Codex usage endpoint",
-      extraSecrets: [access],
-    });
-    return await response.json();
-  };
-
-  let payload: unknown;
   try {
-    payload = await fetchUsagePayload(current.oauth.access);
+    const first = await fetchCodexUpstreamUsage({ request, fetcher, nowMs, credential: current });
+    return finishCodexResponse(first.response, first.resetCredits, rotated);
   } catch (error) {
     // 401 mid-flow: rotate once and retry once (bridge common rule).
     if (error instanceof BridgeError && error.kind === "authRequired" && rotated === undefined && canRotate) {
       current = await rotateCodexToken(credential, fetcher, signal, nowMs);
       rotated = current;
       try {
-        payload = await fetchUsagePayload(current.oauth.access);
+        const retry = await fetchCodexUpstreamUsage({ request, fetcher, nowMs, credential: current });
+        return finishCodexResponse(retry.response, retry.resetCredits, rotated);
       } catch (retryError) {
         throw rethrowWithRefreshedCredential(retryError, rotated);
       }
-    } else {
-      throw rethrowWithRefreshedCredential(error, rotated);
     }
+    throw rethrowWithRefreshedCredential(error, rotated);
   }
-
-  const parsed = parseUsagePayload(payload);
-  const windows = parsed === null ? [] : buildCodexWindows(parsed, nowMs);
-  if (windows.length === 0) {
-    throw rethrowWithRefreshedCredential(
-      new BridgeError("noData", "openai-codex usage response contained no usable rate-limit windows"),
-      rotated,
-    );
-  }
-
-  // Saved-reset count per OMP: parse the /wham/usage block, and when it is
-  // positive sync the live count from the dedicated detail endpoint.
-  let resetCredits = parseResetCredits(payload);
-  if (resetCredits !== undefined && resetCredits > 0) {
-    try {
-      const detail = await callProviderHttp({
-        call: {
-          url: codexUrl(baseUrl, RESET_CREDITS_PATH),
-          method: "GET",
-          headers: usageHeaders(current.oauth.access, accountId),
-        },
-        fetcher,
-        signal,
-        endpointLabel: "OpenAI Codex reset-credits endpoint",
-        extraSecrets: [current.oauth.access],
-      });
-      const listCount = parseResetCreditList(await detail.json());
-      if (listCount !== null) {
-        resetCredits = listCount;
-      }
-    } catch {
-      // Deliberately best-effort (OMP listCodexResetCredits returns null on
-      // every failure and the stale payload count survives).
-    }
-  }
-  if (resetCredits !== undefined) {
-    const primaryIndex = windows.findIndex((window) => window.id === "openai-codex:primary");
-    const primary = windows[primaryIndex];
-    if (primary !== undefined) {
-      windows[primaryIndex] = { ...primary, resetCredits };
-    }
-  }
-
-  const report: UsageReport = {
-    productKind: "quota",
-    sourceKind: "privateApi",
-    fetchedAtMs: nowMs,
-    connectorVersion: CONNECTOR_VERSION,
-    windows,
-  };
-  return {
-    schemaVersion: PROTOCOL_VERSION,
-    requestId: request.requestId,
-    providerId: request.providerId,
-    connectorId: request.connectorId,
-    accountRef: request.accountRef,
-    status: "ok",
-    completedAtMs: nowMs,
-    report,
-    ...(rotated !== undefined ? { refreshedCredential: rotated } : {}),
-  };
 }
 
 export const openaiCodexConnector: ConnectorModule = {

@@ -220,14 +220,14 @@ async function runUsage(
   readonly calls: readonly RecordedCall[];
 }> {
   const identity: Record<string, string> = { accountId: ACCOUNT_ID };
-  if (options.baseUrl !== undefined) identity.baseUrl = options.baseUrl;
+  if (options.baseUrl !== undefined) identity["baseUrl"] = options.baseUrl;
   const request = usageRequest(options.credential ?? credential(identity));
   const { fetcher, calls } = makeFetcher(payload, options.route);
   const response = await fetchUsage({ request, fetcher, nowMs: NOW_MS });
   return { response, request, calls };
 }
 
-function expectOkEnvelope(response: BridgeSuccessResponse, request: BridgeRequest): void {
+function expectEnvelope(response: BridgeSuccessResponse, request: BridgeRequest): void {
   expect(response.schemaVersion).toBe("1.3.0");
   expect(response.requestId).toBe(request.requestId);
   expect(response.providerId).toBe("openai-codex");
@@ -235,7 +235,6 @@ function expectOkEnvelope(response: BridgeSuccessResponse, request: BridgeReques
   expect(response.accountRef).toBe(request.accountRef);
   expect(response.status).toBe("ok");
   expect(response.completedAtMs).toBe(NOW_MS);
-  expect(response.refreshedCredential).toBeUndefined();
   expect(response.report.productKind).toBe("quota");
   expect(response.report.sourceKind).toBe("privateApi");
   expect(response.report.fetchedAtMs).toBe(NOW_MS);
@@ -249,6 +248,11 @@ function expectOkEnvelope(response: BridgeSuccessResponse, request: BridgeReques
   ]);
   expectNoModelFields(response);
   expect(JSON.stringify(response)).not.toContain(ACCESS);
+}
+
+function expectOkEnvelope(response: BridgeSuccessResponse, request: BridgeRequest): void {
+  expect(response.refreshedCredential).toBeUndefined();
+  expectEnvelope(response, request);
 }
 
 function expectUpstreamCalls(
@@ -277,12 +281,16 @@ function windowById(response: BridgeSuccessResponse, id: string): UsageWindow {
   return only;
 }
 
-function expectMainWindows(response: BridgeSuccessResponse): void {
+function expectMainWindows(
+  response: BridgeSuccessResponse,
+  extraIds: readonly string[] = [],
+): void {
   expect(response.report.windows.map((entry) => entry.id)).toEqual([
     "openai-codex:primary",
     "openai-codex:secondary",
     "openai-codex:spark:primary",
     "openai-codex:spark:secondary",
+    ...extraIds,
   ]);
   const primary = windowById(response, "openai-codex:primary");
   expect(primary).toMatchObject({
@@ -561,14 +569,7 @@ describe("openai-codex post-switch upstream answers", () => {
     });
     expectOkEnvelope(response, request);
     expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL]);
-    expect(response.report.windows.map((entry) => entry.id)).toEqual([
-      "openai-codex:primary",
-      "openai-codex:secondary",
-      "openai-codex:spark:primary",
-      "openai-codex:spark:secondary",
-      "openai-codex:spend-cap",
-    ]);
-    expectMainWindows(response);
+    expectMainWindows(response, ["openai-codex:spend-cap"]);
     expect(windowById(response, "openai-codex:spend-cap")).toMatchObject({
       label: "Spend cap",
       unit: "credits",
@@ -838,6 +839,35 @@ describe("openai-codex post-switch wire constraints", () => {
     expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
   });
 
+  test("refuses a login the unchanged reader cannot use without making a request", async () => {
+    const credentialValue: OAuthCredential = {
+      kind: "oauth",
+      secret: "",
+      oauth: { access: "", expiresAtMs: NOW_MS + 3_600_000, identity: { accountId: ACCOUNT_ID } },
+    };
+    const { fetcher, calls } = makeFetcher(makePayload());
+    const error = await bridgeErrorFrom(() =>
+      fetchUsage({ request: usageRequest(credentialValue), fetcher, nowMs: NOW_MS }),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a failed call that carries no limits stays silent", async () => {
+    const payload = { ...makePayload(), rate_limit_reset_credits: { available_count: 2 } };
+    const { response, request, calls } = await runUsage(payload, {
+      route: (url) => {
+        if (url.endsWith("/accounts/verified_access")) return new Response("", { status: 503 });
+        if (url.includes("rate-limit-reset-credits")) return new Response("", { status: 500 });
+        return undefined;
+      },
+    });
+    expectOkEnvelope(response, request);
+    expectUpstreamCalls(calls, [VERIFIED_ACCESS_URL, USAGE_URL, RESET_CREDITS_URL]);
+    expectMainWindows(response);
+    expect(windowById(response, "openai-codex:primary").resetCredits).toBe(2);
+  });
+
   test("drops upstream raw payloads and metadata so the response stays small", async () => {
     const payload = { ...makePayload(), blob: "x".repeat(3 * 1024 * 1024), plan_type: "pro" };
     const { response, request, calls } = await runUsage(payload);
@@ -874,7 +904,7 @@ describe("openai-codex post-switch token rotation", () => {
     );
     const request = usageRequest(rotatingCredential);
     const response = await fetchUsage({ request, fetcher, nowMs: NOW_MS });
-    expectOkEnvelope({ ...response, refreshedCredential: undefined }, request);
+    expectEnvelope(response, request);
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `POST ${TOKEN_URL}`,
       `GET ${VERIFIED_ACCESS_URL}`,
@@ -935,7 +965,7 @@ describe("openai-codex post-switch token rotation", () => {
     };
     const request = usageRequest(credentialValue);
     const response = await fetchUsage({ request, fetcher, nowMs: NOW_MS });
-    expectOkEnvelope({ ...response, refreshedCredential: undefined }, request);
+    expectEnvelope(response, request);
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${VERIFIED_ACCESS_URL}`,
       `GET ${USAGE_URL}`,
