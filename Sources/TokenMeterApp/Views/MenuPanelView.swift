@@ -159,7 +159,13 @@ struct MenuPanelView: View {
 /// In the panel and in the app menu, so that Cmd+Q works in both.
 struct QuitButton: View {
     var body: some View {
-        Button("종료") { NSApp.terminate(nil) }
+        Button("종료") {
+            // Not from inside a block of the main queue: there the app would
+            // wait for its helpers while nothing on the main actor can run.
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { NSApp.terminate(nil) }
+            }
+        }
             .keyboardShortcut("q")
             .accessibilityIdentifier("quit-button")
     }
