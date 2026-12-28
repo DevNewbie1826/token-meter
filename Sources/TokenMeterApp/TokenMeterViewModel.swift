@@ -23,9 +23,6 @@ final class TokenMeterViewModel: ObservableObject {
         let credentialRevision: Int
         var notBeforeMs: Int64?
         var refusedRevision: Int?
-        /// New with each login, kept when the login is renewed: a fetch with
-        /// an older login changes nothing any more.
-        var login = UUID()
     }
 
     private struct ActiveLogin {
@@ -291,7 +288,7 @@ final class TokenMeterViewModel: ObservableObject {
             await self?.persistRefreshedCredential(credential, provider: provider, account: account)
         }
         let response = await bridge.fetchUsage(request, onRotation: storeRotation)
-        guard accountsByProvider[key.providerId]?.login == account.login else {
+        guard accountsByProvider[key.providerId]?.accountRef == account.accountRef else {
             // An account removed while its fetch was running stays removed.
             return .failed(.missingCredential)
         }
@@ -715,45 +712,70 @@ final class TokenMeterViewModel: ObservableObject {
         accountLabel: String?
     ) async {
         let existing = accountsByProvider[provider.id]
-        let accountRef = existing?.accountRef ?? UUID().uuidString
+        // Every login gets a place of its own. The record moves to it in one
+        // step, so an old name never stands beside a new login.
+        let accountRef = UUID().uuidString
         let label = normalizedAccountLabel(accountLabel, provider: provider)
-        let previous = existing == nil ? nil : (try? credentialStore.load(for: accountRef))?.credential
 
+        let account: RegisteredProviderAccount
         do {
-            let revision = try credentialStore.save(credential: credential, for: accountRef)
-            let account = RegisteredProviderAccount(
+            account = RegisteredProviderAccount(
                 accountRef: accountRef,
                 accountLabel: label,
-                credentialRevision: revision,
+                credentialRevision: try credentialStore.save(credential: credential, for: accountRef),
                 notBeforeMs: existing?.notBeforeMs
             )
-            do {
-                try persistAccount(providerID: provider.id, account: account)
-            } catch {
-                var message = "계정 정보를 저장하지 못했습니다."
-                if let previous, (try? credentialStore.save(credential: previous, for: accountRef)) != nil {
-                    message += " 이전 로그인은 그대로 있습니다."
-                } else {
-                    try? credentialStore.delete(for: accountRef)
-                    if existing != nil { message += " 저장된 로그인이 없으니 다시 로그인해 주세요." }
-                }
-                managementError = message
-                return
-            }
-
-            accountsByProvider[provider.id] = account
-            registeredProviderIDs.insert(provider.id)
-            managementError = nil
-            authenticationErrors.removeValue(forKey: provider.id)
-            let key = AccountKey(providerId: provider.id, accountRef: accountRef)
-            newCredentials[key] = credential
-            unsavedCredentials.removeValue(forKey: key)
-            await refreshCoordinator.noteNewLogin(key: key)
-            await updateCard(for: key)
-            await refresh(providerId: provider.id)
         } catch {
             managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+            return
         }
+        do {
+            try persistAccount(providerID: provider.id, account: account, replacing: existing?.accountRef)
+        } catch {
+            try? credentialStore.delete(for: accountRef)
+            managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
+            return
+        }
+
+        accountsByProvider[provider.id] = account
+        registeredProviderIDs.insert(provider.id)
+        managementError = nil
+        authenticationErrors.removeValue(forKey: provider.id)
+        let key = AccountKey(providerId: provider.id, accountRef: accountRef)
+        newCredentials[key] = credential
+        if let existing {
+            let oldKey = AccountKey(providerId: provider.id, accountRef: existing.accountRef)
+            newCredentials.removeValue(forKey: oldKey)
+            unsavedCredentials.removeValue(forKey: oldKey)
+            cards.removeAll { $0.provider.id == provider.id && $0.accountRef == existing.accountRef }
+            cards.append(emptyCard(for: account, provider: provider, error: nil))
+            cards.sort { $0.provider.displayName < $1.provider.displayName }
+            do {
+                try credentialStore.delete(for: existing.accountRef)
+            } catch {
+                managementError = "이전 로그인을 auth.json에서 지우지 못했습니다."
+            }
+            await refreshCoordinator.remove(key: oldKey)
+        }
+        await restoreHold(account, providerId: provider.id)
+        await updateCard(for: key)
+        await refresh(providerId: provider.id)
+    }
+
+    private func emptyCard(
+        for account: RegisteredProviderAccount,
+        provider: ProviderCapability,
+        error: BridgeServiceError?
+    ) -> ProviderQuotaCard {
+        ProviderQuotaCard(
+            provider: provider,
+            accountRef: account.accountRef,
+            accountName: account.accountLabel,
+            rows: [],
+            freshness: nil,
+            error: error,
+            projectedAtMs: clock.monotonicMs()
+        )
     }
 
     private func failAuthentication(providerId: String, error: BridgeServiceError) {
@@ -771,7 +793,7 @@ final class TokenMeterViewModel: ObservableObject {
     ) -> BridgeServiceError? {
         // An account removed or logged in again during its fetch stays so.
         guard let refreshedCredential,
-              accountsByProvider[provider.id]?.login == account.login
+              accountsByProvider[provider.id]?.accountRef == account.accountRef
         else { return nil }
         let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
         // The answer repeats a credential that was stored when it was renewed.
@@ -788,8 +810,7 @@ final class TokenMeterViewModel: ObservableObject {
                 accountLabel: account.accountLabel,
                 credentialRevision: revision,
                 notBeforeMs: current.notBeforeMs,
-                refusedRevision: current.refusedRevision == current.credentialRevision ? revision : nil,
-                login: account.login
+                refusedRevision: current.refusedRevision == current.credentialRevision ? revision : nil
             )
             unsavedCredentials.removeValue(forKey: key)
             accountsByProvider[provider.id] = updated
@@ -873,15 +894,7 @@ final class TokenMeterViewModel: ObservableObject {
             } catch {
                 loginError = .dependency("로그인 파일을 못 읽었어요")
             }
-            cards.append(ProviderQuotaCard(
-                provider: provider,
-                accountRef: account.accountRef,
-                accountName: account.accountLabel,
-                rows: [],
-                freshness: nil,
-                error: loginError,
-                projectedAtMs: clock.monotonicMs()
-            ))
+            cards.append(emptyCard(for: account, provider: provider, error: loginError))
             Task { [weak self] in
                 await self?.restoreHold(account, providerId: provider.id)
                 await self?.refresh(providerId: provider.id)
@@ -891,7 +904,8 @@ final class TokenMeterViewModel: ObservableObject {
 
     private func persistAccount(
         providerID: String,
-        account: RegisteredProviderAccount
+        account: RegisteredProviderAccount,
+        replacing oldRef: String? = nil
     ) throws {
         guard let providerManagementStore else { return }
         try providerManagementStore.upsert(account: AccountRecord(
@@ -901,7 +915,7 @@ final class TokenMeterViewModel: ObservableObject {
             credentialRevision: account.credentialRevision,
             notBeforeMs: account.notBeforeMs,
             refusedRevision: account.refusedRevision
-        ))
+        ), replacing: oldRef)
     }
 
     private func beginRefreshing(_ key: AccountKey) {

@@ -106,10 +106,12 @@ public final class ProviderManagementStore: @unchecked Sendable {
 
     // MARK: - Accounts
 
-    public func upsert(account: AccountRecord) throws {
+    /// Writes the account, in one step with taking out the one it replaces.
+    public func upsert(account: AccountRecord, replacing oldRef: String? = nil) throws {
         lock.lock()
         defer { lock.unlock() }
         var accounts = accountsByProvider[account.providerId] ?? []
+        accounts.removeAll { $0.accountRef == oldRef }
         if let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef }) {
             accounts[index] = account
         } else {

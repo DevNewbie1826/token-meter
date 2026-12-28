@@ -243,20 +243,6 @@ public actor RefreshCoordinator {
         flights.removeValue(forKey: key)?.cancel()
     }
 
-    /// A new login may be another account: nothing of the old one stays, and
-    /// its running fetch no longer counts. Only a provider's waiting time holds.
-    public func noteNewLogin(key: AccountKey) {
-        dropFlight(key)
-        guard let old = states[key] else { return }
-        var state = AccountState()
-        if old.dueKind == .rateLimit {
-            state.pendingError = old.pendingError
-            state.dueAtMs = old.dueAtMs
-            state.dueKind = .rateLimit
-        }
-        states[key] = state
-    }
-
     /// Cancels every in-flight fetch, for app termination.
     public func cancelAllFlights() {
         flights.values.forEach { $0.cancel() }

@@ -352,7 +352,7 @@ final class RefreshCoordinatorTests: XCTestCase {
             makeLimit(limitId: "fixture:5h", unit: .requests, fraction: 0.1),
         ])
         await script.enqueue(.report(recovered))
-        await coordinator.noteNewLogin(key: key)
+        await coordinator.remove(key: key)
         let state = await coordinator.refreshNow(
             key: key, connectorId: "fixture", credentialRevision: 2
         )
@@ -474,30 +474,6 @@ final class RefreshCoordinatorTests: XCTestCase {
         _ = await coordinator.refreshIfDue(key: key, connectorId: "fixture", credentialRevision: 1)
         let ordinary = await coordinator.nextDueMs(for: key)
         XCTAssertEqual(ordinary, clock.monotonicMs() + 900_000)
-    }
-
-    func testANewLoginKeepsNothingButAWaitingTime() async {
-        let clock = ManualClock(nowMs: testNowMs)
-        let script = FetchScript()
-        let coordinator = makeCoordinator(
-            clock: clock, jitter: ManualJitter(fallback: 0.5), script: script)
-        await script.enqueue(.report(makeReport(limits: [
-            makeLimit(limitId: "fixture:5h", unit: .percent, fraction: 0.2),
-        ])))
-        await script.enqueue(.failed(.rateLimited(retryAfterMs: 60_000)))
-        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
-        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
-
-        await coordinator.noteNewLogin(key: key)
-
-        let snapshot = await coordinator.snapshot(for: key)
-        XCTAssertEqual(snapshot?.rows, [])
-        XCTAssertNil(snapshot?.freshness)
-        XCTAssertEqual(snapshot?.error, .rateLimited(retryAfterMs: 60_000))
-        let lastSuccess = await coordinator.lastSuccessAtMs(for: key)
-        XCTAssertNil(lastSuccess)
-        let due = await coordinator.nextDueMs(for: key)
-        XCTAssertEqual(due, testNowMs + 60_000)
     }
 
     func testAWaitingTimeOfZeroIsAnOrdinaryRetry() async {

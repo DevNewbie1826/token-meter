@@ -200,7 +200,9 @@ final class RefreshEngineTests: XCTestCase {
         release.yield(())
         await old.value
 
-        XCTAssertTrue(credentials.stored(for: account)?.credential == again, "the new login stays")
+        let newRef = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        XCTAssertTrue(credentials.stored(for: newRef)?.credential == again, "the new login stays")
+        XCTAssertNil(credentials.stored(for: account), "nothing of the old login stays")
         XCTAssertNil(model.card(for: "anthropic")?.error)
         XCTAssertEqual(model.card(for: "anthropic")?.rows.count, 1)
     }
@@ -240,6 +242,28 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(failed.error, .transport("offline"))
     }
 
+    func testAWaitingTimeHoldsForANewLoginToo() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { _ in .failure(.rateLimited(retryAfterMs: 60_000)) }
+        let model = makeModel(
+            bridge: bridge, metadata: try ProviderManagementStore(storageDirectory: directory),
+            clock: MutableAppTestClock(nowMs: t0))
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
+        let old = try XCTUnwrap(model.accountRef(for: "synthetic"))
+
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+
+        XCTAssertEqual(bridge.usageRequests.count, 1)
+        XCTAssertEqual(model.card(for: "synthetic")?.rateLimitUntilMs, t0 + 60_000)
+        let records = try ProviderManagementStore(storageDirectory: directory).accounts(forProvider: "synthetic")
+        XCTAssertEqual(records.count, 1)
+        XCTAssertNotEqual(records.first?.accountRef, old)
+        XCTAssertEqual(records.first?.notBeforeMs, t0 + 60_000)
+    }
+
     func testTheOldLoginStaysWhenTheRecordOfANewOneCannotBeWritten() async throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -264,8 +288,9 @@ final class RefreshEngineTests: XCTestCase {
         }
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
 
+        XCTAssertEqual(model.accountRef(for: "synthetic"), account)
         XCTAssertTrue(credentials.stored(for: account)?.credential == before)
-        XCTAssertEqual(model.managementError, "계정 정보를 저장하지 못했습니다. 이전 로그인은 그대로 있습니다.")
+        XCTAssertEqual(model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
     }
 
     func testNoLoginStaysWhenThereWasNoneAndTheRecordCannotBeWritten() async throws {
@@ -281,6 +306,8 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
         let account = try XCTUnwrap(model.accountRef(for: "synthetic"))
         try credentials.delete(for: account)
+        // Not even the clean-up of the new login succeeds.
+        credentials.failsDeleting = true
         try FileManager.default.removeItem(at: directory)
         try Data().write(to: directory)
 
@@ -288,7 +315,7 @@ final class RefreshEngineTests: XCTestCase {
 
         XCTAssertNil(credentials.stored(for: account))
         XCTAssertEqual(
-            model.managementError, "계정 정보를 저장하지 못했습니다. 저장된 로그인이 없으니 다시 로그인해 주세요.")
+            model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
     }
 
     func testQuittingWritesARenewedLoginThatCouldNotBeWrittenBefore() async throws {

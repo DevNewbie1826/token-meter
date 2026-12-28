@@ -19,6 +19,7 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
     private var values: [String: StoredCredential] = [:]
     private var deletedStorage: [String] = []
     var failsSaving = false
+    var failsDeleting = false
 
     @discardableResult
     func save(credential: BridgeCredential, for accountRef: String) throws -> Int {
@@ -43,6 +44,7 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
     func delete(for accountRef: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        if failsDeleting { throw CocoaError(.fileWriteNoPermission) }
         values.removeValue(forKey: accountRef)
         deletedStorage.append(accountRef)
     }
