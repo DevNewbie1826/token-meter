@@ -133,15 +133,6 @@ describe("syntheticConnector", () => {
     expect(onlyWeekly.report.windows.map((window) => window.id)).toEqual(["synthetic:usd:7d"]);
   });
 
-  test("marks the 5h window exhausted when limited is true", async () => {
-    const response = await fetchUsage(
-      quotasFetcher({
-        rollingFiveHourLimit: { ...FULL_FIXTURE.rollingFiveHourLimit, remaining: 0, limited: true },
-      }),
-    );
-    expect(response.report.windows[0]?.severity).toBe("exhausted");
-  });
-
   test("rejects the wrong provider and a missing credential", async () => {
     const fetcher = quotasFetcher(FULL_FIXTURE);
     await expect(

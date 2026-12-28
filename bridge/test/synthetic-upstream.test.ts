@@ -6,9 +6,9 @@ import { buildUsageRequest, mockFetcher } from "./helpers";
 
 // Post-switch contract for the unchanged upstream Synthetic quota reader
 // (packages/ai/src/usage/synthetic.ts at the pinned release) mapped to the
-// TokenMeter/1.3.0 wire by the shared adapter. Every case comes from
+// TokenMeter/1.3.0 wire by the shared adapter. Cases are adapted from
 // bridge/upstream/answers/synthetic-usage.test.ts.txt; no upstream module is
-// imported here. Until the adapter and switch land, these tests are red.
+// imported here.
 
 const KEY = "sk-synthetic-upstream-unit";
 const QUOTAS_URL = "https://api.synthetic.new/v2/quotas";
