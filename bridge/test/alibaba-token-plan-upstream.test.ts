@@ -277,7 +277,7 @@ describe("alibaba-token-plan upstream answer conformance", () => {
     expect(weekly).not.toHaveProperty("limit");
   });
 
-  test("maps a China gateway rejection answer to a typed malformed answer without secrets", async () => {
+  test("says that a workspace refuses quota access, without secrets", async () => {
     const cookie = "session_id=test";
     const reply = Response.json({
       code: "200",
@@ -296,7 +296,7 @@ describe("alibaba-token-plan upstream answer conformance", () => {
         nowMs: NOW_MS,
       }),
     );
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("permissionDenied");
     expect(calls).toHaveLength(2);
     expect(error.message).not.toContain(cookie);
     expect(error.message).not.toContain(TOKEN);

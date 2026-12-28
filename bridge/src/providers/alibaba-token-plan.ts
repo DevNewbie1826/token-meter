@@ -91,9 +91,13 @@ function quotaLimitCall(url: string): LimitCall {
     problem: (answer) => {
       if (!isRecord(answer)) return undefined;
       if (answer["code"] === "ConsoleNeedLogin") return "authRequired";
-      // A plan without any limit: a good answer, and no percentage in it.
-      const refused = answer["successResponse"] === false || !isRecord(answer["data"]) || answer["data"]["success"] === false;
-      return refused || JSON.stringify(answer).includes("Percentage") ? undefined : "noData";
+      const data = answer["data"];
+      if (isRecord(data) && data["success"] === false && String(data["errorCode"]).endsWith(".NotAuthorised")) {
+        return "permissionDenied";
+      }
+      // Another refusal, or a plan without any limit: read, and nothing to show.
+      const refused = answer["successResponse"] === false || !isRecord(data) || data["success"] === false;
+      return refused || !JSON.stringify(answer).includes("Percentage") ? "noData" : undefined;
     },
   };
 }
