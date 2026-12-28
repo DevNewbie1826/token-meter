@@ -366,7 +366,7 @@ describe("zai upstream answers after the switch", () => {
 });
 
 describe("zai upstream connector errors and multi-call answers", () => {
-  test("calls the quota endpoint then the extra model-usage endpoint on the same host", async () => {
+  test("asks only the address of the limits", async () => {
     const fetcher = quotaFetcher({
       success: true,
       data: { limits: [{ type: "TOKENS_LIMIT", percentage: 82, nextResetTime: 1782656863894, unit: 3, number: 5 }] },
@@ -377,9 +377,8 @@ describe("zai upstream connector errors and multi-call answers", () => {
       nowMs: NOW_MS,
     });
     expect(response.status).toBe("ok");
-    expect(fetcher.calls.map((call) => call.method)).toEqual(["GET", "GET"]);
+    expect(fetcher.calls.map((call) => call.method)).toEqual(["GET"]);
     expect(fetcher.calls[0]?.url).toBe(QUOTA_URL);
-    expect(fetcher.calls[1]?.url.startsWith(`${MODEL_USAGE_URL}?`)).toBe(true);
     const quotaHeaders = new Headers(fetcher.calls[0]?.init.headers);
     expect(quotaHeaders.get("Authorization")).toBe(API_KEY);
     expect(quotaHeaders.get("Content-Type")).toBe("application/json");
@@ -416,7 +415,7 @@ describe("zai upstream connector errors and multi-call answers", () => {
     expect(error.retryAfterMs).toBe(30_000);
   });
 
-  test("keeps the report when only the extra model-usage call fails", async () => {
+  test("never asks the extra address, so its failure cannot touch the limits", async () => {
     const fetcher = mockFetcher([
       {
         when: (method, url) => method === "GET" && url === QUOTA_URL,
@@ -444,7 +443,7 @@ describe("zai upstream connector errors and multi-call answers", () => {
         resetsAtMs: 1782656863894,
       },
     ]);
-    expect(fetcher.calls).toHaveLength(2);
+    expect(fetcher.calls).toHaveLength(1);
   });
 
   test("reports a failed quota call with a successful model-usage answer as the quota status", async () => {
@@ -474,12 +473,12 @@ describe("zai upstream connector errors and multi-call answers", () => {
     expect(error.message).not.toContain("bad key");
   });
 
-  test("maps an empty limits array to malformedPayload", async () => {
+  test("maps an empty limits array to noData", async () => {
     const fetcher = quotaFetcher({ success: true, code: 200, data: { limits: [] } });
     const error = await bridgeErrorFrom(() =>
       zaiConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
     );
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("noData");
   });
 
   test("ends at the request deadline", async () => {

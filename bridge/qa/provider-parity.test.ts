@@ -20,8 +20,8 @@ function assertWindows(scenario: Scenario, windows: readonly UsageWindow[]) {
       Array(4).fill([percent / 100, percent >= 95 ? "critical" : "warning"]));
   } else if (scenario === "zai-mixed") {
     expect(windows.map(w => [w.unit, w.resolvedFraction, w.severity])).toEqual([
-      ["credits", 0.8, "warning"], ["tokens", 0.8, "warning"],
-      ["requests", 0.95, "critical"], ["credits", 0.9999, "critical"],
+      ["credits", 0.8, "warning"], ["tokens", 0.7999, "ok"],
+      ["requests", 0.9499, "warning"], ["credits", 0.9999, "critical"],
     ]);
   } else if (scenario === "cursor-used") {
     expect(windows).toHaveLength(1);
@@ -80,7 +80,7 @@ test("mutation proof: upstream amounts and availability mutations are detected b
     const encoded = JSON.stringify(routes);
     const replacements: Record<string, [string, string]> = {
       "cursor-used": ['42.5', '41.5'],
-      "opencode-12": ['"rate-limited"', '"ok"'], "zai-mixed": ['"percentage":80', '"percentage":79'],
+      "opencode-12": ['"rate-limited"', '"ok"'], "zai-mixed": ['7999', '8000'],
       "xai-80": ['"creditUsagePercent":80', '"creditUsagePercent":79'],
       "nekos": ['18.39', '19.39'],
     };

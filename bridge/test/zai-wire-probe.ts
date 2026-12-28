@@ -14,11 +14,7 @@ try {
     request,
     nowMs: request.requestedAtMs,
     fetcher: async (url, init) => {
-      const method = init.method ?? "GET";
-      if (url.startsWith("https://api.z.ai/api/monitor/usage/model-usage?") && method === "GET") {
-        return Response.json({ success: true, data: {} });
-      }
-      if (url !== "https://api.z.ai/api/monitor/usage/quota/limit" || method !== "GET") {
+      if (url !== "https://api.z.ai/api/monitor/usage/quota/limit" || (init.method ?? "GET") !== "GET") {
         throw new Error("unexpected upstream request");
       }
       if (new Headers(init.headers).get("Authorization") !== request.credential?.secret) {

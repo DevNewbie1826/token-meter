@@ -27,15 +27,12 @@ export function fixtureRuntime(scenario: Scenario, profile: string,
     const route = `${init.method ?? "GET"} ${url}`;
     const installation = new Headers(init.headers).get("x-opencode-session");
     calls.push({ route, ...(installation ? { installation } : {}) });
-    const routeKey = Object.hasOwn(routes, route)
-      ? route
-      : Object.keys(routes).find(key => key.endsWith("*") && route.startsWith(key.slice(0, -1)));
-    if (routeKey === undefined) {
+    if (!Object.hasOwn(routes, route)) {
       unexpected = true;
       throw new BridgeError("invalidRequest", "Unexpected QA fixture route (external network prohibited)");
     }
     if (scenario === "xai-overage" && url.endsWith("?format=credits")) return Response.json({}, { status: 500 });
-    return Response.json(routes[routeKey]);
+    return Response.json(routes[route]);
   };
   const assertRoutes = () => {
     // Some real adapters intentionally tolerate optional endpoint failures.

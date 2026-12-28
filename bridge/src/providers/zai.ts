@@ -5,9 +5,9 @@
  * packages/ai/src/usage/zai.ts at the pin in bridge/upstream/pin.json,
  * connected through the shared connection in ../connectors/upstream.ts:
  * GET https://api.z.ai/api/monitor/usage/quota/limit with the raw key as the
- * Authorization value verbatim (no "Bearer" prefix), plus the copy's extra
- * GET /api/monitor/usage/model-usage metadata call (never decides limits).
- * Only the quota answer carries a limit; its "no coding plan" answer is noData.
+ * Authorization value verbatim (no "Bearer" prefix). The copy's extra
+ * model-usage address carries no limit and is not asked.
+ * The "no coding plan" answer of the quota address is noData.
  *
  * Login stays our own hand translation of:
  * - packages/catalog/src/compat/rules/auth/zai*.kdl (login config)
@@ -45,6 +45,7 @@
  *   base URL).
  */
 
+import type { UpstreamReader } from "#upstream/usage";
 import { zaiUsageProvider } from "#upstream/usage/zai";
 import type { ProviderDefinition } from "./definition";
 import type { BrowserOpener } from "../auth/open-browser";
@@ -67,7 +68,7 @@ const QUOTA_ENDPOINT = "https://api.z.ai/api/monitor/usage/quota/limit";
 /** Copy: an account without a GLM Coding Plan answers this msg and is not an error. */
 const NO_CODING_PLAN = /不存在\s*coding\s*plan|no\s+coding\s+plan/i;
 
-/** Only the quota answer carries limits; model-usage is an extra metadata call. */
+/** Only the quota answer carries limits. */
 function zaiLimitCall(url: string): LimitCall | undefined {
   if (url !== QUOTA_ENDPOINT) {
     return undefined;
@@ -75,9 +76,28 @@ function zaiLimitCall(url: string): LimitCall | undefined {
   return { limit: "quota", problem: zaiQuotaProblem };
 }
 
+const AMOUNTS = ["percentage", "currentValue", "usage", "remaining"] as const;
+
+/** The percentage of the service is rounded; the amounts, when it names both, are exact. */
+const reader: UpstreamReader = {
+  id: zaiUsageProvider.id,
+  async fetchUsage(params, context) {
+    const report = await zaiUsageProvider.fetchUsage(params, context);
+    // An entry without any number says nothing; upstream makes an empty row of it.
+    return report && { limits: report.limits.filter(({ amount }) => Object.values(amount).some(Number.isFinite)).map((limit) => {
+      const { used, limit: cap } = limit.amount;
+      return used === undefined || cap === undefined || cap <= 0 ? limit
+        : { ...limit, amount: { ...limit.amount, usedFraction: used / cap } };
+    }) };
+  },
+};
+
 function zaiQuotaProblem(answer: unknown): BridgeErrorKind | undefined {
-  if (!isRecord(answer) || answer["success"] === true) {
-    return undefined;
+  if (!isRecord(answer)) return undefined;
+  if (answer["success"] === true) {
+    const limits = isRecord(answer["data"]) ? answer["data"]["limits"] : undefined;
+    return Array.isArray(limits) && limits.every(isRecord) && limits.every((limit) => AMOUNTS.every((name) => limit[name] === undefined))
+      ? "noData" : undefined;
   }
   const msg = answer["msg"];
   return typeof msg === "string" && NO_CODING_PLAN.test(msg) ? "noData" : undefined;
@@ -88,7 +108,7 @@ export const zaiConnector: ConnectorModule = {
   connectorVersion: CONNECTOR_VERSION,
   fetchUsage({ request, fetcher, nowMs }) {
     return fetchUpstreamUsage({
-      reader: zaiUsageProvider,
+      reader,
       request,
       fetcher,
       nowMs,
