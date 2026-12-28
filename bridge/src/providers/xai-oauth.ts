@@ -412,8 +412,10 @@ function xaiLimitCall(url: string): LimitCall | undefined {
   ) {
     return undefined;
   }
-  if (parsed.searchParams.get("format") === "credits") return { limit: "credits" };
-  return { limit: "monthly", problem: monthlyProblem };
+  // A refusal at one billing address holds for both, as does its waiting time.
+  const ends = [401, 403, 429];
+  if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends };
+  return { limit: "monthly", ends, problem: monthlyProblem };
 }
 
 /**
@@ -494,44 +496,21 @@ export const createXaiOauthConnector = (
         accountId = extractXaiAccessTokenSubject(oauth.oauth.access);
       }
 
-      const read = async (): Promise<BridgeSuccessResponse> => {
-        // A refusal at one billing address holds for both, as does its waiting
-        // time: the other one is not asked, and no half report hides it.
-        let refused: number | undefined;
-        let refusal: BridgeError | undefined;
-        const scopedFetcher: Fetcher = async (url, init) => {
-          // This connector already ran the optional userinfo lookup; give the
-          // copy an empty answer instead of a duplicate identity request.
-          if (url === XAI_OAUTH_USERINFO_URL) {
-            return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-          }
-          const readerSignal = init.signal;
-          const combined = readerSignal === undefined || readerSignal === null ? signal : AbortSignal.any([readerSignal, signal]);
-          if (refused !== undefined) return new Response(null, { status: refused });
-          const response = await fetcher(url, { ...init, signal: combined });
-          if ([401, 403, 429].includes(response.status)) {
-            refused = response.status;
-            refusal = statusError(response, ENDPOINT_LABEL);
-          }
-          return response;
-        };
-        const response = await fetchUpstreamUsage({
-          reader: xaiOauthUsageProvider,
-          request: readerRequest(request, oauth, nowMs),
-          fetcher: scopedFetcher,
-          nowMs,
-          connectorVersion: CONNECTOR_VERSION,
-          sourceKind: "privateApi",
-          endpointLabel: ENDPOINT_LABEL,
-          limitCall: xaiLimitCall,
-          credentialFields: {
-            ...(accountId !== undefined ? { accountId } : {}),
-            ...(email !== undefined ? { email } : {}),
-          },
-        });
-        if (refusal !== undefined) throw refusal;
-        return response;
-      };
+      const read = () => fetchUpstreamUsage({
+        reader: xaiOauthUsageProvider,
+        request: readerRequest(request, oauth, nowMs),
+        fetcher,
+        signal,
+        nowMs,
+        connectorVersion: CONNECTOR_VERSION,
+        sourceKind: "privateApi",
+        endpointLabel: ENDPOINT_LABEL,
+        limitCall: xaiLimitCall,
+        credentialFields: {
+          ...(accountId !== undefined ? { accountId } : {}),
+          ...(email !== undefined ? { email } : {}),
+        },
+      });
 
       let response: BridgeSuccessResponse;
       try {
