@@ -91,7 +91,7 @@ async function readNekosWindows(secret: string, fetcher: Fetcher, signal: AbortS
   try {
     const response = await Promise.race([aborted.promise, callProviderHttp({
       call: { url: USAGE_URL, method: "GET", headers: { "x-api-key": secret, "anthropic-version": "2023-06-01" } },
-      fetcher, signal, endpointLabel: "Nekos usage endpoint", extraSecrets: [secret],
+      fetcher, signal, endpointLabel: "Nekos usage endpoint",
     })]);
     const payload = await Promise.race([aborted.promise, response.json()]);
     return parseNekosWindows(payload);

@@ -245,7 +245,6 @@ async function exchangeKimiToken(input: {
     fetcher: input.fetcher,
     signal: input.signal,
     endpointLabel: "Kimi token refresh",
-    extraSecrets: [oauth.access, refreshToken],
   });
 
   const payload = await response.json();
@@ -485,7 +484,6 @@ async function validateKimiApiKey(apiKey: string, fetcher: Fetcher, signal: Abor
     fetcher: withUsedUpLimit(fetcher),
     signal,
     endpointLabel: ENDPOINT_LABEL,
-    extraSecrets: [apiKey],
   });
   await response.json();
 }
