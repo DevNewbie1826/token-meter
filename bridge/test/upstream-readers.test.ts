@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -24,10 +24,11 @@ const EXPECTED: Readonly<Record<string, string>> = {
 
 describe("unchanged upstream readers through the shim", () => {
   test(
-    "all 12 readers compile with bun build --compile and read one upstream example answer",
+    "all 12 readers compile with bun build --compile, read one upstream example answer, and leave an empty HOME empty",
     () => {
       const work = mkdtempSync(join(tmpdir(), "tm-upstream-readers-"));
-      const home = join(work, "home");
+      const home = join(work, "empty-home");
+      mkdirSync(home);
       try {
         for (const [provider, expected] of Object.entries(EXPECTED)) {
           const outfile = join(work, provider);
@@ -42,13 +43,14 @@ describe("unchanged upstream readers through the shim", () => {
           const run = spawnSync(outfile, [], {
             encoding: "utf8",
             timeout: 30_000,
-            env: { ...process.env, HOME: home, PI_CONFIG_DIR: ".omp" },
+            env: { ...process.env, HOME: home },
           });
           if (run.status !== 0) {
             throw new Error(`run failed for ${provider}: ${run.stderr || run.stdout}`);
           }
           expect(run.stdout.trim()).toBe(expected);
         }
+        expect(readdirSync(home)).toEqual([]);
       } finally {
         rmSync(work, { recursive: true, force: true });
       }

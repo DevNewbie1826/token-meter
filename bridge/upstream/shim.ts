@@ -14,9 +14,7 @@
  */
 
 import * as crypto from "node:crypto";
-import * as fs from "node:fs";
 import * as os from "node:os";
-import * as path from "node:path";
 import pin from "./pin.json" with { type: "json" };
 
 // ─── version / agent dirs ──────────────────────────────────────────────────
@@ -24,42 +22,22 @@ import pin from "./pin.json" with { type: "json" };
 /** Upstream version from the one pin file. */
 export const USER_AGENT = `omp/${pin.version}`;
 
-function configRoot(): string {
-  return path.join(os.homedir(), process.env["PI_CONFIG_DIR"] || ".omp");
-}
-
-/** Upstream agent directory (~/.omp/agent), honoring the explicit override. */
+/**
+ * Upstream kimi persists a device id under the omp agent directory. This helper
+ * never reads environment variables or touches another program's folder:
+ * returning a non-directory makes kimi's best-effort persistence fail over to
+ * its ephemeral per-process id. Lasting device-id persistence is open for P11.
+ */
 export function getAgentDir(): string {
-  const override = process.env["PI_CODING_AGENT_DIR"]?.trim();
-  if (override) return path.resolve(override);
-  return path.join(configRoot(), "agent");
+  return os.devNull;
 }
 
-let cachedInstallId: string | undefined;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let memoryInstallId: string | undefined;
 
-/** Upstream install id: a persisted UUID under the config root, best effort. */
+/** Upstream install id in process memory only; never read from or written to disk. */
 export function getInstallId(): string {
-  if (cachedInstallId) return cachedInstallId;
-  const filePath = path.join(configRoot(), "install-id");
-  try {
-    const existing = fs.readFileSync(filePath, "utf8").trim();
-    if (UUID_RE.test(existing)) {
-      cachedInstallId = existing;
-      return existing;
-    }
-  } catch {
-    // missing/unreadable: generate below
-  }
-  const next = crypto.randomUUID();
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, `${next}\n`, { mode: 0o600 });
-  } catch {
-    // ephemeral id
-  }
-  cachedInstallId = next;
-  return next;
+  memoryInstallId ??= crypto.randomUUID();
+  return memoryInstallId;
 }
 
 // ─── environment / generic helpers ─────────────────────────────────────────
