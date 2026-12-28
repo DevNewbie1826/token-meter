@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { alibabaTokenPlanUsageProvider } from "#upstream/usage/alibaba-token-plan";
+import { claudeUsageProvider } from "#upstream/usage/claude";
+import { githubCopilotUsageProvider } from "#upstream/usage/github-copilot";
+import { minimaxCodeUsageProvider } from "#upstream/usage/minimax-code";
+import { openaiCodexUsageProvider } from "#upstream/usage/openai-codex";
 import { syntheticUsageProvider } from "#upstream/usage/synthetic";
 import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { UpstreamAmount, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { fetchUpstreamUsage } from "../src/connectors/upstream";
-import { BridgeError } from "../src/protocol";
+import type { LimitCall } from "../src/connectors/upstream";
+import { BridgeError, isRecord } from "../src/protocol";
 import type { BridgeCredential } from "../src/protocol";
 import type { Fetcher } from "../src/dispatch";
 import { buildUsageRequest } from "./helpers";
@@ -18,7 +24,9 @@ function read(options: {
   credential?: BridgeCredential;
   providerId?: string;
   deadlineAtMs?: number;
-  carriesLimits?: (url: string) => boolean;
+  limitCall?: (url: string) => LimitCall | undefined;
+  baseUrl?: string;
+  credentialFields?: { accountId?: string };
 } = {}) {
   const providerId = options.providerId ?? "synthetic";
   return fetchUpstreamUsage({
@@ -34,7 +42,9 @@ function read(options: {
     connectorVersion: "synthetic-2",
     sourceKind: "firstPartyApi",
     endpointLabel: "Synthetic quotas",
-    ...(options.carriesLimits === undefined ? {} : { carriesLimits: options.carriesLimits }),
+    ...(options.limitCall === undefined ? {} : { limitCall: options.limitCall }),
+    ...(options.credentialFields === undefined ? {} : { credentialFields: options.credentialFields }),
+    ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
   });
 }
 
@@ -108,10 +118,60 @@ describe("upstream connection: why there is no report", () => {
     expect(error.retryAfterMs).toBe(status === 429 ? 120_000 : undefined);
   });
 
-  test("a network failure is transport and never shows the key", async () => {
-    const error = await failure(read({ fetcher: async () => { throw new Error(`refused for ${KEY}`); } }));
+  test("a network failure is named without the text of the error", async () => {
+    const error = await failure(read({
+      fetcher: async (url) => { throw new TypeError(`refused for ${KEY} at ${url}?team=private`); },
+    }));
     expect(error.kind).toBe("transport");
-    expect(error.message).not.toContain(KEY);
+    expect(error.message).toBe("network failure contacting Synthetic quotas");
+  });
+
+  test("an answer that breaks off is a network failure", async () => {
+    const broken = () => new Response(new ReadableStream({ pull(stream) { stream.error(new TypeError("reset")); } }));
+    expect((await failure(read({ fetcher: async () => broken() }))).kind).toBe("transport");
+  });
+
+  test("a refused login and a missing plan inside HTTP 200 keep their reason", async () => {
+    const minimax = (body: unknown) => failure(read({
+      providerId: "minimax-code",
+      reader: minimaxCodeUsageProvider,
+      limitCall: () => ({ limit: "quota", problem: (answer) => {
+        if (!isRecord(answer) || !isRecord(answer["base_resp"])) return undefined;
+        if (answer["base_resp"]["status_code"] === 1004) return "authRequired";
+        return Array.isArray(answer["model_remains"]) && answer["model_remains"].length === 0 ? "noData" : undefined;
+      } }),
+      fetcher: async () => Response.json(body),
+    }));
+    const refused = await minimax({ base_resp: { status_code: 1004, status_msg: "private server text" } });
+    expect(refused.kind).toBe("authRequired");
+    expect(refused.message).not.toContain("private");
+    expect((await minimax({ model_remains: [], base_resp: { status_code: 0 } })).kind).toBe("noData");
+    expect((await minimax({ model_remains: [{}], base_resp: { status_code: 0 } })).kind).toBe("malformedPayload");
+  });
+
+  test("a session lookup before the limits counts until they came, also as a web page", async () => {
+    const run = (cn: boolean, session: Response, gateway: unknown) => read({
+      providerId: "alibaba-token-plan",
+      reader: alibabaTokenPlanUsageProvider,
+      credential: { kind: "apiKey", secret: JSON.stringify({
+        token: "sk-invented",
+        cookie: "session_id=invented",
+        baseUrl: `https://token-plan.${cn ? "cn-beijing" : "ap-southeast-1"}.maas.aliyuncs.com/compatible-mode/v1`,
+      }) },
+      limitCall: (url) => url.includes("/data/api.json")
+        ? { limit: "quota", problem: (answer) => isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined }
+        : { limit: "quota", page: url.includes("bailian") },
+      fetcher: async (url) => url.includes("/data/api.json") ? Response.json(gateway) : session,
+    });
+    const json = () => Response.json({ data: { secToken: "invented" } });
+    const page = () => new Response('<script>SEC_TOKEN: "invented"</script>');
+    const good = { successResponse: true, data: { DataV2: { data: { data: { per5HourPercentage: 0.25 } } } } };
+    const login = { code: "ConsoleNeedLogin", successResponse: false };
+    for (const [cn, session] of [[false, json], [true, page]] as const) {
+      expect((await run(cn, session(), good)).report.windows.map(({ resolvedFraction }) => resolvedFraction)).toEqual([0.25]);
+      expect((await failure(run(cn, session(), login))).kind).toBe("authRequired");
+      expect((await failure(run(cn, new Response("", { status: 503 }), good))).kind).toBe("upstreamError");
+    }
   });
 
   test("a server that never answers ends at the deadline", async () => {
@@ -202,11 +262,16 @@ describe("upstream connection: one of several calls fails", () => {
       monthlyLimit: { val: 1000 }, used: { val: 250 }, billingPeriodStart: day(-10), billingPeriodEnd: day(20),
     } },
   };
-  const readXai = (failing?: string, bad: () => Response = () => new Response("", { status: 503 })) => read({
+  const billing = (url: string): LimitCall | undefined => url.startsWith(BILLING) ? { limit: url } : undefined;
+  const readXai = (
+    failing?: string,
+    bad: () => Response = () => new Response("", { status: 503 }),
+    limitCall: typeof billing | null = billing,
+  ) => read({
     providerId: "xai-oauth",
     reader: xaiOauthUsageProvider,
     credential: { kind: "oauth", secret: token, oauth: { access: token } },
-    carriesLimits: (url) => url.startsWith(BILLING),
+    ...(limitCall === null ? {} : { limitCall }),
     fetcher: async (url) => url === failing ? bad() : Response.json(answers[url]),
   });
   const ids = async (run: ReturnType<typeof readXai>) => (await run).report.windows.map((window) => window.id);
@@ -222,6 +287,101 @@ describe("upstream connection: one of several calls fails", () => {
 
   test("an unreadable answer loses its limits too", async () => {
     expect(await ids(readXai(BILLING, () => new Response("<html>")))).toEqual(["xai-oauth:credits:1w", "unread:1"]);
+  });
+
+  test("an answer the reader leaves out counts, unless the account has no such limit", async () => {
+    const shapeless = () => Response.json({ config: { monthlyLimit: { val: 0 } } });
+    const naming = (kind: "malformedPayload" | "noData") => (url: string): LimitCall | undefined => billing(url) && {
+      limit: url,
+      problem: (answer) => isRecord(answer) && isRecord(answer["config"]) && !isRecord(answer["config"]["used"]) && url === BILLING
+        ? kind : undefined,
+    };
+    expect(await ids(readXai(BILLING, shapeless, naming("malformedPayload")))).toEqual(["xai-oauth:credits:1w", "unread:1"]);
+    expect(await ids(readXai(BILLING, shapeless, naming("noData")))).toEqual(["xai-oauth:credits:1w"]);
+  });
+
+  test("without a description every address counts", async () => {
+    expect(await ids(readXai(BILLING, () => new Response("<html>"), null)))
+      .toEqual(["xai-oauth:credits:1w", "unread:1"]);
+  });
+
+  test("of two addresses for the same limit the last one counts", async () => {
+    const usage = { five_hour: { utilization: 20, resets_at: day(1) }, seven_day: { utilization: 75, resets_at: day(3) } };
+    const readClaude = (canonical: (signal: AbortSignal | null | undefined) => Promise<Response>, gateway = () => new Response("", { status: 404 })) => read({
+      providerId: "anthropic",
+      reader: claudeUsageProvider,
+      deadlineAtMs: NOW_MS + 200,
+      credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
+      baseUrl: "https://gateway.example.com/v1",
+      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      fetcher: async (url, init) => url === "https://api.anthropic.com/api/oauth/usage"
+        ? canonical(init.signal) : url.startsWith("https://gateway.") ? gateway() : new Response("", { status: 404 }),
+    });
+    const good = await readClaude(async () => Response.json(usage));
+    expect(good.report.windows.map((window) => window.id)).toEqual(["anthropic:5h", "anthropic:7d"]);
+    const silent = (signal: AbortSignal | null | undefined) => new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+    for (const gateway of [() => new Response("", { status: 404 }), () => new Response("", { status: 501 }), () => new Response("<html>", { headers: { "content-type": "text/html" } })]) {
+      expect((await failure(readClaude(async () => new Response("", { status: 401 }), gateway))).kind).toBe("authRequired");
+      expect((await failure(readClaude(silent, gateway))).kind).toBe("timeout");
+    }
+  });
+
+  test("a waiting time survives the fallback, and a login is refused only by all of them", async () => {
+    const readCopilot = (statuses: Record<string, number>, waiting = ["billing", "copilot_internal"]) => read({
+      providerId: "github-copilot",
+      reader: githubCopilotUsageProvider,
+      limitCall: (url) => url.endsWith("/user") && !url.endsWith("/copilot_internal/user") ? undefined
+        : url.endsWith("/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
+      fetcher: async (url) => {
+        const [part, status] = Object.entries(statuses).find(([name]) => url.includes(name)) ?? ["", undefined];
+        return status === undefined
+          ? Response.json({ login: "invented", quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 200, percent_remaining: 66.6, unlimited: false } } })
+          : new Response("", { status, headers: waiting.includes(part) ? { "retry-after": "120" } : {} });
+      },
+    });
+    const copilot = (...args: Parameters<typeof readCopilot>) => failure(readCopilot(...args));
+    expect((await readCopilot({ billing: 503 })).report.windows.map((window) => window.id)).toEqual(["copilot:premium"]);
+    for (const waiting of ["billing", "copilot_internal"]) {
+      expect(await copilot({ billing: 429, copilot_internal: 429 }, [waiting])).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    }
+    expect(await copilot({ billing: 429, copilot_internal: 401 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    expect(await copilot({ billing: 401, copilot_internal: 429 })).toMatchObject({ kind: "rateLimited", retryAfterMs: 120_000 });
+    expect((await copilot({ billing: 404, copilot_internal: 401 })).kind).toBe("upstreamError");
+    expect((await copilot({ billing: 401, copilot_internal: 404 })).kind).toBe("upstreamError");
+    expect((await copilot({ billing: 401, copilot_internal: 401 })).kind).toBe("authRequired");
+  });
+
+  test("an extra call never decides the reason", async () => {
+    const codex = (badge: Response) => failure(read({
+      providerId: "openai-codex",
+      reader: openaiCodexUsageProvider,
+      credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
+      limitCall: (url) => url.endsWith("/wham/usage") ? { limit: "usage" } : undefined,
+      fetcher: async (url) => url.endsWith("/wham/usage") ? Response.json({ plan_type: "plus", rate_limit: {} }) : badge,
+    }));
+    const kind = (await codex(Response.json({}))).kind;
+    expect((await codex(new Response("", { status: 401 }))).kind).toBe(kind);
+    expect(kind).not.toBe("authRequired");
+  });
+
+  test("a slow extra call does not turn the reason into a timeout", async () => {
+    const error = await failure(read({
+      deadlineAtMs: NOW_MS + 20,
+      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage" } : undefined,
+      reader: {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await Promise.all([fetch("https://example.com/usage"), fetch("https://example.com/name").catch(() => undefined)]);
+          return null;
+        },
+      },
+      fetcher: async (url, init) => url.endsWith("/usage") ? Response.json({}) : new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      }),
+    }));
+    expect(error.kind).toBe("malformedPayload");
   });
 
   test("a failed call without limits stays silent", async () => {
@@ -246,7 +406,7 @@ describe("upstream connection: one of several calls fails", () => {
 
   test("without any limit the reason comes from the call that carries limits", async () => {
     const error = await failure(read({
-      carriesLimits: (url) => url.endsWith("/usage"),
+      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage" } : undefined,
       reader: {
         id: "synthetic",
         fetchUsage: async (_params, { fetch }) => {
@@ -264,8 +424,10 @@ describe("upstream connection: one of several calls fails", () => {
 describe("upstream connection: login and rows", () => {
   test("the refresh token is never given to a reader", async () => {
     let seen: unknown;
+    const fields = { accountId: "account", refreshToken: "refresh", accessToken: "other" };
     await read({
       credential: { kind: "oauth", secret: "access", oauth: { access: "access", refresh: "refresh", expiresAtMs: 5 } },
+      credentialFields: fields,
       reader: {
         id: "synthetic",
         fetchUsage: async ({ credential }) => {
@@ -274,7 +436,7 @@ describe("upstream connection: login and rows", () => {
         },
       },
     });
-    expect(seen).toEqual({ type: "oauth", accessToken: "access", expiresAt: 5 });
+    expect(seen).toEqual({ type: "oauth", accessToken: "access", expiresAt: 5, accountId: "account" });
   });
 
   test("amounts that agree are kept, with the reset time", async () => {
@@ -295,6 +457,11 @@ describe("upstream connection: login and rows", () => {
     expect(window).toEqual({
       id: "row", label: "Row", unit: "usd", severity: "warning", resolvedFraction: 0.92385, limit: 24,
     });
+  });
+
+  test("a limit of 0 does not cost the row its exact share", async () => {
+    expect(await row({ used: 5, limit: 0, usedFraction: 1, unit: "credits" }))
+      .toEqual({ id: "row", label: "Row", unit: "credits", severity: "exhausted", resolvedFraction: 1, used: 5 });
   });
 
   test("a row without a known share stays, and an unknown unit is named so", async () => {
