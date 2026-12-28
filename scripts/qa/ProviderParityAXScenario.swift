@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 
 private let parityScenarios = ["management", "empty", "xai-80", "xai-87.5", "xai-89.9", "xai-95", "xai-99.9",
-    "xai-overage", "zai-mixed", "cursor-used", "opencode-12", "nekos"]
+    "xai-overage", "zai-mixed", "cursor-used", "opencode-12"]
 
 @MainActor
 func runProviderParity(_ arguments: [String]) async throws {
@@ -12,7 +12,7 @@ func runProviderParity(_ arguments: [String]) async throws {
     let scenario = arguments[1] == "provider-management" ? "management"
         : arguments[1] == "quota-panel" ? "empty" : arguments[3]
     guard parityScenarios.contains(scenario) else { throw DriverFailure.invalidArguments }
-    let application = try await launchNekosApplication(path: arguments[2], scenario: scenario)
+    let application = try await launchQAApplication(path: arguments[2], scenario: scenario)
     let pid = application.processIdentifier
     let outcome: Result<Void, Error>
     do {
@@ -25,7 +25,7 @@ func runProviderParity(_ arguments: [String]) async throws {
         }
         outcome = .success(())
     } catch { outcome = .failure(error) }
-    try await cleanupNekosApplication(pid: pid)
+    try await cleanupQAApplication(pid: pid)
     try outcome.get()
     print("PASS: offline native scenario=\(scenario); not live upstream authentication")
 }
@@ -34,14 +34,14 @@ func runProviderParity(_ arguments: [String]) async throws {
 private final class ParityDriver {
     let pid: Int32
     let app: AXUIElement
-    let signal: NekosAXSignal
+    let signal: QAAXSignal
     let screenshot: String
     private var captureIndex = 0
 
     init(pid: Int32, screenshot: String) throws {
         self.pid = pid
         self.app = AXUIElementCreateApplication(pid)
-        self.signal = try NekosAXSignal(pid: pid)
+        self.signal = try QAAXSignal(pid: pid)
         self.screenshot = screenshot
     }
 
@@ -70,7 +70,7 @@ private final class ParityDriver {
         captureIndex += 1
         let path = captureIndex == 1 ? screenshot
             : URL(fileURLWithPath: screenshot).deletingPathExtension().path + "-\(captureIndex)-\(state).png"
-        let receipt = try await captureNekosWindow(for: pid, at: path, state: state,
+        let receipt = try await captureQAWindow(for: pid, at: path, state: state,
             target: sheet ? "attached-sheet-content" : "parent-content")
         guard visibleWindowIDs(for: pid).contains(receipt.windowID) else {
             throw DriverFailure.captureFailed("selected window is not on screen")
@@ -401,7 +401,7 @@ private final class ParityDriver {
         guard matches.count == 1, let number = matches[0][kCGWindowNumber as String] as? Int else {
             throw DriverFailure.captureFailed("ambiguous observed window \(identifier)")
         }
-        let receipt = try await captureNekosWindow(for: pid, at: path, state: state,
+        let receipt = try await captureQAWindow(for: pid, at: path, state: state,
             target: "parent-content", windowNumber: number)
         guard visibleWindowIDs(for: pid).contains(receipt.windowID) else {
             throw DriverFailure.captureFailed("captured panel is no longer onscreen")
@@ -411,16 +411,16 @@ private final class ParityDriver {
     func data(_ scenario: String) async throws {
         let id: String
         if scenario.hasPrefix("xai-") { id = "xai-oauth" }
-        else { id = ["zai-mixed": "zai", "cursor-used": "cursor", "opencode-12": "opencode-go", "nekos": "nekos"][scenario]! }
+        else { id = ["zai-mixed": "zai", "cursor-used": "cursor", "opencode-12": "opencode-go"][scenario]! }
         let action = "provider-action-\(id)" + (id == "cursor" ? "-apiKey" : "")
         try seek(action)
         let keyMethod = !scenario.hasPrefix("xai-")
         if keyMethod {
             try press(action) { element(withIdentifier: "provider-field-\(id)-apiKey", in: $0) != nil }
             try setValue(UUID().uuidString, on: requireElement("provider-field-\(id)-apiKey", in: app), action: "enter fixture-only key")
-            try press("provider-save-\(id)") { element(withIdentifier: "nekos-qa-refresh-count", in: $0).map { text(kAXValueAttribute, of: $0) == "1" } == true }
+            try press("provider-save-\(id)") { element(withIdentifier: "qa-refresh-count", in: $0).map { text(kAXValueAttribute, of: $0) == "1" } == true }
         } else {
-            try press(action) { element(withIdentifier: "nekos-qa-refresh-count", in: $0).map { text(kAXValueAttribute, of: $0) == "1" } == true }
+            try press(action) { element(withIdentifier: "qa-refresh-count", in: $0).map { text(kAXValueAttribute, of: $0) == "1" } == true }
         }
         var viewport: AXUIElement?
         try signal.wait("quota viewport", until: { elements in
@@ -462,9 +462,9 @@ private final class ParityDriver {
             print("ROW: scenario=\(scenario) index=\(index) label=\(label(of: row)) frame=\(frame(of: row))")
             try await capture("\(scenario)-row-\(index)")
         }
-        if scenario == "nekos" {
-            try press("provider-refresh-nekos") { element(withIdentifier: "nekos-qa-refresh-count", in: $0).map { text(kAXValueAttribute, of: $0) == "2" } == true }
-            try await capture("nekos-refreshed")
+        if scenario == "opencode-12" {
+            try press("provider-refresh-opencode-go") { element(withIdentifier: "qa-refresh-count", in: $0).map { text(kAXValueAttribute, of: $0) == "2" } == true }
+            try await capture("\(scenario)-refreshed")
         }
     }
 }
@@ -481,7 +481,6 @@ private func expectedRows(_ scenario: String) -> [[String]] {
     case "zai-mixed": return [["ZAI 5 Hours Credit Quota", "80%", "주의"], ["ZAI 5 Hours Token Quota", "79.99%", "정상"], ["ZAI Request Quota", "94.99%", "주의"], ["ZAI Weekly Credit Quota", "99.99%", "위험"]]
     case "cursor-used": return [["coreRequests requests", "42.5 requests 사용", "알 수 없음"]]
     case "opencode-12": return [["5 Hour limit (rate-limited)", "12%", "정상"], ["Weekly limit", "20%"], ["Monthly limit", "30%"]]
-    case "nekos": return [["전체 · 3시간", "0%"], ["전체 · 일간", "0%"], ["전체 · 주간", "18.39%"], ["fable · 일간", "0%"], ["fable · 주간", "33.55%"]]
     default: return []
     }
 }

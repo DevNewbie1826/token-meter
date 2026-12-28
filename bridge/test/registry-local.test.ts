@@ -9,7 +9,7 @@ const ompIds = [
   "synthetic", "umans", "xai-oauth", "zai",
 ] as const;
 const discovered = ompIds.map((id) => ({ id, adapterSourcePath: `src/providers/${id}.ts` }));
-const expectedIds = [...ompIds, "nekos", "thefarmer" as const].sort();
+const expectedIds = [...ompIds, "thefarmer" as const].sort();
 
 describe("app-owned provider union", () => {
   test("declares mixed adapter amounts honestly without changing polling policy", () => {
@@ -27,6 +27,7 @@ describe("app-owned provider union", () => {
     // When
     const manifest = buildCapabilityManifest(input);
     // Then
+    expect(manifest.providers.map(({ id }) => id)).toEqual(expectedIds);
     expect(manifest.providers.find(({ id }) => id === "thefarmer")).toEqual({
       id: "thefarmer", displayName: "TheFarmer", supportTier: "bestEffort", connectorTransport: "builtin-thefarmer",
       authMethods: ["apiKey"], credentialKinds: ["apiKey"], productKind: "quota",
@@ -35,24 +36,9 @@ describe("app-owned provider union", () => {
     });
   });
 
-  test("includes Nekos when discovery contains only OMP providers", () => {
-    // Given: discovery has no app-owned provider.
-    const input = { discovered, headSha: OMP_PINNED_SHA };
-    // When
-    const manifest = buildCapabilityManifest(input);
-    // Then
-    expect(manifest.providers.map(({ id }) => id)).toEqual(expectedIds);
-    expect(manifest.providers.find(({ id }) => id === "nekos")).toEqual({
-      id: "nekos", displayName: "Nekos Claude", supportTier: "bestEffort", connectorTransport: "builtin-nekos",
-      authMethods: ["apiKey"], credentialKinds: ["apiKey"], productKind: "quota",
-      sourceKind: "firstPartyApi", authorizationBasis: "apiKey", declaredUnit: "percent",
-      declaredWindows: ["3h", "daily", "weekly"], pollingPolicy: "notPolled", loginFields: [],
-    });
-  });
-
-  test("deduplicates and sorts Nekos when discovery also names it", () => {
+  test("deduplicates and sorts TheFarmer when discovery also names it", () => {
     // Given
-    const input = { discovered: [{ id: "nekos", adapterSourcePath: "src/nekos.ts" }, ...discovered].reverse(), headSha: OMP_PINNED_SHA };
+    const input = { discovered: [{ id: "thefarmer", adapterSourcePath: "src/thefarmer.ts" }, ...discovered].reverse(), headSha: OMP_PINNED_SHA };
     // When
     const manifest = buildCapabilityManifest(input);
     // Then

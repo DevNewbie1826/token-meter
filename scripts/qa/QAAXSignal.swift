@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 
 /// Subscribe before acting; evaluate on AX notifications, never on a polling timer.
-final class NekosAXSignal {
+final class QAAXSignal {
     private var observer: AXObserver?
     private let application: AXUIElement
     private var condition: ([AXUIElement]) -> Bool = { _ in false }
@@ -15,7 +15,7 @@ final class NekosAXSignal {
         application = AXUIElementCreateApplication(pid)
         let callback: AXObserverCallback = { _, _, _, context in
             guard let context else { return }
-            let signal = Unmanaged<NekosAXSignal>.fromOpaque(context).takeUnretainedValue()
+            let signal = Unmanaged<QAAXSignal>.fromOpaque(context).takeUnretainedValue()
             signal.evaluate()
         }
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else {

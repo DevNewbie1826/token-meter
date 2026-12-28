@@ -6,6 +6,10 @@ import TokenMeterCore
 
 @MainActor
 final class ProviderParityQAIntegrationTests: XCTestCase {
+    func testTransportRemainsDisabledWhenStoreIsolationIsAbsent() {
+        XCTAssertNil(ProviderQAHost.bridge(environment: ["TOKEN_METER_QA_SCENARIO": "opencode-12"]))
+    }
+
     func testAllOfflineProvidersRegisterThroughCompiledBridgeAndDurableStores() async throws {
         let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -33,7 +37,6 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
             ("zai-mixed", "zai", .apiKey, [0.8, 0.7999, 0.9499, 0.9999]),
             ("cursor-used", "cursor", .apiKey, [nil]),
             ("opencode-12", "opencode-go", .apiKey, [0.12, 0.2, 0.3]),
-            ("nekos", "nekos", .apiKey, [0, 0, 18.39 / 100, 0, 33.55 / 100]),
         ]
         for (scenario, provider, method, fractions) in cases {
             let profile = directory.appendingPathComponent(scenario)
@@ -46,7 +49,7 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
             let authURL: URL
             let credentials: CredentialStoreProtocol
-            if scenario == "nekos" {
+            if scenario == "opencode-12" {
                 let qaDirectory = FileManager.default.temporaryDirectory
                     .appendingPathComponent("TokenMeter-QA-\(ProcessInfo.processInfo.processIdentifier)-credentials")
                 authURL = qaDirectory.appendingPathComponent("auth.json")
@@ -70,7 +73,7 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
             XCTAssertEqual(card.rows.map(\.fraction), fractions, scenario)
             let accountRef = try XCTUnwrap(model.accountRef(for: provider))
             XCTAssertNotNil(try credentials.load(for: accountRef), scenario)
-            if scenario == "nekos" {
+            if scenario == "opencode-12" {
                 // A later/lazy menu model must not erase the hosted model's
                 // credential. Both getters refer to this process's QA store.
                 let reopened = try XCTUnwrap(TokenMeterApp.qaCredentialStore())
