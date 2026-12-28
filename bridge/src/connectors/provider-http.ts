@@ -1,4 +1,4 @@
-import { BridgeError } from "../protocol-core";
+import { BridgeError, MAX_RESPONSE_BYTES } from "../protocol-core";
 import type { BridgeErrorKind } from "../protocol-core";
 
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -8,7 +8,7 @@ export type ProviderHttpCall = {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
-  redirect?: NonNullable<RequestInit["redirect"]>;
+  redirect?: "manual" | "error";
 };
 
 export async function callProviderHttp(input: {
@@ -25,7 +25,8 @@ export async function callProviderHttp(input: {
       ...(input.call.method === undefined ? {} : { method: input.call.method }),
       ...(input.call.headers === undefined ? {} : { headers: input.call.headers }),
       ...(input.call.body === undefined ? {} : { body: input.call.body }),
-      ...(input.call.redirect === undefined ? {} : { redirect: input.call.redirect }),
+      // A login never travels to another host by a redirect.
+      redirect: input.call.redirect ?? "manual",
       signal: input.signal,
     });
   } catch (error) {
@@ -45,8 +46,11 @@ export async function callProviderHttp(input: {
     headers: response.headers,
     json: async (): Promise<unknown> => {
       try {
-        return await response.json();
+        return JSON.parse(await readAnswerText(response.body, input.endpointLabel));
       } catch (error) {
+        if (error instanceof BridgeError) {
+          throw error;
+        }
         if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
           throw new BridgeError("timeout", `${input.endpointLabel} request timed out`);
         }
@@ -54,6 +58,38 @@ export async function callProviderHttp(input: {
       }
     },
   };
+}
+
+/**
+ * Reads an answer body, refusing one above the bridge's frame limit so a
+ * service cannot make the helper hold an unbounded answer.
+ */
+export async function readAnswerText(body: ReadableStream<Uint8Array> | null, endpointLabel: string): Promise<string> {
+  if (body === null) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that is too large`);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => undefined);
+    throw error;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 /** Why a call failed, without the text of the error, which may quote the address. */

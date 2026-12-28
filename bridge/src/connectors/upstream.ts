@@ -15,7 +15,7 @@ import type {
   ReportSourceKind,
   UsageWindow,
 } from "../protocol";
-import { statusError } from "./provider-http";
+import { readAnswerText, statusError } from "./provider-http";
 
 /** A call that limits depend on. */
 export type LimitCall = {
@@ -108,7 +108,12 @@ export async function fetchUpstreamUsage(input: {
     calls += 1;
     let response: Response;
     try {
-      response = await input.fetcher(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+      response = await input.fetcher(url, {
+        ...init,
+        // A login never travels to another host by a redirect.
+        redirect: init.redirect === "error" ? "error" : "manual",
+        signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
+      });
     } catch (error) {
       fail(callError(error, endpointLabel));
       throw error;
@@ -120,10 +125,18 @@ export async function fetchUpstreamUsage(input: {
       return new Response(null, { status: response.status, headers: response.headers });
     }
     // The reader drops the limits of an answer it cannot use without a word.
+    const peek = response.clone();
     let answer: unknown;
     try {
-      answer = await response.clone().json();
+      answer = JSON.parse(await readAnswerText(peek.body, endpointLabel));
     } catch (error) {
+      if (error instanceof BridgeError) {
+        // Too large for us to read: the reader must not read it either.
+        void peek.body?.cancel().catch(() => undefined);
+        void response.body?.cancel().catch(() => undefined);
+        fail(error);
+        return new Response(null, { status: 413 });
+      }
       fail(callError(error, endpointLabel));
       return response;
     }

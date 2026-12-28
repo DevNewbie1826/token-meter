@@ -9,7 +9,7 @@ import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { UpstreamAmount, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { fetchUpstreamUsage } from "../src/connectors/upstream";
 import type { LimitCall } from "../src/connectors/upstream";
-import { BridgeError, isRecord } from "../src/protocol";
+import { BridgeError, MAX_RESPONSE_BYTES, isRecord } from "../src/protocol";
 import type { BridgeCredential } from "../src/protocol";
 import type { Fetcher } from "../src/dispatch";
 import { buildUsageRequest } from "./helpers";
@@ -143,6 +143,59 @@ describe("upstream connection: why there is no report", () => {
   test("an answer that breaks off is a network failure", async () => {
     const broken = () => new Response(new ReadableStream({ pull(stream) { stream.error(new TypeError("reset")); } }));
     expect((await failure(read({ fetcher: async () => broken() }))).kind).toBe("transport");
+  });
+
+  test("a redirect is not followed, so a login stays on its host", async () => {
+    let targetHits = 0;
+    const target = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { targetHits += 1; return Response.json({}); } });
+    const originHeaders: (string | null)[] = [];
+    const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      originHeaders.push(request.headers.get("authorization"));
+      return new Response(null, { status: 302, headers: { location: new URL("/usage", target.url).href } });
+    } });
+    try {
+      const reader: UpstreamReader = {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await fetch(origin.url.href, { headers: { Authorization: `Bearer ${KEY}` } });
+          return null;
+        },
+      };
+      const error = await failure(read({ reader, fetcher: fetch }));
+      expect(error.kind).toBe("upstreamError");
+      expect(error.message).toBe("Synthetic quotas returned HTTP 302");
+      expect(originHeaders).toEqual([`Bearer ${KEY}`]);
+      expect(targetHits).toBe(0);
+    } finally {
+      await origin.stop(true);
+      await target.stop(true);
+      expect(origin.pendingRequests).toBe(0);
+      expect(target.pendingRequests).toBe(0);
+    }
+  });
+
+  test("an answer over the size limit is refused without reading it all", async () => {
+    const chunk = new Uint8Array(256 * 1024).fill(0x20);
+    let sent = 0;
+    const huge = () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 4 * MAX_RESPONSE_BYTES) { controller.close(); return; }
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    }), { status: 200 });
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        const response = await fetch("https://example.com/usage");
+        await response.text();
+        return null;
+      },
+    };
+    const error = await failure(read({ reader, fetcher: async () => huge() }));
+    expect(error.kind).toBe("malformedPayload");
+    expect(error.message).toBe("Synthetic quotas returned an answer that is too large");
+    expect(sent).toBeLessThan(2 * MAX_RESPONSE_BYTES);
   });
 
   test("a refused login and a missing plan inside HTTP 200 keep their reason", async () => {
