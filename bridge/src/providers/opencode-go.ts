@@ -85,6 +85,7 @@ const reader: UpstreamReader = {
   async fetchUsage(params, context) {
     const blocked = new Set<string>();
     const report = await opencodeGoUsageProvider.fetchUsage(params, {
+      ...context,
       fetch: async (target, init) => {
         const response = await context.fetch(target, init);
         const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
