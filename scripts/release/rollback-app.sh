@@ -32,43 +32,16 @@ done
 [[ -n "$DATA_DIR" ]] || swap_die "--data-dir is required"
 
 swap_init
+assert_installed_app_not_running
 swap_log "rolling back in $APP_FOLDER to the kept previous bundle (data folder: $DATA_DIR)"
-recover_interrupted
+stop_after_interrupted_run
 
 DATA_BEFORE="$(fingerprint_data_dir)"
 
-# If an interrupted rollback had already put the target version in place and
-# recovery only finished the swap/rotation, rollback is complete.
-if [[ "$RECOVERED_STATE_OP" == "rollback" && -d "$CURRENT_APP" ]]; then
-  CUR_VERSION="$(release_field "$CURRENT_APP" version)"
-  CUR_COMMIT="$(release_field "$CURRENT_APP" commit)"
-  if [[ "$CUR_VERSION" == "$RECOVERED_STATE_TARGET_VERSION" && "$CUR_COMMIT" == "$RECOVERED_STATE_TARGET_COMMIT" ]]; then
-    verify_bundle_integrity "$CURRENT_APP"
-    assert_data_unchanged "$DATA_BEFORE"
-    swap_log "recovered interrupted rollback: current bundle is already version=$CUR_VERSION commit=$CUR_COMMIT"
-    swap_log "PASS: previous version in place, accounts kept"
-    exit 0
-  fi
-fi
-
-# If an interrupted replacement was recovered by restoring the bundle that was
-# installed before it, that restored bundle is the previous version already.
-if [[ "$RECOVERED_RESTORED_OLD" -eq 1 && "$RECOVERED_STATE_OP" != "rollback" && -d "$CURRENT_APP" ]]; then
-  verify_bundle_integrity "$CURRENT_APP"
-  assert_data_unchanged "$DATA_BEFORE"
-  CUR_VERSION="$(release_field "$CURRENT_APP" version)"
-  CUR_COMMIT="$(release_field "$CURRENT_APP" commit)"
-  swap_log "recovered interrupted replacement: restored bundle version=$CUR_VERSION commit=$CUR_COMMIT is in place"
-  swap_log "PASS: previous version in place, accounts kept"
-  exit 0
-fi
-
 [[ -d "$BACKUP_APP" ]] || swap_die "no previous bundle is kept at $BACKUP_APP; cannot roll back"
 verify_bundle_integrity "$BACKUP_APP"
-TARGET_VERSION="$(release_field "$BACKUP_APP" version)"
-TARGET_COMMIT="$(release_field "$BACKUP_APP" commit)"
+swap_log "from $(describe_app "$CURRENT_APP") to $(describe_app "$BACKUP_APP")"
 
-rm -rf "${STAGE_ROOT:?}"
 mkdir -p "$STAGE_ROOT"
 copy_bundle "$BACKUP_APP" "$STAGE_ROOT/$APP_NAME"
 if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
@@ -77,22 +50,16 @@ if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
 fi
 
 if [[ -d "$CURRENT_APP" ]]; then
-  rm -rf "${SWAP_OLD_ROOT:?}"
   mkdir -p "$SWAP_OLD_ROOT"
-  release_info "$CURRENT_APP" > "$SWAP_OLD_ROOT/release.txt"
-  write_state rollback rolling_back_from_current "$TARGET_VERSION" "$TARGET_COMMIT"
   mv "$CURRENT_APP" "$SWAP_OLD_APP"
 fi
 
-write_state rollback placing_previous "$TARGET_VERSION" "$TARGET_COMMIT"
 mv "$STAGE_ROOT/$APP_NAME" "$CURRENT_APP"
 rm -rf "${STAGE_ROOT:?}"
 
 if [[ -d "$SWAP_OLD_APP" ]]; then
-  write_state rollback rotating_backup "$TARGET_VERSION" "$TARGET_COMMIT"
-  rotate_swap_old_into_backup
+  keep_displaced_app
 fi
-rm -f "${STATE_FILE:?}"
 
 verify_bundle_integrity "$CURRENT_APP"
 assert_data_unchanged "$DATA_BEFORE"
