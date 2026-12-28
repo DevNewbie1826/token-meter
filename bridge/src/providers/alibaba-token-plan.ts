@@ -332,7 +332,6 @@ async function validateApiKeyAgainstModelsEndpoint(apiKey: string, baseUrl: stri
     fetcher: VALIDATION_FETCHER,
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "QwenCloud Token Plan key validation",
-    extraSecrets: [apiKey],
   });
 }
 
