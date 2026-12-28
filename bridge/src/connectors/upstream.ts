@@ -20,10 +20,15 @@ import { statusError } from "./provider-http";
 /** A call that limits depend on. */
 export type LimitCall = {
   /**
-   * Calls with the same name serve the same limits: a good answer clears what
-   * failed before it, as for a second try, a fallback or a session lookup.
+   * Calls with the same name serve the same limits, and the last one counts:
+   * a second try, another address for the same answer, a session lookup.
    */
   readonly limit: string;
+  /**
+   * The limit this call stands in for. Its failure counts beside that of this
+   * call, and a good answer clears it.
+   */
+  readonly insteadOf?: string;
   /** The answer is a web page, not JSON. */
   readonly page?: boolean;
   /** What is wrong in an answer with HTTP 200, such as a refused login or no plan. */
@@ -59,16 +64,16 @@ export async function fetchUpstreamUsage(input: {
   }
 
   const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
-  const failures = new Map<string, { readonly limit: string; readonly error: BridgeError }>();
+  // By limit. Only what its own calls have seen decides the outcome.
+  const failures = new Map<string, BridgeError>();
   let calls = 0;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = target instanceof Request ? target.url : String(target);
     const call = limitCall(url);
     const fail = (error: BridgeError): void => {
-      if (call !== undefined) failures.set(url, { limit: call.limit, error });
+      if (call !== undefined) failures.set(call.limit, error);
     };
     calls += 1;
-    failures.delete(url);
     let response: Response;
     try {
       response = await input.fetcher(url, { ...init, signal: init.signal ?? signal });
@@ -92,9 +97,8 @@ export async function fetchUpstreamUsage(input: {
       fail(new BridgeError(problem, `${endpointLabel} answered without usable limits`));
       return response;
     }
-    for (const [address, { limit }] of failures) {
-      if (limit === call.limit) failures.delete(address);
-    }
+    failures.delete(call.limit);
+    if (call.insteadOf !== undefined) failures.delete(call.insteadOf);
     return response;
   };
 
@@ -113,15 +117,14 @@ export async function fetchUpstreamUsage(input: {
     .catch(() => null);
 
   if (report === null || report.limits.length === 0) {
-    const [failure] = [...failures.values()].map(({ error }) => error).sort((a, b) => precedence(a) - precedence(b));
+    const [failure] = [...failures.values()].sort((a, b) => precedence(a) - precedence(b));
     if (failure !== undefined) throw failure;
     if (report !== null) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
-    if (signal.aborted) throw new BridgeError("timeout", `${endpointLabel} request timed out`);
     if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
     throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);
   }
   // An account without such a limit has lost nothing.
-  const lost = new Set([...failures.values()].filter(({ error }) => error.kind !== "noData").map(({ limit }) => limit));
+  const lost = [...failures.values()].filter(({ kind }) => kind !== "noData");
 
   return {
     schemaVersion: PROTOCOL_VERSION,
@@ -136,7 +139,7 @@ export async function fetchUpstreamUsage(input: {
       sourceKind: input.sourceKind,
       fetchedAtMs: input.nowMs,
       connectorVersion: input.connectorVersion,
-      windows: [...report.limits.map(usageWindow), ...[...lost].map(lostWindow)],
+      windows: [...report.limits.map(usageWindow), ...lost.map(lostWindow)],
     },
   };
 }
@@ -150,13 +153,13 @@ function callError(error: unknown, endpointLabel: string): BridgeError {
 }
 
 /**
- * Which failure names the reason when several calls failed: a waiting time
+ * Which failure names the reason when several limits failed: a waiting time
  * must be kept, and a login is refused only when nothing else went wrong.
  */
-function precedence({ kind }: BridgeError): number {
-  if (kind === "rateLimited") return 0;
-  if (kind === "authRequired" || kind === "permissionDenied") return 2;
-  return kind === "noData" ? 3 : 1;
+function precedence({ kind, retryAfterMs }: BridgeError): number {
+  if (kind === "rateLimited") return retryAfterMs === undefined ? 1 : 0;
+  if (kind === "authRequired" || kind === "permissionDenied") return 3;
+  return kind === "noData" ? 4 : 2;
 }
 
 /** Field by field, so that nothing else, such as a refresh token, reaches a reader. */
@@ -180,7 +183,7 @@ function upstreamCredential(
  * Stands for limits that did not come. It has no amount, so the app counts it
  * as a limit that could not be read.
  */
-function lostWindow(_limit: string, index: number): UsageWindow {
+function lostWindow(_error: BridgeError, index: number): UsageWindow {
   return { id: `unread:${index + 1}`, unit: "unknown", severity: "unknown" };
 }
 
