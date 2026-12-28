@@ -271,9 +271,11 @@ final class RefreshSchedulingTests: XCTestCase {
         let beforeReprojection = try XCTUnwrap(model.card(for: "github-copilot"))
         let immediateCard = MenuPanelView(model: model, openManagement: {}, version: "1.0")
             .providerCard(beforeReprojection)
-        XCTAssertTrue(
-            renderedParts(of: immediateCard, as: String.self).contains("리셋됨, 확인 중")
-        )
+        // A list keeps its rows in a closure, so the row is built from it.
+        let rowList = try XCTUnwrap(
+            renderedParts(of: immediateCard, as: ForEach<[QuotaRow], String, QuotaRowView>.self).first)
+        let shownRow = rowList.content(try XCTUnwrap(beforeReprojection.rows.first))
+        XCTAssertTrue(renderedParts(of: shownRow.body, as: String.self).contains("리셋됨, 확인 중"))
         await model.updateDisplayedCards()
         let dueCard = try XCTUnwrap(model.card(for: "github-copilot"))
         let row = try XCTUnwrap(dueCard.rows.first)
