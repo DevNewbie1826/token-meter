@@ -32,7 +32,9 @@ final class RefreshSchedulingTests: XCTestCase {
             .success(LoginSuccess(
                 providerId: request.providerId,
                 completedAtMs: 1,
-                credential: .staticCredential(kind: .apiKey, secret: "minted-\(request.providerId)")
+                credential: request.method == .browser
+                    ? .oauth(access: "minted-\(request.providerId)")
+                    : .staticCredential(kind: .apiKey, secret: "minted-\(request.providerId)")
             ))
         }
     }
@@ -59,6 +61,46 @@ final class RefreshSchedulingTests: XCTestCase {
         }
         await fulfillment(of: [changed], timeout: 2)
         cancellable?.cancel()
+    }
+
+    // MARK: - Rule 2: in-flight account is not the next due time
+
+    func testInFlightDueAccountDoesNotArmOneMillisecondTimer() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(schedulingReport(request)) }
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(bridge: bridge, clock: clock)
+        await model.register(providerId: "anthropic", method: .browser)
+        await register(model)
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGateByProvider = ["anthropic": { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }]
+        let slowStarted = expectation(description: "held provider fetch started")
+        bridge.onUsageStartedByProvider = { provider in
+            if provider == "anthropic" { slowStarted.fulfill() }
+        }
+        let dueTime = t0 + 900_000
+        clock.advance(byMilliseconds: 900_000)
+        let held = Task { await model.refresh(providerId: "anthropic") }
+        await fulfillment(of: [slowStarted], timeout: 2)
+
+        // github-copilot finishes and reschedules while anthropic, whose
+        // dueAtMs is in the past, is still in flight.
+        await model.refresh(providerId: "github-copilot")
+        model.startAutomaticRefresh()
+        defer { model.stopAutomaticRefresh() }
+        let automation = try XCTUnwrap(model.refreshAutomation)
+        await model.rescheduleAutomation()
+
+        XCTAssertEqual(automation.scheduledDelayMs, 900_000)
+        XCTAssertEqual(automation.scheduledFireAtMs, dueTime + 900_000)
+
+        release.yield(())
+        await held.value
     }
 
     // MARK: - Rule 3 + D4: timer starts with the app, not the panel

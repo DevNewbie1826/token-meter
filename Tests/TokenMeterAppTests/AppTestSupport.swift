@@ -192,8 +192,10 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
     }
     var onUsage: (@Sendable () -> Void)?
     var onUsageStarted: (@Sendable () -> Void)?
+    var onUsageStartedByProvider: (@Sendable (String) -> Void)?
     /// Suspends before the answer so tests can act while a fetch is running.
     var usageGate: (@Sendable () async -> Void)?
+    var usageGateByProvider: [String: @Sendable () async -> Void] = [:]
     /// Handed to the model before the answer, like a helper that renewed it.
     var rotation: (@Sendable () async -> BridgeCredential)?
     var initialLoginEvents: @Sendable (LoginRequest) -> [AuthEvent] = { _ in [] }
@@ -215,8 +217,9 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         _ request: UsageRequest,
         onRotation: @escaping @Sendable (BridgeCredential) async -> Void
     ) async -> UsageResponse {
-        let (handler, callback, started, gate) = recordUsage(request)
+        let (handler, callback, started, startedForProvider, gate) = recordUsage(request)
         started?()
+        startedForProvider?(request.providerId)
         if let rotation { await onRotation(await rotation()) }
         if let gate { await gate() }
         callback?()
@@ -247,12 +250,14 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         @Sendable (UsageRequest) -> UsageResponse,
         (@Sendable () -> Void)?,
         (@Sendable () -> Void)?,
+        (@Sendable (String) -> Void)?,
         (@Sendable () async -> Void)?
     ) {
         lock.lock()
         defer { lock.unlock() }
         usageRequestsStorage.append(request)
-        return (usageHandler, onUsage, onUsageStarted, usageGate)
+        let gate = usageGateByProvider[request.providerId] ?? usageGate
+        return (usageHandler, onUsage, onUsageStarted, onUsageStartedByProvider, gate)
     }
 
     private func recordLogin(

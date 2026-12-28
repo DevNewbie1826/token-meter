@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import XCTest
@@ -38,6 +39,26 @@ final class RefreshEngineTests: XCTestCase {
         }
     }
 
+    private func waitForCard(
+        _ model: TokenMeterViewModel,
+        providerId: String,
+        until predicate: @escaping (ProviderQuotaCard?) -> Bool
+    ) async {
+        if predicate(model.card(for: providerId)) { return }
+        let changed = expectation(description: "card projected")
+        var fired = false
+        var cancellable: AnyCancellable?
+        cancellable = model.$cards.sink { cards in
+            guard !fired,
+                  predicate(cards.first(where: { $0.provider.id == providerId }))
+            else { return }
+            fired = true
+            changed.fulfill()
+        }
+        await fulfillment(of: [changed], timeout: 2)
+        cancellable?.cancel()
+    }
+
     // MARK: - Rule 2 + D15: every path shares one fetch per account
 
     func testConcurrentButtonAndTimerShareOneInFlightFetch() async throws {
@@ -71,6 +92,48 @@ final class RefreshEngineTests: XCTestCase {
             bridge.usageRequests.count, 2,
             "the button and the timer share one fetch per account"
         )
+    }
+
+    // MARK: - Rule 2: due accounts refresh independently
+
+    func testHeldBackProviderDoesNotDelayAnotherDueAccount() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(engineReport(request)) }
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(bridge: bridge, clock: clock)
+        await model.register(providerId: "anthropic", method: .browser)
+        await model.register(
+            providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+        XCTAssertEqual(bridge.usageRequests.count, 2)
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGateByProvider = ["anthropic": { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }]
+        let slowStarted = expectation(description: "slow provider fetch started")
+        bridge.onUsageStartedByProvider = { provider in
+            if provider == "anthropic" { slowStarted.fulfill() }
+        }
+        let dueTime = t0 + 900_000
+        clock.advance(byMilliseconds: 900_000)
+        let dueRefresh = Task { await model.refreshDueAccounts() }
+        await fulfillment(of: [slowStarted], timeout: 2)
+
+        // github-copilot finishes and updates its card while anthropic is held.
+        await waitForCard(model, providerId: "github-copilot") {
+            $0?.lastSuccessAtMs == dueTime
+        }
+        XCTAssertEqual(model.card(for: "github-copilot")?.lastSuccessAtMs, dueTime)
+        XCTAssertEqual(model.card(for: "anthropic")?.lastSuccessAtMs, t0)
+        XCTAssertEqual(
+            bridge.usageRequests.filter { $0.providerId == "anthropic" }.count, 2)
+
+        release.yield(())
+        await dueRefresh.value
+        XCTAssertEqual(model.card(for: "anthropic")?.lastSuccessAtMs, dueTime)
+        XCTAssertEqual(bridge.usageRequests.count, 4)
     }
 
     func testRegistrationSchedulesTheNextFetchThroughTheCoordinator() async throws {
