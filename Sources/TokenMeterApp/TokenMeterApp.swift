@@ -15,6 +15,7 @@ struct TokenMeterApp: App {
 #endif
 
     var body: some Scene {
+        let _ = appDelegate.model = model
         MenuBarExtra("Token Meter", systemImage: "gauge.medium") {
             MenuPanelView(model: model, openManagement: openManagement)
                 .onAppear { model.startAutomaticRefresh() }
@@ -25,6 +26,8 @@ struct TokenMeterApp: App {
                 Button("프로바이더 등록/관리…", action: openManagement)
                     .keyboardShortcut(",")
             }
+            // Only visible while the management window is open.
+            CommandGroup(replacing: .appTermination) { QuitButton() }
         }
     }
 
@@ -148,6 +151,27 @@ private struct KimiLiveAcceptanceHostView: View {
 @MainActor
 final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var managementWindow = ManagementWindowPresenter()
+    weak var model: TokenMeterViewModel?
+
+    /// Quits only after every helper has ended and every token that has
+    /// arrived is stored.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.hasOpenOperations else { return .terminateNow }
+        // Ending the helpers can take seconds; the user must see at once that
+        // the app is going.
+        sender.windows.forEach { $0.orderOut(nil) }
+        model.beginQuitting()
+        Task {
+            await model.endOpenOperations()
+            finishQuitting(sender)
+        }
+        return .terminateLater
+    }
+
+    /// Replaced in tests, where the answer would end the test process.
+    var finishQuitting: @MainActor (NSApplication) -> Void = {
+        $0.reply(toApplicationShouldTerminate: true)
+    }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         managementWindow.applicationDidBecomeActive()
@@ -155,6 +179,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
 
 #if TOKEN_METER_QA
     private var qaBringFrontObserver: NSObjectProtocol?
+    private var qaPressQuitObserver: NSObjectProtocol?
     private var qaCaptureObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -181,6 +206,21 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             let distributed = DistributedNotificationCenter.default()
+            // Presses Cmd+Q in the real menu of this process and no other.
+            qaPressQuitObserver = distributed.addObserver(
+                forName: Notification.Name("dev.herdr.token-meter.qa.press-quit"),
+                object: String(ProcessInfo.processInfo.processIdentifier),
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    let key = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                        windowNumber: 0, context: nil, characters: "q",
+                        charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)
+                    if let key, NSApp.mainMenu?.performKeyEquivalent(with: key) == true { return }
+                    FileHandle.standardOutput.write(Data("TOKEN_METER_QA_NO_QUIT_KEY\n".utf8))
+                }
+            }
             qaBringFrontObserver = distributed.addObserver(
                 forName: Notification.Name("dev.herdr.token-meter.qa.bring-front"),
                 object: nil,
@@ -377,6 +417,9 @@ final class TokenMeterViewModel: ObservableObject {
     private var accountsByProvider: [String: RegisteredProviderAccount] = [:]
     private var lastReportsByProvider: [String: UsageReport] = [:]
     private var activeLogins: [String: ActiveLogin] = [:]
+    private var openFetches: [UUID: Task<UsageResponse, Never>] = [:]
+    private var openOperations = 0
+    private(set) var isQuitting = false
 
     init(
         credentialStore: CredentialStoreProtocol? = nil,
@@ -457,6 +500,9 @@ final class TokenMeterViewModel: ObservableObject {
         inputs: LoginInputs = LoginInputs(),
         accountLabel: String? = nil
     ) async {
+        guard !isQuitting else { return }
+        openOperations += 1
+        defer { openOperations -= 1 }
         guard let provider = catalog.providers.first(where: { $0.id == providerId }),
               provider.registrationMethod(for: method) != nil
         else {
@@ -535,10 +581,13 @@ final class TokenMeterViewModel: ObservableObject {
         providerId: String,
         credentialOverride: BridgeCredential? = nil
     ) async {
-        guard let provider = catalog.providers.first(where: { $0.id == providerId }),
+        guard !isQuitting,
+              let provider = catalog.providers.first(where: { $0.id == providerId }),
               let account = accountsByProvider[providerId]
         else { return }
 
+        openOperations += 1
+        defer { openOperations -= 1 }
         refreshingProviderIDs.insert(providerId)
         defer { refreshingProviderIDs.remove(providerId) }
 
@@ -580,9 +629,16 @@ final class TokenMeterViewModel: ObservableObject {
             credential: credential
         )
 
-        let response = await bridge.fetchUsage(request) { [weak self] credential in
+        let fetchID = UUID()
+        let storeRotation: @Sendable (BridgeCredential) async -> Void = { [weak self] credential in
             await self?.persistRefreshedCredential(credential, provider: provider, account: account)
         }
+        let fetch = Task { [bridge] in
+            await bridge.fetchUsage(request, onRotation: storeRotation)
+        }
+        openFetches[fetchID] = fetch
+        let response = await fetch.value
+        openFetches.removeValue(forKey: fetchID)
         switch response {
         case .failure(let error):
             // A rotated credential is persisted before the error is shown,
@@ -658,6 +714,28 @@ final class TokenMeterViewModel: ObservableObject {
             managementError = nil
         } catch {
             managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
+        }
+    }
+
+    // MARK: - Quit
+
+    var hasOpenOperations: Bool { openOperations > 0 }
+
+    /// From here on nothing new starts, and every helper is asked to end.
+    func beginQuitting() {
+        isQuitting = true
+        stopAutomaticRefresh()
+        activeLogins.values.forEach { $0.session.cancel() }
+        openFetches.values.forEach { $0.cancel() }
+    }
+
+    /// Waits until the answers the helpers had already given are stored. A
+    /// helper is ended by force after half a second, so the limit of five
+    /// seconds is only for the case that this fails.
+    func endOpenOperations() async {
+        beginQuitting()
+        for _ in 0..<250 where hasOpenOperations {
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
 
@@ -757,7 +835,7 @@ final class TokenMeterViewModel: ObservableObject {
 
         let eventTask = Task { [weak self] in
             for await event in session.events {
-                guard let self,
+                guard let self, !self.isQuitting,
                       self.activeLogins[provider.id]?.token == token else { return }
                 self.handle(event: event, providerId: provider.id, method: method)
             }
@@ -768,24 +846,32 @@ final class TokenMeterViewModel: ObservableObject {
         guard let active = activeLogins[provider.id], active.token == token else { return nil }
         activeLogins.removeValue(forKey: provider.id)
         // Before the first usage fetch, which may take much longer.
-        if active.openedBrowser, !active.cancelled { onBrowserLoginEnded?() }
+        if active.openedBrowser, !active.cancelled, !isQuitting { onBrowserLoginEnded?() }
 
         let previous = authenticationProgress[provider.id]
-        switch result {
-        case .failure(let error):
+        if active.cancelled {
+            // The user asked to stop: an answer that still came is not used,
+            // and a reaped helper's timeout is not an authentication failure.
             authenticationProgress[provider.id] = ProviderAuthenticationProgress(
                 method: method,
-                statusText: active.cancelled ? "취소됨" : errorText(error),
+                statusText: "취소됨",
                 code: previous?.code,
                 verificationURL: previous?.verificationURL,
                 isActive: false,
                 prompt: nil
             )
-            if active.cancelled {
-                // The user asked to stop; a reaped helper's timeout is not
-                // an authentication failure.
-                return nil
-            }
+            return nil
+        }
+        switch result {
+        case .failure(let error):
+            authenticationProgress[provider.id] = ProviderAuthenticationProgress(
+                method: method,
+                statusText: errorText(error),
+                code: previous?.code,
+                verificationURL: previous?.verificationURL,
+                isActive: false,
+                prompt: nil
+            )
             failAuthentication(providerId: provider.id, error: error)
             return nil
         case .success(let success):

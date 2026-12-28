@@ -218,6 +218,30 @@ final class BridgeLoginClientTests: XCTestCase {
         XCTAssertEqual(errno, ESRCH, "result completed before the helper was reaped")
     }
 
+    func testACancelledLoginKeepsTheTokenThatHadAlreadyArrived() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let helper = try makeHelperScript(in: directory, body: """
+            IFS= read -r request_line || exit 3
+            printf '%s\\n' '{"schemaVersion":"1.3.0","providerId":"synthetic","status":"ok","completedAtMs":1787011200123,"credential":{"kind":"apiKey","secret":"sk-live"}}'
+            printf '%s\\n' '{"type":"waiting","detail":"answered"}' >&2
+            exec sleep 60
+            """)
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let session = client.login(request: LoginRequest(
+            providerId: "synthetic", method: .apiKey,
+            requestedAtMs: testNowMs, deadlineAtMs: testNowMs + 30_000))
+        var iterator = session.events.makeAsyncIterator()
+        _ = await iterator.next()
+
+        session.cancel()
+
+        guard case .success(let success) = try await boundedValue(of: session.result) else {
+            return XCTFail("the login was lost")
+        }
+        XCTAssertTrue(success.credential == .staticCredential(kind: .apiKey, secret: "sk-live"))
+    }
+
     func testCompiledBridgeReturnsNoneForCredentialFreeOllamaLogin() async throws {
         let executable = compiledBridgeURL()
         XCTAssertTrue(
