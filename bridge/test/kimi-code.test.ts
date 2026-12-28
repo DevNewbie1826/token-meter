@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,10 +18,14 @@ process.env["PI_CODING_AGENT_DIR"] = agentDir;
 afterAll(() => {
   if (previousAgentDir === undefined) delete process.env["PI_CODING_AGENT_DIR"];
   else process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
+  setSystemTime();
   rmSync(agentDir, { recursive: true, force: true });
 });
 
 const NOW_MS = 1787011200500;
+// The unchanged upstream reader reads Date.now() (for expiry and ttl resets),
+// so pin the wall clock to the request clock the tests assert against.
+setSystemTime(new Date(NOW_MS));
 const ACCESS = "kimi-first-access";
 const REFRESH = "kimi-first-refresh";
 const ACCESS_2 = "kimi-second-access";
@@ -49,43 +53,47 @@ const USAGE_PAYLOAD = {
 
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
-    id: "kimi:7d",
+    // The shared connection keeps the upstream limit id (provider:index).
+    id: "kimi-code:0",
     label: "Weekly Quota",
     unit: "unknown",
     resolvedFraction: 0.4,
     severity: "ok",
     used: 40,
     limit: 100,
+    remaining: 60,
     resetsAtMs: Date.parse(RESET_ISO),
   },
   {
     // 300 time_unit_minute canonicalizes to the 5h burst span; the span
     // window's ttl reset wins over the detail row's reset_at (OMP rule).
-    id: "kimi:5h",
+    id: "kimi-code:1",
     label: "Kimi Code 5h quota",
     unit: "unknown",
     resolvedFraction: 0.9,
     severity: "warning",
     used: 9,
     limit: 10,
+    remaining: 1,
     resetsAtMs: NOW_MS + 5_400_000,
   },
   {
-    id: "kimi:1d",
+    id: "kimi-code:2",
     label: "1d limit",
     unit: "unknown",
     severity: "unknown",
     limit: 5,
   },
   {
-    // No span window: row-level reset_in applies and the id falls to default.
-    id: "kimi:default",
+    // No span window: row-level reset_in supplies the reset.
+    id: "kimi-code:3",
     label: "Limit #3",
     unit: "unknown",
     resolvedFraction: 1,
     severity: "exhausted",
     used: 2,
     limit: 2,
+    remaining: 0,
     resetsAtMs: NOW_MS + 1_800_000,
   },
 ];
@@ -156,13 +164,13 @@ describe("kimiCodeConnector", () => {
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
     const headers = new Headers(fetcher.calls[0]?.init.headers);
     expect(headers.get("authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(headers.get("user-agent")).toBe("KimiCLI/17.3.7");
+    expect(headers.get("user-agent")).toBe("KimiCLI/19.8.15");
     expect(headers.get("x-msh-platform")).toBe("kimi_cli");
-    expect(headers.get("x-msh-version")).toBe("17.3.7");
+    expect(headers.get("x-msh-version")).toBe("19.8.15");
     expect(headers.get("x-msh-device-id")).toMatch(/^[0-9a-f]{32}$/);
-    expect(headers.get("x-msh-device-model")).not.toBe("");
-    expect(headers.get("x-msh-device-name")).not.toBe("");
-    expect(headers.get("x-msh-os-version")).not.toBe("");
+    expect(headers.get("x-msh-device-model")).toMatch(/\S/);
+    expect(headers.get("x-msh-device-name")).toMatch(/\S/);
+    expect(headers.get("x-msh-os-version")).toMatch(/\S/);
 
     expect(response.status).toBe("ok");
     expect(response.completedAtMs).toBe(NOW_MS);
@@ -178,49 +186,26 @@ describe("kimiCodeConnector", () => {
     expectNoModelFields(response);
   });
 
-  test("uses protocol warning severity for an 81 percent Kimi window", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${USAGE_URL}`]: {
-        status: 200,
-        body: {
-          usage: {
-            name: "Weekly Quota",
-            used: 81,
-            limit: 100,
-            reset_time: RESET_ISO,
-          },
-          limits: [],
-        },
-      },
-    });
-
-    const response = await kimiCodeConnector.fetchUsage({
-      request: usageRequest(),
-      fetcher,
-      nowMs: NOW_MS,
-    });
-
-    expect(response.report.windows[0]?.resolvedFraction).toBe(0.81);
-    expect(response.report.windows[0]?.severity).toBe("warning");
-  });
-
   test("rejects the wrong provider and missing credential, while accepting an API key", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_PAYLOAD } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest({ providerId: "other" }), fetcher, nowMs: NOW_MS }),
       "invalidProvider",
     );
+    expect(fetcher.calls).toHaveLength(0);
     const { credential: _credential, ...missing } = usageRequest();
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: missing, fetcher, nowMs: NOW_MS }),
       "missingCredential",
     );
+    expect(fetcher.calls).toHaveLength(0);
     const response = await kimiCodeConnector.fetchUsage({
       request: usageRequest({ credential: { kind: "apiKey", secret: "km-secret" } }),
       fetcher,
       nowMs: NOW_MS,
     });
     expect(response.status).toBe("ok");
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
     expect(new Headers(fetcher.calls.at(-1)?.init.headers).get("authorization")).toBe("Bearer km-secret");
   });
 
@@ -249,7 +234,7 @@ describe("kimiCodeConnector", () => {
     expect(error.retryAfterMs).toBe(30_000);
   });
 
-  test("projects authenticated Kimi code 1308 as an exhausted 5h quota window", async () => {
+  test("shows the used-up five-hour limit that Kimi names in a 429 with code 1308", async () => {
     const resetText = "2026-08-19 18:48:46";
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
@@ -261,23 +246,14 @@ describe("kimiCodeConnector", () => {
       },
     });
 
-    const response = await kimiCodeConnector.fetchUsage({
-      request: usageRequest(),
-      fetcher,
-      nowMs: NOW_MS,
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toHaveLength(1);
+    expect(response.report.windows[0]).toMatchObject({
+      label: "5h limit",
+      resolvedFraction: 1,
+      severity: "exhausted",
+      resetsAtMs: new Date(2026, 7, 19, 18, 48, 46).getTime(),
     });
-
-    expect(response.status).toBe("ok");
-    expect(response.report.windows).toEqual([
-      {
-        id: "kimi:5h",
-        label: "5h limit",
-        unit: "unknown",
-        resolvedFraction: 1,
-        severity: "exhausted",
-        resetsAtMs: new Date(2026, 7, 19, 18, 48, 46).getTime(),
-      },
-    ]);
     expect(JSON.stringify(response)).not.toContain(ACCESS);
     expect(JSON.stringify(response)).not.toContain("Usage limit reached");
   });
@@ -334,7 +310,7 @@ describe("kimiCodeConnector", () => {
     );
   });
 
-  test("maps a payload with no usable rows to noData", async () => {
+  test("has nothing to show for a good answer without a quota", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: {}, limits: [] } } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
@@ -453,6 +429,27 @@ describe("kimiCodeConnector", () => {
     expectNoModelFields(response);
   });
 
+  test("renewing the login does not give the usage request new time", async () => {
+    const fetcher: Fetcher = async (url, init) => {
+      if (url === TOKEN_URL) {
+        await Bun.sleep(60);
+        return Response.json({ access_token: ACCESS_2, expires_in: 3600 });
+      }
+      const renewed = new Headers(init.headers).get("authorization")?.endsWith(ACCESS_2) === true;
+      if (renewed) {
+        await new Promise<void>((resolve, reject) => {
+          setTimeout(resolve, 100);
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      return new Response(null, { status: 401 });
+    };
+    const error = await kimiCodeConnector.fetchUsage({
+      request: { ...usageRequest(), deadlineAtMs: NOW_MS + 120 }, fetcher, nowMs: NOW_MS,
+    }).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toMatchObject({ kind: "timeout", refreshedCredential: { kind: "oauth" } });
+  });
+
   test("still fails authRequired when the retried usage call 401s again", async () => {
     const calls: RecordedCall[] = [];
     let usageCalls = 0;
@@ -469,7 +466,11 @@ describe("kimiCodeConnector", () => {
       "authRequired",
     );
     expect(error.message).not.toContain(ACCESS_2);
-    expect(calls).toHaveLength(3);
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${USAGE_URL}`,
+      `POST ${TOKEN_URL}`,
+      `GET ${USAGE_URL}`,
+    ]);
     // The rotated bundle rides the error envelope so the caller persists it
     // before surfacing the failure — Kimi rotation burns the old refresh token.
     expect(error.refreshedCredential).toEqual({
@@ -525,13 +526,13 @@ describe("kimiCodeConnector", () => {
       "authRequired",
     );
     expect(error.message).toContain("Kimi token refresh");
+    expect(error.message).not.toContain(ACCESS);
     expect(error.message).not.toContain(REFRESH);
   });
 
   test("rejects a rotation response without an access token", async () => {
     const fetcher = mockFetcher({
       [`POST ${TOKEN_URL}`]: { status: 200, body: { refresh_token: REFRESH_2, expires_in: 3600 } },
-      [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_PAYLOAD },
     });
     await expectKind(
       () =>
@@ -542,6 +543,7 @@ describe("kimiCodeConnector", () => {
         }),
       "authRequired",
     );
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`POST ${TOKEN_URL}`]);
   });
 });
 
@@ -549,6 +551,12 @@ describe("kimiCodeAuth", () => {
   test("offers device and API-key methods", () => {
     expect(kimiCodeAuth.providerId).toBe("kimi-code");
     expect(kimiCodeAuth.methods).toEqual(["device", "apiKey"]);
+  });
+
+  test.each([{}, { usage: {}, limits: [] }])("a good API key without a plan %j can be registered", async (body) => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
+    const result = await loginKimiCode("apiKey", { apiKey: "invented-key" }, { onEvent: () => {} }, new AbortController().signal, { fetcher });
+    expect(result.credential).toEqual({ kind: "apiKey", secret: "invented-key" });
   });
 
   test("API-key login validates against the real usage route", async () => {
@@ -566,6 +574,7 @@ describe("kimiCodeAuth", () => {
       credential: { kind: "apiKey", secret: "kimi-api-key" },
       accountLabel: "Kimi Code API key",
     });
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
     expect(new Headers(fetcher.calls[0]?.init.headers).get("authorization")).toBe("Bearer kimi-api-key");
   });
 
@@ -708,12 +717,13 @@ describe("kimiCodeAuth", () => {
           expires_in: 900,
         },
       },
-      [`POST ${TOKEN_URL}`]: { status: 200, body: { error: "access_denied" } },
+      [`POST ${TOKEN_URL}`]: { status: 400, body: { error: "access_denied" } },
     });
-    await expectKind(
+    const error = await expectKind(
       () => loginKimiCode("device", {}, { onEvent: () => {} }, new AbortController().signal, { fetcher }),
       "authRequired",
     );
+    expect(error.message).toContain("access_denied");
   });
 
   test("maps a malformed device authorization response to authRequired", async () => {
@@ -727,9 +737,7 @@ describe("kimiCodeAuth", () => {
   });
 
   test("maps a pre-aborted signal to a cancelled timeout without upstream calls", async () => {
-    const fetcher = mockFetcher({
-      [`POST ${DEVICE_AUTHORIZATION_URL}`]: { status: 500, body: { error: "boom" } },
-    });
+    const fetcher = mockFetcher({});
     const controller = new AbortController();
     controller.abort();
     const error = await expectKind(
@@ -740,7 +748,7 @@ describe("kimiCodeAuth", () => {
     expect(fetcher.calls).toHaveLength(0);
   });
 
-  test("rejects unsupported login methods", async () => {
+  test("rejects an unsupported login method", async () => {
     await expectKind(
       () => kimiCodeAuth.login("browser", {}, { onEvent: () => {} }, new AbortController().signal),
       "invalidRequest",
@@ -749,15 +757,505 @@ describe("kimiCodeAuth", () => {
 });
 
 describe("Kimi amount wire conformance", () => {
-  test("retains a remaining-only row in its independent unknown-unit window", async () => {
-    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 } } } }) });
-    expect(response.report.windows).toEqual([{ id: "kimi:7d", label: "Total quota", unit: "unknown", remaining: 17, severity: "unknown" }]);
+  test("never says that nothing is left when it cannot read what is left", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { limit: 100, used: 20 }, limits: [{ detail: { remaining: "abc" } }, { detail: { remaining: null } }] } } });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher });
+    expect(response.report.windows.map(({ used, remaining }) => [used, remaining])).toEqual([[20, 80]]);
+  });
+
+  test("shows a quota that names only what is left", async () => {
+    const good = { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", remaining: "40" } };
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 }, limits: [good, { detail: { remaining: 3 } }] } } });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher });
+    expect(response.report.windows.map(({ used, limit, remaining }) => ({ used, limit, remaining }))).toEqual([
+      { used: undefined, limit: undefined, remaining: 17 },
+      { used: 60, limit: 100, remaining: 40 },
+      { used: undefined, limit: undefined, remaining: 3 },
+    ]);
   });
   test("retains over-cap amounts with their exact ratio", async () => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { used: 120, limit: 100 } } } }) });
     expect(response.report.windows[0]).toMatchObject({ used: 120, limit: 100, resolvedFraction: 1.2, severity: "exhausted" });
   });
-  test.each([{ used: -1, limit: 100 }, { used: 0, limit: 0 }, { remaining: 101, limit: 100 }])("rejects invalid amounts %j", async usage => {
-    await expect(kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) })).rejects.toMatchObject({ kind: "malformedPayload" });
+  test.each([
+    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 }],
+    [{ used: 0, limit: 0 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: 0, limit: 0 }],
+    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 }],
+  ] as const)("emits impossible amounts %j unchanged for the app to refuse", async (usage, expected) => {
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) });
+    expect(response.report.windows).toEqual([expected]);
   });
 });
+
+describe("kimi reader after the switch to the upstream copy", () => {
+  const usageReset = "2026-07-21T07:43:35.355947Z";
+  const detailReset = "2026-07-18T05:43:35.355947Z";
+  const USAGE_CORE = { usage: { limit: "100", used: "28", remaining: "72" }, limits: [] };
+
+  test("upstream answer 1: maps the aggregate quota to the weekly limit and the 5h detail reset", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: {
+          usage: { limit: "100", used: "28", remaining: "72", resetTime: usageReset },
+          limits: [
+            {
+              window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+              detail: { limit: "100", remaining: "100", resetTime: detailReset },
+            },
+          ],
+        },
+      },
+    });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
+    expect(response.report).toEqual({
+      productKind: "quota",
+      sourceKind: "firstPartyApi",
+      fetchedAtMs: NOW_MS,
+      connectorVersion: "kimi-code-1",
+      windows: [
+        {
+          id: "kimi-code:0",
+          label: "Weekly limit",
+          unit: "unknown",
+          resolvedFraction: 0.28,
+          severity: "ok",
+          used: 28,
+          limit: 100,
+          remaining: 72,
+          resetsAtMs: Date.parse(usageReset),
+        },
+        {
+          id: "kimi-code:1",
+          label: "5h limit",
+          unit: "unknown",
+          resolvedFraction: 0,
+          severity: "ok",
+          used: 0,
+          limit: 100,
+          remaining: 100,
+          resetsAtMs: Date.parse(detailReset),
+        },
+      ],
+    });
+  });
+
+  test("upstream answer 2: keeps an explicit window resetTime authoritative over the detail reset", async () => {
+    const windowReset = "2026-07-18T06:00:00.000Z";
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: {
+          limits: [
+            {
+              window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE", resetTime: windowReset },
+              detail: { limit: "100", remaining: "40", resetTime: detailReset },
+            },
+          ],
+        },
+      },
+    });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+
+    expect(response.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "5h limit",
+        unit: "unknown",
+        resolvedFraction: 0.6,
+        severity: "ok",
+        used: 60,
+        limit: 100,
+        remaining: 40,
+        resetsAtMs: Date.parse(windowReset),
+      },
+    ]);
+  });
+
+  test("upstream answer 3: labels whole-day and 90-minute windows as 7d and 90m limits", async () => {
+    const detail = { limit: "100", remaining: "50" };
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: {
+          limits: [
+            { window: { duration: 7, timeUnit: "TIME_UNIT_DAY" }, detail },
+            { window: { duration: 90, timeUnit: "TIME_UNIT_MINUTE" }, detail },
+          ],
+        },
+      },
+    });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+
+    expect(response.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "7d limit",
+        unit: "unknown",
+        resolvedFraction: 0.5,
+        severity: "ok",
+        used: 50,
+        limit: 100,
+        remaining: 50,
+      },
+      {
+        id: "kimi-code:1",
+        label: "90m limit",
+        unit: "unknown",
+        resolvedFraction: 0.5,
+        severity: "ok",
+        used: 50,
+        limit: 100,
+        remaining: 50,
+      },
+    ]);
+  });
+
+  test("upstream answer 4: keeps provider, connector, request and account refs even when the credential carries an account id", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_CORE } });
+    const request = usageRequest({
+      accountRef: "kimi-account-ref-42",
+      credential: oauthCredential({ identity: { accountId: "kimi-user-42" } }),
+    });
+    const response = await kimiCodeConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
+
+    expect(response.requestId).toBe(request.requestId);
+    expect(response.providerId).toBe("kimi-code");
+    expect(response.connectorId).toBe(request.connectorId);
+    expect(response.accountRef).toBe("kimi-account-ref-42");
+    expect(Object.keys(response.report).sort()).toEqual(["connectorVersion", "fetchedAtMs", "productKind", "sourceKind", "windows"]);
+    expect(response.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        resolvedFraction: 0.28,
+        severity: "ok",
+        used: 28,
+        limit: 100,
+        remaining: 72,
+      },
+    ]);
+    expect(JSON.stringify(response)).not.toContain(ACCESS);
+    expectNoModelFields(response);
+  });
+
+  test("upstream answer 5: adds totalQuota with its reset and ignores an empty one", async () => {
+    const reset = "2026-08-20T00:00:00.000Z";
+    const totalFetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: {
+          usage: { limit: "100", used: "28", remaining: "72" },
+          totalQuota: {
+            limit: "500",
+            used: "100",
+            remaining: "400",
+            window: { duration: 30, timeUnit: "TIME_UNIT_DAY", resetTime: reset },
+          },
+        },
+      },
+    });
+    const total = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: totalFetcher, nowMs: NOW_MS });
+    expect(total.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        resolvedFraction: 0.28,
+        severity: "ok",
+        used: 28,
+        limit: 100,
+        remaining: 72,
+      },
+      {
+        id: "kimi-code:1",
+        label: "Total quota",
+        unit: "unknown",
+        resolvedFraction: 0.2,
+        severity: "ok",
+        used: 100,
+        limit: 500,
+        remaining: 400,
+        resetsAtMs: Date.parse(reset),
+      },
+    ]);
+
+    const emptyFetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: { usage: { limit: "100", remaining: "100" }, totalQuota: {} },
+      },
+    });
+    const empty = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS });
+    expect(empty.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        resolvedFraction: 0,
+        severity: "ok",
+        used: 0,
+        limit: 100,
+        remaining: 100,
+      },
+    ]);
+  });
+
+  test("upstream answer 6: surfaces monthly aggregates without duplicating the 5h limit", async () => {
+    const monthlyReset = "2026-10-22T00:00:00Z";
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: {
+          limits: [
+            {
+              window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+              detail: { limit: "100", used: "100", resetTime: "2026-09-22T12:22:15.593402Z" },
+            },
+          ],
+          usages: {
+            limit_5h: { used_ratio: 0, reset_time: "2026-09-22T12:22:15Z" },
+            limit_month_total: { used_ratio: 0.0795, reset_time: monthlyReset },
+            limit_month_code: { used_ratio: 0, reset_time: monthlyReset },
+          },
+        },
+      },
+    });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+
+    expect(response.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "5h limit",
+        unit: "unknown",
+        resolvedFraction: 1,
+        severity: "exhausted",
+        used: 100,
+        limit: 100,
+        remaining: 0,
+        resetsAtMs: Date.parse("2026-09-22T12:22:15.593402Z"),
+      },
+      {
+        id: "kimi-code:1",
+        label: "Monthly total",
+        unit: "percent",
+        resolvedFraction: 0.0795,
+        severity: "ok",
+        used: 0.0795 * 100,
+        limit: 100,
+        remaining: (1 - 0.0795) * 100,
+        resetsAtMs: Date.parse(monthlyReset),
+      },
+      {
+        id: "kimi-code:2",
+        label: "Monthly code",
+        unit: "percent",
+        resolvedFraction: 0,
+        severity: "ok",
+        used: 0,
+        limit: 100,
+        remaining: 100,
+        resetsAtMs: Date.parse(monthlyReset),
+      },
+    ]);
+  });
+
+  test("upstream answer 7: treats an empty plan as noData and garbled usage as malformedPayload", async () => {
+    const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),
+      "noData",
+    );
+    const garbledFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: "garbled" } } });
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: garbledFetcher, nowMs: NOW_MS }),
+      "malformedPayload",
+    );
+  });
+
+  test("upstream answer 8: sends API-key and OAuth bearers to the mainland endpoint with upstream headers", async () => {
+    const cases: readonly (readonly [BridgeCredential, string])[] = [
+      [{ kind: "apiKey", secret: "kimi-api-key" }, "kimi-api-key"],
+      [{ kind: "oauth", secret: "kimi-oauth-token", oauth: { access: "kimi-oauth-token" } }, "kimi-oauth-token"],
+    ];
+    for (const [credential, bearer] of cases) {
+      const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_CORE } });
+      const response = await kimiCodeConnector.fetchUsage({
+        request: usageRequest({ credential }),
+        fetcher,
+        nowMs: NOW_MS,
+      });
+      expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
+      const headers = new Headers(fetcher.calls[0]?.init.headers);
+      expect(headers.get("authorization")).toBe(`Bearer ${bearer}`);
+      expect(headers.get("user-agent")).toBe("KimiCLI/19.8.15");
+      expect(headers.get("x-msh-platform")).toBe("kimi_cli");
+      expect(headers.get("x-msh-version")).toBe("19.8.15");
+      expect(headers.get("x-msh-device-id")).toMatch(/^[0-9a-f]{32}$/);
+      expect(headers.get("x-msh-device-model")).toMatch(/\S/);
+      expect(headers.get("x-msh-device-name")).toMatch(/\S/);
+      expect(headers.get("x-msh-os-version")).toMatch(/\S/);
+      expect(fetcher.calls[0]?.init.body).toBeUndefined();
+      expect(response.providerId).toBe("kimi-code");
+      expect(response.report.windows).toEqual([
+        {
+          id: "kimi-code:0",
+          label: "Weekly limit",
+          unit: "unknown",
+          resolvedFraction: 0.28,
+          severity: "ok",
+          used: 28,
+          limit: 100,
+          remaining: 72,
+        },
+      ]);
+    }
+  });
+
+  test("upstream answer 9: ignores the KIMI_CODE_BASE_URL override to keep the allowed host", async () => {
+    const previous = process.env["KIMI_CODE_BASE_URL"];
+    process.env["KIMI_CODE_BASE_URL"] = "https://override.example/coding/v1/";
+    try {
+      const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_CORE } });
+      const response = await kimiCodeConnector.fetchUsage({
+        request: usageRequest({ credential: { kind: "apiKey", secret: "kimi-api-key" } }),
+        fetcher,
+        nowMs: NOW_MS,
+      });
+      expect(response.status).toBe("ok");
+      expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
+      expect(new Headers(fetcher.calls[0]?.init.headers).get("authorization")).toBe("Bearer kimi-api-key");
+    } finally {
+      if (previous === undefined) delete process.env["KIMI_CODE_BASE_URL"];
+      else process.env["KIMI_CODE_BASE_URL"] = previous;
+    }
+  });
+
+  test("upstream answer 10: rejects blank tokens and an expired OAuth token without a probe", async () => {
+    const fetcher = mockFetcher({});
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest({ credential: { kind: "apiKey", secret: "" } }), fetcher, nowMs: NOW_MS }),
+      "authRequired",
+    );
+    await expectKind(
+      () =>
+        kimiCodeConnector.fetchUsage({
+          request: usageRequest({ credential: { kind: "oauth", secret: "", oauth: { access: "" } } }),
+          fetcher,
+          nowMs: NOW_MS,
+        }),
+      "authRequired",
+    );
+    const expired: BridgeCredential = {
+      kind: "oauth",
+      secret: "expired-token",
+      oauth: { access: "expired-token", expiresAtMs: NOW_MS - 1 },
+    };
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest({ credential: expired }), fetcher, nowMs: NOW_MS }),
+      "authRequired",
+    );
+    expect(fetcher.calls).toHaveLength(0);
+  });
+
+  test("keeps protocol severity bands through the upstream reader", async () => {
+    for (const [used, severity] of [[81, "warning"], [96, "critical"]] as const) {
+      const fetcher = mockFetcher({
+        [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { used, limit: 100 } } },
+      });
+      const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+      expect(response.report.windows[0]).toMatchObject({ resolvedFraction: used / 100, severity });
+    }
+  });
+
+  test("emits a zero-limit row without a fraction, alone and beside a healthy sibling", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: {
+          usage: { used: 5, limit: 0 },
+          limits: [
+            {
+              window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+              detail: { used: 1, limit: 2 },
+            },
+          ],
+        },
+      },
+    });
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        severity: "unknown",
+        used: 5,
+        limit: 0,
+      },
+      {
+        id: "kimi-code:1",
+        label: "5h limit",
+        unit: "unknown",
+        resolvedFraction: 0.5,
+        severity: "ok",
+        used: 1,
+        limit: 2,
+        remaining: 1,
+      },
+    ]);
+
+    const unreadableFetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { used: 5, limit: 0 } } },
+    });
+    const unreadable = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: unreadableFetcher, nowMs: NOW_MS });
+    expect(unreadable.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        severity: "unknown",
+        used: 5,
+        limit: 0,
+      },
+    ]);
+  });
+
+  test("keeps typed errors when the upstream reader turns failures into null", async () => {
+    const forbiddenFetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: { status: 403, body: { error: "forbidden" } },
+    });
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: forbiddenFetcher, nowMs: NOW_MS }),
+      "permissionDenied",
+    );
+    const failingFetcher = mockFetcher({
+      [`GET ${USAGE_URL}`]: { status: 500, body: { error: "boom" } },
+    });
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: failingFetcher, nowMs: NOW_MS }),
+      "upstreamError",
+    );
+    const timeoutFetcher: Fetcher = async () => {
+      const error = new Error("timed out");
+      error.name = "TimeoutError";
+      throw error;
+    };
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: timeoutFetcher, nowMs: NOW_MS }),
+      "timeout",
+    );
+    const secretFailureFetcher: Fetcher = async () => {
+      throw new Error(`network failure carrying ${ACCESS}`);
+    };
+    const error = await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: secretFailureFetcher, nowMs: NOW_MS }),
+      "transport",
+    );
+    expect(error.message).not.toContain(ACCESS);
+  });
+});
+
