@@ -270,3 +270,57 @@ final class UsageRefreshBehaviorTests: XCTestCase {
         )
     }
 }
+
+/// A renewed token reaches the model before the usage answer does.
+@MainActor
+final class RenewedTokenTests: XCTestCase {
+    private let renewed = BridgeCredential.oauth(access: "new-access", refresh: "new-refresh")
+
+    private func registeredModel(
+        _ credentials: AppTestCredentialStore, _ bridge: AppTestBridge
+    ) async -> TokenMeterViewModel {
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId, completedAtMs: 1,
+                credential: .oauth(access: "old-access", refresh: "old-refresh")))
+        }
+        let model = TokenMeterViewModel(
+            credentialStore: credentials, bridge: bridge, openURL: { _ in })
+        await model.register(providerId: "anthropic", method: .browser)
+        return model
+    }
+
+    func testItIsStoredOnceBeforeTheAnswer() async throws {
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        let model = await registeredModel(credentials, bridge)
+        let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        let renewed = renewed
+        bridge.rotation = { renewed }
+        bridge.usageHandler = { _ in
+            XCTAssertTrue(credentials.stored(for: account)?.credential == renewed, "stored too late")
+            return .failure(.credentialUpdated(renewed, underlying: .timeout))
+        }
+
+        await model.refresh(providerId: "anthropic")
+
+        XCTAssertEqual(credentials.stored(for: account)?.revision, 2)
+        XCTAssertEqual(model.credentialRevision(for: "anthropic"), 2)
+    }
+
+    func testItDoesNotBringARemovedAccountBack() async throws {
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        let model = await registeredModel(credentials, bridge)
+        let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        let renewed = renewed
+        bridge.rotation = {
+            await model.remove(providerId: "anthropic")
+            return renewed
+        }
+
+        await model.refresh(providerId: "anthropic")
+
+        XCTAssertNil(credentials.stored(for: account))
+    }
+}

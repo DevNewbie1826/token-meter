@@ -6,6 +6,10 @@
 // and the credential revision mirrored into `AccountRecord` — live outside
 // this file; nothing secret-derived is ever used as an identifier or
 // included in an error.
+//
+// The containing directory is kept at 0700 and auth.json at 0600. A save
+// never silently destroys an unreadable file: the original bytes are first
+// copied to one fixed 0600 backup (`auth.json.backup`) next to it.
 import Foundation
 
 public struct StoredCredential: Equatable, Sendable {
@@ -37,9 +41,36 @@ public struct StoredCredential: Equatable, Sendable {
 }
 
 public struct AuthFileCredentialStoreError: Error, Equatable, Sendable {
+    /// Classifies why the store failed. `isDamaged` separates a present but
+    /// unusable auth.json from an absent file (which loads as nil).
+    public enum Kind: String, Equatable, Sendable {
+        case unreadable
+        case corrupt
+        case unsupportedSchema
+        case storage
+    }
+
+    public let kind: Kind
     public let message: String
 
+    /// True when an existing auth.json is present but unreadable, corrupt or
+    /// has an unsupported schema. A missing file is reported as `nil` by load,
+    /// not as an error.
+    public var isDamaged: Bool {
+        switch kind {
+        case .unreadable, .corrupt, .unsupportedSchema:
+            return true
+        case .storage:
+            return false
+        }
+    }
+
     public init(message: String) {
+        self.init(kind: .storage, message: message)
+    }
+
+    public init(kind: Kind, message: String) {
+        self.kind = kind
         self.message = message
     }
 }
@@ -54,8 +85,17 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public let fileURL: URL
     private let lock = NSLock()
 
+    /// Fixed single backup path used before an unreadable auth.json is
+    /// replaced by a save. The original bytes are preserved verbatim at 0600.
+    public var backupFileURL: URL {
+        OwnerOnlyStoreFile.backupURL(for: fileURL)
+    }
+
     public init(fileURL: URL) {
         self.fileURL = fileURL
+        // Best-effort early correction of an existing 0755 folder; every
+        // public operation re-prepares the directory and throws on failure.
+        try? Self.prepareDirectory(at: fileURL.deletingLastPathComponent())
     }
 
     public init() {
@@ -64,6 +104,9 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         self.fileURL = base
             .appendingPathComponent("TokenMeter", isDirectory: true)
             .appendingPathComponent("auth.json", isDirectory: false)
+        // Best-effort early correction of an existing 0755 folder; every
+        // public operation re-prepares the directory and throws on failure.
+        try? Self.prepareDirectory(at: self.fileURL.deletingLastPathComponent())
     }
 
     private struct Document: Codable, Equatable {
@@ -94,12 +137,19 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public func save(credential: BridgeCredential, for accountRef: String) throws -> Int {
         lock.lock()
         defer { lock.unlock() }
-        // An explicit save is the recovery path: a missing or unreadable file
-        // becomes a fresh document. Load never overwrites on its own.
-        var document = (try? loadDocument()) ?? Document(
-            schemaVersion: Self.documentSchemaVersion,
-            credentials: [:]
-        )
+        // An explicit save is the recovery path. Before a damaged file is
+        // replaced, its exact bytes are kept in the single backup file; an
+        // unreadable file that cannot be backed up is never overwritten.
+        var document: Document
+        do {
+            document = try loadDocument()
+        } catch let error as AuthFileCredentialStoreError where error.isDamaged {
+            try backUpDamagedStore()
+            document = Document(
+                schemaVersion: Self.documentSchemaVersion,
+                credentials: [:]
+            )
+        }
         if credential == .none {
             document.credentials.removeValue(forKey: accountRef)
             try persist(document)
@@ -115,7 +165,9 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         return revision
     }
 
-    /// Loads the complete decoded credential union and its revision.
+    /// Loads the complete decoded credential union and its revision. Returns
+    /// nil when the file or entry is absent; a present damaged file throws an
+    /// `AuthFileCredentialStoreError` with `isDamaged == true`.
     public func load(for accountRef: String) throws -> StoredCredential? {
         lock.lock()
         defer { lock.unlock() }
@@ -126,7 +178,8 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         )
     }
 
-    /// Idempotent: deleting a missing item succeeds.
+    /// Idempotent: deleting a missing item succeeds. A damaged document is
+    /// never discarded implicitly by a delete.
     public func delete(for accountRef: String) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -137,7 +190,49 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
 
     // MARK: - Internals
 
+    private static func prepareDirectory(at directory: URL) throws {
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory) {
+            guard isDirectory.boolValue else {
+                throw AuthFileCredentialStoreError(
+                    kind: .storage,
+                    message: "failed to prepare credential store directory"
+                )
+            }
+        } else {
+            do {
+                try fileManager.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+                )
+            } catch {
+                throw AuthFileCredentialStoreError(
+                    kind: .storage,
+                    message: "failed to prepare credential store directory"
+                )
+            }
+        }
+        do {
+            try fileManager.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o700))],
+                ofItemAtPath: directory.path
+            )
+        } catch {
+            throw AuthFileCredentialStoreError(
+                kind: .storage,
+                message: "failed to prepare credential store directory"
+            )
+        }
+    }
+
+    private func ensureStorageDirectory() throws {
+        try Self.prepareDirectory(at: fileURL.deletingLastPathComponent())
+    }
+
     private func loadDocument() throws -> Document {
+        try ensureStorageDirectory()
         let path = fileURL.path
         guard FileManager.default.fileExists(atPath: path) else {
             return Document(schemaVersion: Self.documentSchemaVersion, credentials: [:])
@@ -146,7 +241,17 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         do {
             data = try Data(contentsOf: fileURL)
         } catch {
-            throw AuthFileCredentialStoreError(message: "failed to read credential store")
+            throw AuthFileCredentialStoreError(kind: .unreadable, message: "failed to read credential store")
+        }
+        // A readable file is tightened even if its contents are damaged; an
+        // unreadable file fails above and is left untouched for backup/save.
+        do {
+            try OwnerOnlyStoreFile.setOwnerOnlyPermissions(at: fileURL)
+        } catch {
+            throw AuthFileCredentialStoreError(
+                kind: .storage,
+                message: "failed to secure credential store permissions"
+            )
         }
         let document: Document
         do {
@@ -154,17 +259,43 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         } catch {
             // Never forward JSONDecoder diagnostics: stored credential bytes
             // must not appear in logs or errors.
-            throw AuthFileCredentialStoreError(message: "corrupt credential store")
+            throw AuthFileCredentialStoreError(kind: .corrupt, message: "corrupt credential store")
         }
         guard document.schemaVersion == Self.documentSchemaVersion else {
-            throw AuthFileCredentialStoreError(message: "unsupported credential store schema")
+            throw AuthFileCredentialStoreError(
+                kind: .unsupportedSchema,
+                message: "unsupported credential store schema"
+            )
         }
         for envelope in document.credentials.values {
             guard envelope.schemaVersion == Self.envelopeSchemaVersion else {
-                throw AuthFileCredentialStoreError(message: "unsupported credential envelope schema")
+                throw AuthFileCredentialStoreError(
+                    kind: .unsupportedSchema,
+                    message: "unsupported credential envelope schema"
+                )
             }
         }
         return document
+    }
+
+    private func backUpDamagedStore() throws {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        try ensureStorageDirectory()
+        do {
+            try OwnerOnlyStoreFile.backupDamagedFile(at: fileURL, to: backupFileURL)
+        } catch OwnerOnlyStoreFile.BackupFailure.unreadableSource {
+            // Without the original bytes a byte-identical backup is
+            // impossible, so save refuses to overwrite the damaged file.
+            throw AuthFileCredentialStoreError(
+                kind: .unreadable,
+                message: "failed to read credential store for backup"
+            )
+        } catch {
+            throw AuthFileCredentialStoreError(
+                kind: .storage,
+                message: "failed to back up credential store"
+            )
+        }
     }
 
     private func persist(_ document: Document) throws {
@@ -175,43 +306,80 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
             data = try encoder.encode(document)
         } catch {
             // Never forward the encoding error: it may quote encoded input.
-            throw AuthFileCredentialStoreError(message: "failed to encode credential store")
+            throw AuthFileCredentialStoreError(kind: .storage, message: "failed to encode credential store")
         }
-
-        let fileManager = FileManager.default
-        let directory = fileURL.deletingLastPathComponent()
+        try ensureStorageDirectory()
         do {
-            if !fileManager.fileExists(atPath: directory.path) {
-                try fileManager.createDirectory(
-                    at: directory,
-                    withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
-                )
-            }
+            try OwnerOnlyStoreFile.writeAtomically(data, to: fileURL)
         } catch {
-            throw AuthFileCredentialStoreError(message: "failed to prepare credential store directory")
+            throw AuthFileCredentialStoreError(kind: .storage, message: "failed to persist credential store")
         }
+    }
+}
 
-        let temporary = directory
-            .appendingPathComponent(".\(fileURL.lastPathComponent).tmp-\(UUID().uuidString)")
+/// Shared owner-only file operations for the credential and provider stores.
+enum OwnerOnlyStoreFile {
+    enum BackupFailure: Error {
+        case unreadableSource
+        case writeFailed
+    }
+
+    static func setOwnerOnlyPermissions(at url: URL) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o600))],
+            ofItemAtPath: url.path
+        )
+    }
+
+    static func backupURL(for fileURL: URL) -> URL {
+        fileURL.deletingLastPathComponent()
+            .appendingPathComponent("\(fileURL.lastPathComponent).backup", isDirectory: false)
+    }
+
+    /// Copies the exact bytes to one fixed 0600 sidecar, replacing that single
+    /// backup when the damaged bytes changed. Throws before touching source.
+    static func backupDamagedFile(at source: URL, to backup: URL) throws {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: source.path) else { return }
+        let bytes: Data
+        do {
+            bytes = try Data(contentsOf: source)
+        } catch {
+            throw BackupFailure.unreadableSource
+        }
+        if let existing = try? Data(contentsOf: backup), existing == bytes {
+            do {
+                try setOwnerOnlyPermissions(at: backup)
+            } catch {
+                throw BackupFailure.writeFailed
+            }
+            return
+        }
+        do {
+            try writeAtomically(bytes, to: backup)
+        } catch {
+            throw BackupFailure.writeFailed
+        }
+    }
+
+    /// Writes through a sibling temporary file, sets 0600 before publishing,
+    /// then atomically replaces/moves it into place and re-asserts 0600.
+    static func writeAtomically(_ data: Data, to destination: URL) throws {
+        let fileManager = FileManager.default
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
             try data.write(to: temporary, options: .withoutOverwriting)
-            try fileManager.setAttributes(
-                [.posixPermissions: NSNumber(value: Int16(0o600))],
-                ofItemAtPath: temporary.path
-            )
-            if fileManager.fileExists(atPath: fileURL.path) {
-                _ = try fileManager.replaceItemAt(fileURL, withItemAt: temporary)
+            try setOwnerOnlyPermissions(at: temporary)
+            if fileManager.fileExists(atPath: destination.path) {
+                _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
             } else {
-                try fileManager.moveItem(at: temporary, to: fileURL)
+                try fileManager.moveItem(at: temporary, to: destination)
             }
-            try fileManager.setAttributes(
-                [.posixPermissions: NSNumber(value: Int16(0o600))],
-                ofItemAtPath: fileURL.path
-            )
+            try setOwnerOnlyPermissions(at: destination)
         } catch {
             try? fileManager.removeItem(at: temporary)
-            throw AuthFileCredentialStoreError(message: "failed to persist credential store")
+            throw error
         }
     }
 }

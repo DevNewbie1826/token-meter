@@ -7,6 +7,7 @@
  * onto the duplex AuthEvents.requestInput channel.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { BridgeError, isRecord } from "../protocol-core";
 import type { BridgeCredential, OAuthCredential } from "../protocol-core";
 import type { AuthPrompt } from "./types";
@@ -14,7 +15,44 @@ import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { CallbackCancelledError } from "./loopback";
 
-export async function rotateOAuthToken(input: {
+/** Less than this left before the deadline: do not burn the refresh token. */
+const MIN_EXCHANGE_BUDGET_MS = 5_000;
+
+type RotationScope = {
+  readonly deadlineAtMs: number;
+  readonly onRotated: (credential: BridgeCredential) => void;
+};
+
+const rotationScope = new AsyncLocalStorage<RotationScope>();
+
+/** Runs one usage fetch; every token rotated inside it reaches onRotated. */
+export function withRotationScope<T>(scope: RotationScope, run: () => Promise<T>): Promise<T> {
+  return rotationScope.run(scope, run);
+}
+
+/**
+ * Wraps a provider's token exchange. The exchange usually invalidates the old
+ * refresh token, so the new credential is handed over the moment it exists,
+ * before any further request: the caller may stop this process at any time.
+ * Every exchange that a usage fetch can start must be wrapped.
+ */
+export function durableRotation<A extends readonly unknown[], C extends BridgeCredential>(
+  exchange: (...args: A) => Promise<C>,
+): (...args: A) => Promise<C> {
+  return async (...args) => {
+    const scope = rotationScope.getStore();
+    if (scope !== undefined && scope.deadlineAtMs - Date.now() < MIN_EXCHANGE_BUDGET_MS) {
+      throw new BridgeError("timeout", "not enough time left to refresh the token safely");
+    }
+    const credential = await exchange(...args);
+    scope?.onRotated(credential);
+    return credential;
+  };
+}
+
+export const rotateOAuthToken = durableRotation(exchangeOAuthToken);
+
+async function exchangeOAuthToken(input: {
   credential: OAuthCredential;
   fetcher: Fetcher;
   signal: AbortSignal;

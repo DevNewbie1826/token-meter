@@ -86,7 +86,7 @@ import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
 import type { BrowserOpener } from "../auth/open-browser";
 import { CallbackCancelledError, CallbackFailedError, generateCallbackState, startLoopbackCallback } from "../auth/loopback";
 import type { LoopbackCallbackHandle } from "../auth/loopback";
-import { rethrowWithRefreshedCredential, waitForCallbackOrManualPaste } from "../auth/refresh";
+import { durableRotation, rethrowWithRefreshedCredential, waitForCallbackOrManualPaste } from "../auth/refresh";
 import { generatePKCE } from "../auth/pkce";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
@@ -206,7 +206,7 @@ function needsPreRotation(credential: OAuthCredential, nowMs: number): boolean {
  * headers. Org identity is deliberately never rewritten (OMP comment: the org
  * a credential is scoped to is fixed at login).
  */
-async function rotateAnthropicToken(
+async function exchangeAnthropicToken(
   credential: OAuthCredential,
   fetcher: Fetcher,
   signal: AbortSignal,
@@ -263,6 +263,8 @@ async function rotateAnthropicToken(
     },
   };
 }
+
+const rotateAnthropicToken = durableRotation(exchangeAnthropicToken);
 
 /** AuthModule.refresh entry point (tests inject the fetcher). */
 export async function refreshAnthropicCredential(
