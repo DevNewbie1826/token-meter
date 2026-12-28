@@ -595,6 +595,16 @@ describe("github-copilot post-switch — preserved deadline", () => {
     }
   });
 
+  test("a quota address without a limit has proved the login: what billing refuses does not decide", async () => {
+    const unlimited = { quota_snapshots: { premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true } } };
+    for (const internalBody of [unlimited, { quota_snapshots: {} }]) {
+      for (const refused of [{ billing: 401 }, { billing: 403 }, { billing: 500 }, { billing: 200, user: 401 }, { billing: 200, user: 403 }]) {
+        await expectKind(fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal: 200, internalBody, ...refused })), "noData", [STATIC_TOKEN]);
+      }
+      await expectKind(fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal: 200, internalBody, billing: 429 })), "rateLimited", [STATIC_TOKEN]);
+    }
+  });
+
   test("beside a quota address that failed the monthly use is shown, and one limit counts as unread", async () => {
     for (const internal of [429, 503, new TypeError("fetch failed")]) {
       const { report } = await fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal, billing: 200 }));

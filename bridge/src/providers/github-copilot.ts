@@ -67,20 +67,23 @@ const ENDPOINT_LABEL = "GitHub Copilot usage";
 
 /** What one refresh has seen. */
 type Seen = {
-  /** The quota address does not serve this key at all. */
-  unserved: boolean;
+  /** Whether the quota address took this key, or does not serve it at all. */
+  quota?: "served" | "refused";
   billing: boolean;
 };
 
 /**
  * Billing takes the place of a quota address that does not serve the key.
  * Beside one that only failed, the quota stays a limit that could not be read.
- * Billing needs the login name, so that lookup belongs to it.
+ * One that took the key has proved the login: billing only adds then, and of
+ * its failures only a waiting time counts. Billing needs the login name, so
+ * that lookup belongs to it.
  */
 function limitCallFor(seen: Seen): (url: string) => LimitCall {
   return (url) => {
     if (url.endsWith("/copilot_internal/user")) return { limit: "quota" };
-    if (!url.endsWith("/user")) return { limit: "billing", ...(seen.unserved ? { insteadOf: "quota" } : {}) };
+    if (seen.quota === "served") return { ends: [429] };
+    if (!url.endsWith("/user")) return { limit: "billing", ...(seen.quota === "refused" ? { insteadOf: "quota" } : {}) };
     return {
       limit: "billing",
       problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
@@ -119,7 +122,8 @@ function copilotReader(seen: Seen, timeMs: number): UpstreamReader {
             const response = await context.fetch(target, apiKey === undefined ? init : {
               ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, timeMs / 2))]),
             });
-            seen.unserved = [401, 403, 404].includes(response.status);
+            if (response.ok) seen.quota = "served";
+            else if ([401, 403, 404].includes(response.status)) seen.quota = "refused";
             return response;
           },
         },
@@ -184,7 +188,7 @@ export const githubCopilotConnector: ConnectorModule = {
       throw new BridgeError("missingCredential", "github-copilot usage requires a credential");
     }
     const oauth = credential.kind === "oauth" ? oauthRequest(input.request, credential) : undefined;
-    const seen: Seen = { unserved: false, billing: false };
+    const seen: Seen = { billing: false };
     const response = await fetchUpstreamUsage({
       reader: copilotReader(seen, input.request.deadlineAtMs - input.nowMs),
       request: oauth?.request ?? input.request,
