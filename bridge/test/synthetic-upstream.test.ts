@@ -68,7 +68,7 @@ function onlyWindow(windows: readonly UsageWindow[]): WireWindow {
 }
 
 describe("synthetic upstream answer parity", () => {
-  test("planWeeklyLimit is the whole quota surface", async () => {
+  test("an answer with only planWeeklyLimit gives one percentage, without invented amounts", async () => {
     const fetcher = quotasFetcher(PLAN_FIXTURE);
     const request = usageRequest();
     const response = await fetchUsage(fetcher, request);
@@ -107,7 +107,7 @@ describe("synthetic upstream answer parity", () => {
     // nextRegenAt is an incremental regen tick (upstream resetLabel "regen"),
     // not a full window reset; the closed 1.3.0 row has no resetLabel slot.
     expect(weekly.resetsAtMs).toBeUndefined();
-    // Upstream reports only a percent fraction: no invented dollar or request amounts.
+    // This answer names no requests and no dollars.
     expect(weekly.used).toBeUndefined();
     expect(weekly.limit).toBeUndefined();
     expect(weekly.remaining).toBeUndefined();
