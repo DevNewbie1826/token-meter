@@ -60,6 +60,8 @@ export function resolveUsedFraction(limit: UpstreamLimit): number | undefined;
 /** From usage/<file>.ts, one reader per file. */
 export const alibabaTokenPlanUsageProvider: UpstreamReader;
 export const claudeUsageProvider: UpstreamReader;
+/** The limits of a plain usage answer; null when it has none. */
+export function parseClaudeUsagePayload(answer: unknown): object | null;
 export const cursorUsageProvider: UpstreamReader;
 export const githubCopilotUsageProvider: UpstreamReader;
 export const kimiUsageProvider: UpstreamReader;

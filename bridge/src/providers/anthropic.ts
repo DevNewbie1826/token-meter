@@ -65,9 +65,9 @@ import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
 import type { BridgeCredential, BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
-import { claudeUsageProvider } from "#upstream/usage/claude";
+import { claudeUsageProvider, parseClaudeUsagePayload } from "#upstream/usage/claude";
 import type { UpstreamCredential } from "#upstream/usage";
 
 // ---------------------------------------------------------------------------
@@ -242,9 +242,9 @@ function limitCall(url: string): LimitCall | undefined {
   return url === USAGE_URL ? { limit: "usage", problem: usageProblem } : undefined;
 }
 
-/** A good answer in which no limit says how much is used. */
+/** A good answer in which the reader finds no limit. */
 function usageProblem(answer: unknown): BridgeErrorKind | undefined {
-  return isRecord(answer) && !/"(utilization|percent|used_credits|amount_minor)":/.test(JSON.stringify(answer)) ? "noData" : undefined;
+  return isRecord(answer) && parseClaudeUsagePayload(answer) === null ? "noData" : undefined;
 }
 
 /** Identity labels the reader uses for metadata and reset-org lookup, never wire fields. */
