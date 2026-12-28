@@ -253,6 +253,113 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try reloaded.accounts(forProvider: "github-copilot"), [])
     }
 
+    func testProviderStorePreservesAccountOrderAcrossSaveRemoveAndReload() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try ProviderManagementStore(storageDirectory: directory)
+        let second = AccountRecord(
+            providerId: "openai-codex", accountRef: "b",
+            displayName: "Second", credentialRevision: 1
+        )
+        let first = AccountRecord(
+            providerId: "openai-codex", accountRef: "a",
+            displayName: "First", credentialRevision: 1
+        )
+        try store.upsert(account: second)
+        try store.upsert(account: first)
+        XCTAssertEqual(
+            try store.accounts(forProvider: "openai-codex"), [second, first],
+            "accounts keep the order they were added, not accountRef order"
+        )
+
+        let renamed = AccountRecord(
+            providerId: "openai-codex", accountRef: "b",
+            displayName: "Second renamed", credentialRevision: 2
+        )
+        try store.upsert(account: renamed)
+        XCTAssertEqual(
+            try store.accounts(forProvider: "openai-codex"), [renamed, first],
+            "replacing an account keeps its place"
+        )
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(
+            try reloaded.accounts(forProvider: "openai-codex"), [renamed, first],
+            "reload keeps the order stored in the file"
+        )
+
+        try reloaded.removeAccount(providerId: "openai-codex", accountRef: "b")
+        XCTAssertEqual(try reloaded.accounts(forProvider: "openai-codex"), [first])
+        let afterRemove = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(try afterRemove.accounts(forProvider: "openai-codex"), [first])
+    }
+
+    func testMultiAccountFileKeepsVersion100Shape() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try ProviderManagementStore(storageDirectory: directory)
+        let one = AccountRecord(
+            providerId: "openai-codex", accountRef: "codex-one",
+            displayName: "One", credentialRevision: 1
+        )
+        let two = AccountRecord(
+            providerId: "openai-codex", accountRef: "codex-two",
+            displayName: "Two", credentialRevision: 2
+        )
+        try store.upsert(account: one)
+        try store.upsert(account: two)
+
+        // 1.0.0 decodes exactly these four fields per account.
+        struct Version100Account: Decodable, Equatable {
+            let providerId: String
+            let accountRef: String
+            let displayName: String
+            let credentialRevision: Int
+        }
+        struct Version100Document: Decodable {
+            let accounts: [Version100Account]
+        }
+        let data = try Data(
+            contentsOf: directory.appendingPathComponent("openai-codex.json")
+        )
+        let decoded = try JSONDecoder().decode(Version100Document.self, from: data)
+        XCTAssertEqual(decoded.accounts, [
+            Version100Account(
+                providerId: "openai-codex", accountRef: "codex-one",
+                displayName: "One", credentialRevision: 1
+            ),
+            Version100Account(
+                providerId: "openai-codex", accountRef: "codex-two",
+                displayName: "Two", credentialRevision: 2
+            ),
+        ])
+        let keys = collectJSONKeys(try jsonObject(from: data))
+        XCTAssertEqual(keys, [
+            "accounts", "providerId", "accountRef", "displayName", "credentialRevision",
+        ])
+    }
+
+    func testStoredProviderIDsIncludesProvidersOutsideCatalog() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try ProviderManagementStore(storageDirectory: directory)
+        try store.upsert(account: AccountRecord(
+            providerId: "ollama", accountRef: "ollama:old",
+            displayName: "Old", credentialRevision: 1
+        ))
+        try store.upsert(account: AccountRecord(
+            providerId: "anthropic", accountRef: "anthropic:kept",
+            displayName: "Kept", credentialRevision: 1
+        ))
+        XCTAssertEqual(store.storedProviderIDs(), ["anthropic", "ollama"])
+
+        try store.removeAccount(providerId: "ollama", accountRef: "ollama:old")
+        XCTAssertEqual(store.storedProviderIDs(), ["anthropic"])
+    }
+
     func testDamagedAccountFileDoesNotHideHealthyAccountsAndNamesTheFile() throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

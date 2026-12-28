@@ -111,13 +111,16 @@ public final class ProviderManagementStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var accounts = accountsByProvider[account.providerId] ?? []
-        accounts.removeAll { $0.accountRef == oldRef }
+        if let oldRef, oldRef != account.accountRef {
+            accounts.removeAll { $0.accountRef == oldRef }
+        }
         if let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef }) {
             accounts[index] = account
         } else {
             accounts.append(account)
         }
-        accounts.sort { $0.accountRef < $1.accountRef }
+        // The array keeps its order: new accounts append, replaced accounts
+        // keep their place.
         try persist(providerId: account.providerId, accounts: accounts)
         accountsByProvider[account.providerId] = accounts
         clearLoadErrors(forFileName: fileURL(forProvider: account.providerId).lastPathComponent)
@@ -152,7 +155,6 @@ public final class ProviderManagementStore: @unchecked Sendable {
             }
             accountsByProvider.removeValue(forKey: providerId)
         } else {
-            accounts.sort { $0.accountRef < $1.accountRef }
             try persist(providerId: providerId, accounts: accounts)
             accountsByProvider[providerId] = accounts
         }
@@ -163,6 +165,17 @@ public final class ProviderManagementStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return accountsByProvider[providerId] ?? []
+    }
+
+    /// Every provider id that has at least one stored account, in sorted
+    /// order. Includes ids that are no longer in the provider catalog.
+    public func storedProviderIDs() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return accountsByProvider
+            .filter { !$0.value.isEmpty }
+            .map(\.key)
+            .sorted()
     }
 
     // MARK: - Registry
@@ -364,9 +377,6 @@ public final class ProviderManagementStore: @unchecked Sendable {
             for account in document.accounts {
                 result[account.providerId, default: []].append(account)
             }
-        }
-        for providerId in result.keys {
-            result[providerId]?.sort { $0.accountRef < $1.accountRef }
         }
         return (result, errors)
     }
