@@ -1213,8 +1213,8 @@ describe("zaiConnector — project token renewal", () => {
     expect(response.refreshedCredential).toEqual(RENEWED_CREDENTIAL);
   });
 
-  test("asks for a new login when an expired project token has no biz token", async () => {
-    const fetcher = mockFetcher([]);
+  test("asks the service once, and for a new login when it refuses a token that cannot be renewed", async () => {
+    const fetcher = recordingFetcher(() => new Response(null, { status: 401 }));
     const error = await bridgeErrorFrom(() =>
       zaiConnector.fetchUsage({
         request: zaiUsageRequest({ credential: oauthCredential(NOW_MS, null) }),
@@ -1223,8 +1223,7 @@ describe("zaiConnector — project token renewal", () => {
       }),
     );
     expect(error.kind).toBe("authRequired");
-    expect(error.message).toContain("expired");
-    expect(fetcher.calls).toHaveLength(0);
+    expect(fetcher.calls.map(({ url }) => url)).toEqual(["https://api.z.ai/api/monitor/usage/quota/limit"]);
   });
 
   test("renews through the refresh helper and rejects non-oauth or pre-project-token logins", async () => {

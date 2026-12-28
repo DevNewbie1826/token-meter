@@ -115,10 +115,6 @@ export const zaiConnector: ConnectorModule = {
         && active.oauth.expiresAtMs <= nowMs + PROJECT_TOKEN_ROTATION_WINDOW_MS) {
         active = await rotateZaiProjectToken({ credential: active, fetcher, signal, nowMs });
         refreshedCredential = active;
-      } else if (!zaiHasRefresh(active.oauth)
-        && active.oauth.expiresAtMs !== undefined
-        && active.oauth.expiresAtMs <= nowMs) {
-        throw new BridgeError("authRequired", "ZAI project token expired; sign in again");
       }
 
       try {
@@ -577,7 +573,7 @@ async function issueZaiProjectToken(
   if (access === undefined || typeof expiresIn !== "number" || !Number.isFinite(expiresIn) || expiresIn <= 0) {
     throw new BridgeError("malformedPayload", "Z.ai project token response is missing accessToken or expiresIn");
   }
-  return { access, expiresAtMs: requestedAt + expiresIn * 1000 };
+  return { access, expiresAtMs: Math.floor(requestedAt + expiresIn * 1000) };
 }
 
 /**
