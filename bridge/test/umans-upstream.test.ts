@@ -233,15 +233,15 @@ describe("umans upstream answers after the switch", () => {
     expect(error.message).not.toContain(API_KEY);
   });
 
-  test("maps a network failure to transport without leaking the key", async () => {
+  test("maps a network failure to transport without the error text", async () => {
     const fetcher = async (): Promise<Response> => {
-      throw new Error(`connection refused for ${API_KEY}`);
+      throw new TypeError(`connection refused for ${API_KEY} at https://private.example/usage`);
     };
     const error = await bridgeErrorFrom(() =>
       umansConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
     );
     expect(error.kind).toBe("transport");
-    expect(error.message).not.toContain(API_KEY);
+    expect(error.message).toBe("network failure contacting Umans usage");
   });
 
   test("maps a non-object JSON body to malformedPayload", async () => {
