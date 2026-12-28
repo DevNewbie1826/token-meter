@@ -73,10 +73,8 @@ function retryAfterMsFrom(response: Response): number | undefined {
   if (raw === null) return undefined;
   const seconds = Number(raw);
   if (Number.isFinite(seconds)) return seconds >= 0 ? Math.round(seconds * 1000) : undefined;
-  // Date.parse alone also accepts text that is no HTTP date, such as "1, 2".
-  const waitMs = IMF_FIXDATE.test(raw) ? Date.parse(raw) - Date.now() : Number.NaN;
-  return Number.isNaN(waitMs) ? undefined : Math.max(0, waitMs);
+  // toUTCString writes the one date form RFC 9110 lets senders use. Date.parse
+  // alone also accepts "1, 2" and turns 31 Feb into March.
+  const retryAtMs = Date.parse(raw);
+  return new Date(retryAtMs).toUTCString() === raw ? Math.max(0, retryAtMs - Date.now()) : undefined;
 }
-
-/** The one date form RFC 9110 lets senders use. */
-const IMF_FIXDATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
