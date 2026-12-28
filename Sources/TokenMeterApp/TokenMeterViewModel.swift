@@ -46,6 +46,8 @@ final class TokenMeterViewModel: ObservableObject {
     private let monitorsNetwork: Bool
     private let openURL: (URL) -> Void
     private var accountsByProvider: [String: RegisteredProviderAccount] = [:]
+    /// A login that has just been made, for its first request.
+    private var newCredentials: [AccountKey: BridgeCredential] = [:]
     /// Renewed logins that could not be written; the old ones no longer work.
     private var unsavedCredentials: [AccountKey: BridgeCredential] = [:]
     private var refreshCallCounts: [AccountKey: Int] = [:]
@@ -255,7 +257,9 @@ final class TokenMeterViewModel: ObservableObject {
         defer { openOperations -= 1 }
 
         let credential: BridgeCredential
-        if let unsaved = unsavedCredentials[key] {
+        if let new = newCredentials.removeValue(forKey: key) {
+            credential = new
+        } else if let unsaved = unsavedCredentials[key] {
             persistRefreshedCredential(unsaved, provider: provider, account: account)
             credential = unsaved
         } else {
@@ -338,6 +342,7 @@ final class TokenMeterViewModel: ObservableObject {
             cards.removeAll { $0.provider.id == providerId }
             authenticationErrors.removeValue(forKey: providerId)
             authenticationProgress.removeValue(forKey: providerId)
+            newCredentials.removeValue(forKey: key)
             unsavedCredentials.removeValue(forKey: key)
             refreshCallCounts.removeValue(forKey: key)
             refreshingAccountKeys.remove(key)
@@ -725,6 +730,7 @@ final class TokenMeterViewModel: ObservableObject {
             managementError = nil
             authenticationErrors.removeValue(forKey: provider.id)
             let key = AccountKey(providerId: provider.id, accountRef: accountRef)
+            newCredentials[key] = credential
             unsavedCredentials.removeValue(forKey: key)
             await refreshCoordinator.noteNewLogin(key: key)
             await refresh(providerId: provider.id)
