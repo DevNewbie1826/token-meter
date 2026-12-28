@@ -160,7 +160,7 @@ describe("upstream connection: why there is no report", () => {
       }) },
       limitCall: (url) => url.includes("/data/api.json")
         ? { limit: "quota", problem: (answer) => isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined }
-        : { limit: "quota", page: url.includes("bailian") },
+        : { limit: "quota" },
       fetcher: async (url) => url.includes("/data/api.json") ? Response.json(gateway) : session,
     });
     const json = () => Response.json({ data: { secToken: "invented" } });
@@ -332,8 +332,7 @@ describe("upstream connection: one of several calls fails", () => {
     const readCopilot = (statuses: Record<string, number>, waiting = ["billing", "copilot_internal"]) => read({
       providerId: "github-copilot",
       reader: githubCopilotUsageProvider,
-      limitCall: (url) => url.endsWith("/user") && !url.endsWith("/copilot_internal/user") ? undefined
-        : url.endsWith("/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
+      limitCall: (url) => url.endsWith("/copilot_internal/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
       fetcher: async (url) => {
         const [part, status] = Object.entries(statuses).find(([name]) => url.includes(name)) ?? ["", undefined];
         return status === undefined
@@ -353,39 +352,18 @@ describe("upstream connection: one of several calls fails", () => {
     expect((await copilot({ billing: 401, copilot_internal: 401 })).kind).toBe("authRequired");
   });
 
-  test("an extra call never decides the reason", async () => {
-    const codex = (badge: Response) => failure(read({
-      providerId: "openai-codex",
-      reader: openaiCodexUsageProvider,
+  test("an extra call is not made, and the limits come without it", async () => {
+    const asked: string[] = [];
+    const usage = { five_hour: { utilization: 20, resets_at: day(1) } };
+    const response = await read({
+      providerId: "anthropic",
+      reader: claudeUsageProvider,
       credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
-      limitCall: (url) => url.endsWith("/wham/usage") ? { limit: "usage" } : undefined,
-      fetcher: async (url) => url.endsWith("/wham/usage") ? Response.json({ plan_type: "plus", rate_limit: {} }) : badge,
-    }));
-    const kind = (await codex(Response.json({}))).kind;
-    expect((await codex(new Response("", { status: 401 }))).kind).toBe(kind);
-    expect(kind).not.toBe("authRequired");
-  });
-
-  test("a slow extra call does not turn the reason into a timeout", async () => {
-    const error = await failure(read({
-      deadlineAtMs: NOW_MS + 20,
-      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage" } : undefined,
-      reader: {
-        id: "synthetic",
-        fetchUsage: async (_params, { fetch }) => {
-          await Promise.all([fetch("https://example.com/usage"), fetch("https://example.com/name").catch(() => undefined)]);
-          return null;
-        },
-      },
-      fetcher: async (url, init) => url.endsWith("/usage") ? Response.json({}) : new Promise((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-      }),
-    }));
-    expect(error.kind).toBe("malformedPayload");
-  });
-
-  test("a failed call without limits stays silent", async () => {
-    expect(await ids(readXai("https://auth.x.ai/oauth2/userinfo"))).toEqual(["xai-oauth:credits:1w", "xai-oauth:included:1mo"]);
+      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      fetcher: async (url) => { asked.push(url); return Response.json(usage); },
+    });
+    expect(asked).toEqual(["https://api.anthropic.com/api/oauth/usage"]);
+    expect(response.report.windows.map((window) => window.id)).toEqual(["anthropic:5h"]);
   });
 
   test("an address that answered on a second try does not count", async () => {
