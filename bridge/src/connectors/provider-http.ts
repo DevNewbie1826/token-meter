@@ -71,31 +71,12 @@ function defaultStatusKind(status: number): BridgeErrorKind {
 function retryAfterMsFrom(response: Response): number | undefined {
   const raw = response.headers.get("retry-after");
   if (raw === null) return undefined;
-  const value = raw.trim();
-  if (/^\d+(?:\.\d+)?$/.test(value)) return boundedWait(Number(value) * 1000);
-  const nowMs = Date.now();
-  const retryAtMs = parseHttpDate(value, nowMs);
-  return retryAtMs === undefined ? undefined : boundedWait(retryAtMs - nowMs);
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+  // Date.parse alone also accepts text that is no HTTP date, such as "1, 2".
+  const waitMs = IMF_FIXDATE.test(raw) ? Date.parse(raw) - Date.now() : Number.NaN;
+  return Number.isNaN(waitMs) ? undefined : Math.max(0, waitMs);
 }
-const MAX_RETRY_AFTER_MS = Number.MAX_SAFE_INTEGER;
-const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
-const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/;
-const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:(\d{2})| (\d)) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
-const boundedWait = (ms: number): number => Math.max(0, Math.min(Math.round(ms), MAX_RETRY_AFTER_MS));
-function checkedUtcMs(expected: string): number | undefined {
-  const ms = Date.parse(expected);
-  return new Date(ms).toUTCString().slice(5) === expected ? ms : undefined;
-}
-function parseHttpDate(value: string, nowMs: number): number | undefined {
-  if (IMF_FIXDATE.test(value)) return checkedUtcMs(value.slice(5));
-  const asctime = ASCTIME_DATE.exec(value);
-  if (asctime !== null) return checkedUtcMs(`${String(asctime[2] ?? asctime[3]).padStart(2, "0")} ${asctime[1]} ${asctime[5]} ${asctime[4]} GMT`);
-  const rfc850 = RFC850_DATE.exec(value);
-  if (rfc850 === null) return undefined;
-  const year = Math.floor(new Date(nowMs).getUTCFullYear() / 100) * 100 + Number(rfc850[3]);
-  const expected = `${rfc850[1]} ${rfc850[2]} ${year} ${rfc850[4]} GMT`;
-  if (Date.parse(expected) > new Date(nowMs).setUTCFullYear(new Date(nowMs).getUTCFullYear() + 50)) {
-    return checkedUtcMs(`${rfc850[1]} ${rfc850[2]} ${year - 100} ${rfc850[4]} GMT`);
-  }
-  return checkedUtcMs(expected);
-}
+
+/** The one date form RFC 9110 lets senders use. */
+const IMF_FIXDATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;

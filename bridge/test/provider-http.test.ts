@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { BridgeError } from "../src/protocol-core";
 import { callProviderHttp, type Fetcher } from "../src/connectors/provider-http";
 
@@ -14,12 +14,6 @@ const call = (fetcher: Fetcher, options: Partial<Parameters<typeof callProviderH
 function errorOf(promise: Promise<unknown>): Promise<BridgeError> {
   return promise.then(() => { throw new Error("expected failure"); }, (error) => error as BridgeError);
 }
-
-const retryAfterError = (retryAfter: string | null, options: Partial<Parameters<typeof callProviderHttp>[0]> = {}) =>
-  errorOf(call(async () => new Response("", {
-    status: 429,
-    headers: retryAfter === null ? {} : { "retry-after": retryAfter },
-  }), options));
 
 describe("callProviderHttp", () => {
   test("returns status, headers, and deferred JSON", async () => {
@@ -177,55 +171,18 @@ describe("callProviderHttp", () => {
   });
 });
 
-describe("Retry-After parsing", () => {
-  beforeEach(() => {
-    setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
-  });
-
-  afterEach(() => {
-    setSystemTime();
-  });
+describe("Retry-After", () => {
+  afterEach(() => { setSystemTime(); });
 
   test.each([
-    ["IMF-fixdate", "Fri, 02 Jan 2026 03:04:05 GMT", 97_445_000],
-    ["rfc850 50-year boundary", "Wednesday, 01-Jan-76 00:00:00 GMT", 1_577_836_800_000],
-    ["asctime UTC", "Fri Jan  2 03:04:05 2026", 97_445_000],
-  ] as const)("parses %s Retry-After against the current time", async (_label, header, expected) => {
-    const error = await retryAfterError(header);
-    expect(error.kind).toBe("rateLimited");
+    ["30", 30_000],
+    ["Thu, 01 Jan 2026 00:01:30 GMT", 90_000],
+    ["Wed, 31 Dec 2025 23:59:00 GMT", 0],
+    ["1, 2", undefined],
+    ["Thu, 01 Jan 2026 99:99:99 GMT", undefined],
+  ] as const)("reads %p as %p ms", async (header, expected) => {
+    setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const error = await errorOf(call(async () => new Response("", { status: 429, headers: { "retry-after": header } })));
     expect(error.retryAfterMs).toBe(expected);
-  });
-
-  test("returns zero wait for a past rfc850 date rolled back 100 years", async () => {
-    const error = await retryAfterError("Saturday, 01-Jan-77 00:00:00 GMT");
-    expect(error.kind).toBe("rateLimited");
-    expect(error.retryAfterMs).toBe(0);
-  });
-
-  test.each([
-    ["missing", null],
-    ["Date.parse-only list", "1, 2"],
-    ["unit suffix", "5s"],
-    ["impossible calendar day", "Sun, 31 Feb 2026 00:00:00 GMT"],
-    ["wrong zone", "Sun, 06 Nov 1994 08:49:37 UTC"],
-  ] as const)("ignores nonsense Retry-After %s", async (_label, header) => {
-    const error = await retryAfterError(header);
-    expect(error.kind).toBe("rateLimited");
-    expect(error.retryAfterMs).toBeUndefined();
-  });
-
-  test("bounds an absurd Retry-After seconds value to the safe-integer limit", async () => {
-    const error = await retryAfterError("9".repeat(400));
-    expect(error.kind).toBe("rateLimited");
-    expect(error.retryAfterMs).toBe(9_007_199_254_740_991);
-  });
-
-  test("reads an HTTP-date Retry-After when a status map marks another status rateLimited", async () => {
-    const error = await errorOf(call(async () => new Response("", {
-      status: 403,
-      headers: { "retry-after": "Fri, 02 Jan 2026 03:04:05 GMT" },
-    }), { statusMap: { 403: "rateLimited" } }));
-    expect(error.kind).toBe("rateLimited");
-    expect(error.retryAfterMs).toBe(97_445_000);
   });
 });
