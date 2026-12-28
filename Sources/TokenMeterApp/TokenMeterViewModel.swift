@@ -234,6 +234,7 @@ final class TokenMeterViewModel: ObservableObject {
             credentialRevision: account.credentialRevision
         )
         await updateCard(for: key)
+        await rescheduleAutomation()
     }
 
     /// One actual fetch, run only through the coordinator's fetcher.
@@ -354,6 +355,7 @@ final class TokenMeterViewModel: ObservableObject {
 
     private func forgetCoordinatorAccount(_ key: AccountKey) async {
         await refreshCoordinator.remove(key: key)
+        await rescheduleAutomation()
     }
 
     // MARK: - Quit
@@ -364,6 +366,7 @@ final class TokenMeterViewModel: ObservableObject {
     func beginQuitting() {
         isQuitting = true
         stopAutomaticRefresh()
+        stopPanelClock()
         activeLogins.values.forEach { $0.session.cancel() }
     }
 
@@ -380,38 +383,42 @@ final class TokenMeterViewModel: ObservableObject {
 
     // MARK: - Automatic refresh
 
-    /// The installed timer-and-wake refresh driver, if any. Read-only
+    /// The installed timer-and-event refresh driver, if any. Read-only
     /// outside the model so tests can drive `fire()` without a live timer.
     private(set) var refreshAutomation: RefreshAutomation?
 
-    /// Installs the automatic refresh driver: a repeating timer at the
-    /// coordinator's default interval plus one immediate tick on wake from
-    /// sleep. Idempotent, so any lifecycle hook may call it. The driver is
-    /// deliberately NOT created in `init` — unit tests instantiate the
-    /// model and must not get live timers.
+    /// Installs the refresh driver: one timer for the coordinator's next
+    /// due moment, plus wake and network-return events. Idempotent, so any
+    /// lifecycle hook may call it. The driver is deliberately NOT created
+    /// in `init` — unit tests instantiate the model without live timers.
     func startAutomaticRefresh() {
-        let automation = refreshAutomation ?? RefreshAutomation(
-            intervalMs: Int(RefreshCoordinator.defaultRefreshIntervalMs)
-        ) { [weak self] in
-            self?.refreshDueProviders()
+        if refreshAutomation == nil {
+            refreshAutomation = RefreshAutomation(
+                clock: clock,
+                onTick: { [weak self] in self?.refreshDueProviders() },
+                onWake: { [weak self] in self?.handleWake() },
+                onNetworkAvailable: { [weak self] in self?.handleNetworkAvailable() }
+            )
         }
-        refreshAutomation = automation
-        automation.start()
+        refreshAutomation?.start()
+        Task { [weak self] in
+            await self?.rescheduleAutomation()
+        }
     }
 
-    /// Stops the driver and removes its timer and wake observer. The
+    /// Stops the driver and removes its timer and every observer. The
     /// automation object is kept so a later start reuses it.
     func stopAutomaticRefresh() {
         refreshAutomation?.stop()
     }
 
-    /// One automation tick. Every registered provider whose catalog
-    /// capability allows automatic refresh and that is not mid-refresh
-    /// goes through the same `refresh(providerId:)` path as a manual
-    /// refresh, so error surfaces, credential writeback and card
-    /// projection stay identical. The model keeps no coordinator
-    /// deadlines, so each tick refreshes every eligible provider rather
-    /// than only due ones.
+    /// Points the single timer at the coordinator's earliest due account.
+    func rescheduleAutomation() async {
+        guard let automation = refreshAutomation, !isQuitting else { return }
+        let due = await refreshCoordinator.nextDueMs()
+        automation.schedule(nextDueAtMs: due)
+    }
+
     private func refreshDueProviders() {
         Task { [weak self] in
             await self?.refreshDueAccounts()
@@ -429,6 +436,83 @@ final class TokenMeterViewModel: ObservableObject {
                 connectorId: provider.id,
                 credentialRevision: account.credentialRevision
             )
+            await updateCard(for: key)
+        }
+        await rescheduleAutomation()
+    }
+
+    private func handleWake() {
+        refreshAccountsAfterEvent()
+    }
+
+    private func handleNetworkAvailable() {
+        refreshAccountsAfterEvent()
+    }
+
+    /// Wake and network return retry every account through the coordinator;
+    /// auth suspension and 429 deadlines still hold there.
+    private func refreshAccountsAfterEvent() {
+        guard !isQuitting else { return }
+        for provider in catalog.providers {
+            guard let account = accountsByProvider[provider.id] else { continue }
+            let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
+            Task { [weak self] in
+                await self?.refreshAccountAfterEvent(key)
+            }
+        }
+    }
+
+    private func refreshAccountAfterEvent(_ key: AccountKey) async {
+        guard !isQuitting,
+              let account = accountsByProvider[key.providerId],
+              account.accountRef == key.accountRef
+        else { return }
+        _ = await refreshCoordinator.refreshAfterEvent(
+            key: key,
+            connectorId: key.providerId,
+            credentialRevision: account.credentialRevision
+        )
+        await updateCard(for: key)
+        await rescheduleAutomation()
+    }
+
+    // MARK: - Panel clock
+
+    private var panelClockTimer: Timer?
+
+    /// The panel shows freshness and reset times against the clock while it
+    /// is open; opening it re-projects at once.
+    func panelDidAppear() {
+        startPanelClock()
+        Task { [weak self] in
+            await self?.updateDisplayedCards()
+        }
+    }
+
+    func panelDidDisappear() {
+        stopPanelClock()
+    }
+
+    private func startPanelClock() {
+        guard panelClockTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.updateDisplayedCards() }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        panelClockTimer = timer
+    }
+
+    private func stopPanelClock() {
+        panelClockTimer?.invalidate()
+        panelClockTimer = nil
+    }
+
+    /// Re-projects every card from the coordinator at the current clock.
+    func updateDisplayedCards() async {
+        for provider in catalog.providers {
+            guard let account = accountsByProvider[provider.id] else { continue }
+            let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
             await updateCard(for: key)
         }
     }

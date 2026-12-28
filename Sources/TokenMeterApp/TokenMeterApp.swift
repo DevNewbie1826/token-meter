@@ -18,7 +18,8 @@ struct TokenMeterApp: App {
         let _ = appDelegate.model = model
         MenuBarExtra("Token Meter", systemImage: "gauge.medium") {
             MenuPanelView(model: model, openManagement: openManagement)
-                .onAppear { model.startAutomaticRefresh() }
+                .onAppear { model.panelDidAppear() }
+                .onDisappear { model.panelDidDisappear() }
         }
         .menuBarExtraStyle(.window)
         .commands {
@@ -177,12 +178,20 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
         managementWindow.applicationDidBecomeActive()
     }
 
+    /// The refresh timer starts with the app, not with the panel or window.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model?.startAutomaticRefresh()
+#if TOKEN_METER_QA
+        qaApplicationDidFinishLaunching()
+#endif
+    }
+
 #if TOKEN_METER_QA
     private var qaBringFrontObserver: NSObjectProtocol?
     private var qaPressQuitObserver: NSObjectProtocol?
     private var qaCaptureObserver: NSObjectProtocol?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    private func qaApplicationDidFinishLaunching() {
         let environment = ProcessInfo.processInfo.environment
         // QA harness entry points stay machine-readable. The hosted window
         // renders the real app; there is no fixture data anymore.

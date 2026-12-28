@@ -419,6 +419,121 @@ final class RefreshCoordinatorTests: XCTestCase {
         XCTAssertEqual(earliest, firstDue)
     }
 
+    // MARK: - Reset deadlines and wake/network events
+
+    func testSuccessSchedulesAtAnUpcomingResetAndAPassedResetChecksSoon() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script
+        )
+        let resetAt = testNowMs + 60_000
+        let withFutureReset = makeReport(limits: [
+            makeLimit(limitId: "fixture:5h", unit: .percent, fraction: 0.2, resetsAtMs: resetAt),
+        ])
+        await script.enqueue(.report(withFutureReset))
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        let due = await coordinator.nextDueMs(for: key)
+        XCTAssertEqual(due, resetAt, "the reset time caps the ordinary interval")
+
+        let recovered = makeReport(fetchedAtMs: resetAt, limits: [
+            makeLimit(limitId: "fixture:5h", unit: .percent, fraction: 0.1),
+        ])
+        await script.enqueue(.report(recovered))
+        clock.advance(byMilliseconds: 60_000)
+        let refreshed = await coordinator.refreshIfDue(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        XCTAssertEqual(refreshed?.freshness, .fresh(fetchedAtMs: resetAt))
+
+        // A report whose reset time already passed gets a check within 60 s.
+        let passedReport = makeReport(fetchedAtMs: resetAt, limits: [
+            makeLimit(
+                limitId: "fixture:5h", unit: .percent, fraction: 0.1,
+                resetsAtMs: resetAt - 1
+            ),
+        ])
+        await script.enqueue(.report(passedReport))
+        clock.advance(byMilliseconds: 900_000)
+        _ = await coordinator.refreshIfDue(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        let passedDue = await coordinator.nextDueMs(for: key)
+        XCTAssertLessThanOrEqual(
+            passedDue ?? .max,
+            clock.nowMs() + RefreshCoordinator.passedResetRetryMs
+        )
+        XCTAssertLessThanOrEqual(RefreshCoordinator.passedResetRetryMs, 60_000)
+    }
+
+    func testRefreshAfterEventBypassesTransientBackoffOnly() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script
+        )
+        await script.enqueue(.failed(.transport("offline")))
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        clock.advance(byMilliseconds: 1_000)
+        let report = makeReport(limits: [])
+        await script.enqueue(.report(report))
+        let retried = await coordinator.refreshAfterEvent(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        XCTAssertEqual(retried?.error, nil)
+        let callsAfterEvent = await script.callCount()
+        XCTAssertEqual(callsAfterEvent, 2, "network return retries before the backoff")
+
+        // A 429 deadline is never bypassed by an event.
+        let clock2 = ManualClock(nowMs: testNowMs)
+        let script2 = FetchScript()
+        let limited = makeCoordinator(
+            clock: clock2,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script2
+        )
+        await script2.enqueue(.failed(.rateLimited(retryAfterMs: 60_000)))
+        _ = await limited.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        clock2.advance(byMilliseconds: 1_000)
+        await script2.enqueue(.report(report))
+        let blocked = await limited.refreshAfterEvent(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        let callsWhileLimited = await script2.callCount()
+        XCTAssertEqual(callsWhileLimited, 1)
+        XCTAssertEqual(blocked?.error, .rateLimited(retryAfterMs: 60_000))
+
+        clock2.advance(byMilliseconds: 59_000)
+        let allowed = await limited.refreshAfterEvent(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        XCTAssertEqual(allowed?.error, nil)
+        let callsAtDeadline = await script2.callCount()
+        XCTAssertEqual(callsAtDeadline, 2)
+
+        // Auth suspension is not lifted by an event with the same revision.
+        let clock3 = ManualClock(nowMs: testNowMs)
+        let script3 = FetchScript()
+        let suspended = makeCoordinator(
+            clock: clock3,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script3
+        )
+        await script3.enqueue(.failed(.authRequired))
+        _ = await suspended.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        await script3.enqueue(.report(report))
+        let blockedAuth = await suspended.refreshAfterEvent(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        let callsWhileSuspended = await script3.callCount()
+        XCTAssertEqual(callsWhileSuspended, 1)
+        XCTAssertEqual(blockedAuth?.error, .authRequired)
+    }
+
     // MARK: - Unknown accounts
 
     func testSnapshotForUntouchedAccountIsNil() async {

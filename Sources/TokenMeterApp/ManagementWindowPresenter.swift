@@ -71,7 +71,6 @@ final class ManagementWindowPresenter: NSObject, NSWindowDelegate {
         show(model: model) {
             AnyView(
                 ProviderManagementView(model: model)
-                    .onAppear { model.startAutomaticRefresh() }
             )
         }
     }

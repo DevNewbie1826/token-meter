@@ -69,6 +69,8 @@ public actor RefreshCoordinator {
     public static let transientBackoffBaseMs: Int64 = 10_000
     /// Backoff (and Retry-After-less rate-limit) cap.
     public static let transientBackoffCapMs: Int64 = 900_000
+    /// Retry delay after a report whose reset time has already passed.
+    public static let passedResetRetryMs: Int64 = 30_000
 
     private enum DueKind {
         /// Next scheduled refresh after a success; manual refresh may force.
@@ -140,6 +142,40 @@ public actor RefreshCoordinator {
            clock.nowMs() < due {
             return snapshot(of: state, key: key)
         }
+        let flight = startFlight(key: key, connectorId: connectorId, credentialRevision: credentialRevision)
+        return await flight.value
+    }
+
+    /// Wake or network-return refresh. Joins any in-flight fetch, never
+    /// bypasses auth suspension or a 429 deadline, and otherwise fetches
+    /// now even when a transient backoff deadline is still ahead.
+    public func refreshAfterEvent(
+        key: AccountKey,
+        connectorId: String,
+        credentialRevision: Int
+    ) async -> AccountSnapshot? {
+        if let flight = flights[key] {
+            onFlightJoin(key)
+            return await flight.value
+        }
+        guard var state = states[key] else { return nil }
+        if let suspendedRevision = state.suspendedCredentialRevision {
+            guard suspendedRevision != credentialRevision else {
+                return snapshot(of: state, key: key)
+            }
+            state.suspendedCredentialRevision = nil
+            state.pendingError = nil
+            states[key] = state
+        }
+        if state.dueKind == .rateLimit,
+           let due = state.dueAtMs,
+           clock.nowMs() < due {
+            return snapshot(of: state, key: key)
+        }
+        // A transient failure may just have been an absent network. Start
+        // the next failure sequence at 10 s again.
+        state.consecutiveTransientFailures = 0
+        states[key] = state
         let flight = startFlight(key: key, connectorId: connectorId, credentialRevision: credentialRevision)
         return await flight.value
     }
@@ -263,14 +299,16 @@ public actor RefreshCoordinator {
             state.pendingError = nil
             state.consecutiveTransientFailures = 0
             state.suspendedCredentialRevision = nil
-            state.dueAtMs = now + Self.jitteredIntervalMs(jitter: jitter)
+            state.dueAtMs = Self.dueAfterSuccess(
+                report: report, nowMs: now, jitter: jitter)
             state.dueKind = .scheduled
         case .reportWithError(let report, let error):
             state.lastGood = report
             state.pendingError = error
             state.consecutiveTransientFailures = 0
             state.suspendedCredentialRevision = nil
-            state.dueAtMs = now + Self.jitteredIntervalMs(jitter: jitter)
+            state.dueAtMs = Self.dueAfterSuccess(
+                report: report, nowMs: now, jitter: jitter)
             state.dueKind = .scheduled
         case .failed(let error):
             if error.suspendsUntilCredentialChange {
@@ -322,6 +360,25 @@ public actor RefreshCoordinator {
     }
 
     // MARK: - Interval math
+
+    /// A successful report normally waits the jittered default interval,
+    /// but never past an upcoming reset time; a reset that has already
+    /// passed schedules a check within 60 s.
+    private static func dueAfterSuccess(
+        report: UsageReport,
+        nowMs: Int64,
+        jitter: JitterSource
+    ) -> Int64 {
+        var due = nowMs + jitteredIntervalMs(jitter: jitter)
+        let resets = report.limits.compactMap(\.resetsAtMs)
+        if let nextReset = resets.filter({ $0 > nowMs }).min() {
+            due = min(due, nextReset)
+        }
+        if resets.contains(where: { $0 <= nowMs }) {
+            due = min(due, nowMs + passedResetRetryMs)
+        }
+        return due
+    }
 
     /// interval = base * (0.75 + 0.5 * u) for ±25% jitter around the base.
     private static func jitteredIntervalMs(jitter: JitterSource) -> Int64 {

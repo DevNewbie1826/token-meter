@@ -125,7 +125,7 @@ struct QuotaRowView: View {
             return nil
         }
         if milliseconds <= 0 {
-            return "리셋됨"
+            return "리셋됨, 확인 중"
         }
         let hours = milliseconds / 3_600_000
         if hours >= 48 {
