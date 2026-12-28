@@ -129,7 +129,8 @@ final class XaiAdapterIntegrationTests: XCTestCase {
     func testActualAdapterUnusableAndFatalBoundariesStayErrors() async throws {
         for (scenario, expected) in [
             ("no-data", "noData"), ("expired-inferred", "noData"), ("inferred-monthly-500", "upstreamError"),
-            ("both-ratios-overflow", "noData"),
+            // Both rows arrive, and the decoder refuses both.
+            ("both-ratios-overflow", "malformedPayload"),
             ("credits-401", "authRequired"), ("credits-403", "permissionDenied"), ("credits-429", "rateLimited"),
             ("monthly-401", "authRequired"), ("monthly-403", "permissionDenied"), ("monthly-429", "rateLimited"),
         ] {

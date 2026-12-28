@@ -115,6 +115,9 @@ function syntheticFetcher(request: BridgeRequest, cancel: () => void): Fetcher {
 let request: BridgeRequest | undefined;
 try {
   request = parseBridgeRequest(await Bun.stdin.text());
+  // The upstream reader asks the clock itself; the release CLI and it see one time.
+  const nowMs = request.requestedAtMs;
+  Date.now = () => nowMs;
   const scenario = request.credential?.kind === "oauth" ? request.credential.oauth.identity?.["probeScenario"] : undefined;
   const parent = new AbortController();
   const identity = new AbortController();
@@ -124,7 +127,7 @@ try {
     (scenario === "identity-timeout" ? identity : parent).abort(new DOMException("synthetic deadline", "TimeoutError"));
   };
   const response = await connector.fetchUsage({
-    request, fetcher: syntheticFetcher(request, cancel), nowMs: request.requestedAtMs,
+    request, fetcher: syntheticFetcher(request, cancel), nowMs,
   });
   process.stdout.write(`${encodeBridgeResponse(response)}\n`);
 } catch (error) {
