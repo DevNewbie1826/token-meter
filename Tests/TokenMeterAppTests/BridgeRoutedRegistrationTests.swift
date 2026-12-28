@@ -605,59 +605,81 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         )
     }
 
-    func testRemovedProviderStoredAccountAndLoginStayUntouchedAndShowNoCard() throws {
-        // An account of a provider removed from the catalog may already be on
-        // disk. Starting the app must not fail, must show no card for it, and
-        // must leave both its record and its login byte-identical so an older
+    func testAccountsOfRemovedProvidersStayStoredWhileOtherAccountsAreRefreshedAndSaved() async throws {
+        // Accounts of providers that left the catalog may already be on disk.
+        // Starting, refreshing and registering another account must show no
+        // card for them and must keep their records and logins, so an older
         // version still finds them.
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let records = directory.appendingPathComponent("ProviderAccounts")
         let loginFile = directory.appendingPathComponent("auth.json")
         let metadata = try ProviderManagementStore(storageDirectory: records)
-        let record = AccountRecord(
-            providerId: "ollama-cloud",
-            accountRef: "removed-provider:old-account",
-            displayName: "Old Ollama Cloud",
-            credentialRevision: 2
-        )
-        let localRecord = AccountRecord(
-            providerId: "ollama",
-            accountRef: "removed-provider:local",
-            displayName: "Local",
-            credentialRevision: 0
-        )
-        try metadata.upsert(account: record)
-        try metadata.upsert(account: localRecord)
         let credentials = AuthFileCredentialStore(fileURL: loginFile)
-        let oldCredential = BridgeCredential.staticCredential(kind: .apiKey, secret: "invented-old-login")
-        _ = try credentials.save(credential: oldCredential, for: record.accountRef)
-        let recordFile = records.appendingPathComponent("ollama-cloud.json")
-        let localRecordFile = records.appendingPathComponent("ollama.json")
-        let recordBytes = try Data(contentsOf: recordFile)
-        let localRecordBytes = try Data(contentsOf: localRecordFile)
-        let loginBytes = try Data(contentsOf: loginFile)
+        let googleLogin = BridgeCredential.oauth(
+            access: "invented-access",
+            refresh: "invented-refresh",
+            expiresAtMs: 1_787_011_200_000,
+            identity: ["email": "old@example.com", "projectId": "invented-project"]
+        )
+        let removed: [(providerId: String, login: BridgeCredential?)] = [
+            ("google-antigravity", googleLogin),
+            ("google-gemini-cli", googleLogin),
+            ("ollama", nil),
+            ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-old-key")),
+        ]
+        for (providerId, login) in removed {
+            let accountRef = "\(providerId):old"
+            let revision = try login.map { try credentials.save(credential: $0, for: accountRef) } ?? 0
+            try metadata.upsert(account: AccountRecord(
+                providerId: providerId,
+                accountRef: accountRef,
+                displayName: "Old",
+                credentialRevision: revision
+            ))
+        }
+        let keptLogin = BridgeCredential.staticCredential(kind: .apiKey, secret: "invented-kept-key")
+        let kept = AccountRecord(
+            providerId: "minimax-code",
+            accountRef: "minimax-code:kept",
+            displayName: "Kept",
+            credentialRevision: try credentials.save(credential: keptLogin, for: "minimax-code:kept")
+        )
+        try metadata.upsert(account: kept)
+        func recordBytes() throws -> [Data] {
+            try removed.map { try Data(contentsOf: records.appendingPathComponent("\($0.providerId).json")) }
+        }
+        func storedLogins() throws -> [String: NSDictionary] {
+            let document = try JSONSerialization.jsonObject(with: Data(contentsOf: loginFile)) as? [String: Any]
+            return try XCTUnwrap(document?["credentials"] as? [String: NSDictionary])
+        }
+        let recordsBefore = try recordBytes()
+        let loginsBefore = try storedLogins()
+        XCTAssertEqual(loginsBefore.count, 4)
         let bridge = AppTestBridge()
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 11,
+                credential: .staticCredential(kind: .apiKey, secret: "invented-new-key")
+            ))
+        }
 
         let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata)
+        await model.refresh(providerId: "minimax-code")
+        await model.register(
+            providerId: "kimi-code",
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "invented-typed-key")
+        )
 
-        XCTAssertNil(model.card(for: "ollama-cloud"))
-        XCTAssertNil(model.card(for: "ollama"))
-        XCTAssertFalse(model.isRegistered("ollama-cloud"))
-        XCTAssertFalse(model.isRegistered("ollama"))
-        XCTAssertTrue(model.cards.isEmpty)
-        XCTAssertTrue(bridge.usageRequests.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: recordFile), recordBytes)
-        XCTAssertEqual(try Data(contentsOf: localRecordFile), localRecordBytes)
-        XCTAssertEqual(try Data(contentsOf: loginFile), loginBytes)
-        XCTAssertEqual(
-            try ProviderManagementStore(storageDirectory: records).accounts(forProvider: "ollama-cloud"),
-            [record]
-        )
-        XCTAssertEqual(
-            try ProviderManagementStore(storageDirectory: records).accounts(forProvider: "ollama"),
-            [localRecord]
-        )
-        XCTAssertEqual(try credentials.load(for: record.accountRef)?.credential, oldCredential)
+        XCTAssertEqual(Set(model.cards.map(\.provider.id)), ["kimi-code", "minimax-code"])
+        XCTAssertEqual(Set(bridge.usageRequests.map(\.providerId)), ["kimi-code", "minimax-code"])
+        XCTAssertEqual(try recordBytes(), recordsBefore)
+        XCTAssertEqual(try metadata.accounts(forProvider: "minimax-code"), [kept])
+        let newRef = try XCTUnwrap(model.accountRef(for: "kimi-code"))
+        var loginsAfter = try storedLogins()
+        XCTAssertNotNil(loginsAfter.removeValue(forKey: newRef), "the new login was saved in the same file")
+        XCTAssertEqual(loginsAfter, loginsBefore)
     }
 }
