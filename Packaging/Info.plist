@@ -17,9 +17,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>__TOKEN_METER_VERSION__</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>__TOKEN_METER_VERSION__</string>
+	<key>TokenMeterCommit</key>
+	<string>__TOKEN_METER_COMMIT__</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
