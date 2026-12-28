@@ -193,7 +193,6 @@ export const umansConnector: ConnectorModule = {
       fetcher,
       signal,
       endpointLabel: "Umans usage",
-      extraSecrets: [secret],
     });
     const payload = await response.json();
     if (!isRecord(payload)) {
@@ -265,7 +264,6 @@ export async function loginUmans(
     fetcher: deps.fetcher ?? platformFetch,
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "Umans key validation",
-    extraSecrets: [secret],
   });
 
   return { credential: { kind: "apiKey", secret } };

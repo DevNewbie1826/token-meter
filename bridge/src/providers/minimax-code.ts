@@ -200,7 +200,6 @@ export async function loginMiniMaxCode(
     fetcher: deps.fetcher ?? platformFetch,
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "MiniMax Token Plan key validation",
-    extraSecrets: [secret],
   });
 
   return { credential: { kind: "apiKey", secret } };
