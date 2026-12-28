@@ -341,3 +341,89 @@ extension BridgeClientIntegrationTests {
         }
     }
 }
+
+extension BridgeClientIntegrationTests {
+    /// The helper renews the token, then hangs and ignores the polite stop.
+    func testRenewedTokenIsStoredWhenTheHelperHangsUntilItIsKilled() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let renewed = BridgeCredential.oauth(access: "new-access", refresh: "new-refresh")
+        let store = AuthFileCredentialStore(fileURL: directory.appendingPathComponent("auth.json"))
+        let started = ContinuousClock.now
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for round in 0..<20 {
+                let account = "account-\(round)"
+                let pidFile = directory.appendingPathComponent("pid-\(round)")
+                let helper = try hangingHelper(
+                    in: directory, name: "helper-\(round)", pidFile: pidFile,
+                    accountRef: account, credential: renewed
+                )
+                _ = try store.save(credential: .oauth(access: "old", refresh: "old"), for: account)
+                group.addTask {
+                    let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+                    let response = await client.fetchUsage(hangingRequest(accountRef: account)) {
+                        _ = try? store.save(credential: $0, for: account)
+                    }
+                    XCTAssertEqual(
+                        response, .failure(.credentialUpdated(renewed, underlying: .timeout)), account)
+                    XCTAssertTrue(try store.load(for: account)?.credential == renewed, account)
+                    let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8)))
+                    XCTAssertEqual(kill(pid, 0), -1, "helper still runs: \(account)")
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(20))
+    }
+
+    func testARenewedTokenOfAnotherAccountIsNotAccepted() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let helper = try hangingHelper(
+            in: directory, name: "helper", pidFile: directory.appendingPathComponent("pid"),
+            accountRef: "somebody-else", credential: .oauth(access: "foreign", refresh: "foreign")
+        )
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+
+        let response = await client.fetchUsage(hangingRequest(accountRef: "mine")) { _ in
+            XCTFail("accepted a credential of another account")
+        }
+
+        XCTAssertNil(response.refreshedCredential)
+    }
+
+    private func hangingHelper(
+        in directory: URL, name: String, pidFile: URL,
+        accountRef: String, credential: BridgeCredential
+    ) throws -> URL {
+        let notice: [String: Any] = [
+            "schemaVersion": "1.3.0", "requestId": testRequestId, "providerId": "fixture",
+            "connectorId": "fixture", "accountRef": accountRef, "status": "rotated",
+            "completedAtMs": testNowMs,
+            "refreshedCredential": try JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(credential)),
+        ]
+        let noticeFile = directory.appendingPathComponent("\(name).json")
+        try (JSONSerialization.data(withJSONObject: notice) + Data([0x0A])).write(to: noticeFile)
+        let helper = directory.appendingPathComponent(name)
+        try """
+            #!/bin/sh
+            trap '' TERM
+            cat > /dev/null
+            printf '%s' $$ > '\(pidFile.path)'
+            cat '\(noticeFile.path)'
+            exec sleep 60
+            """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        return helper
+    }
+}
+
+private func hangingRequest(accountRef: String) -> UsageRequest {
+    UsageRequest(
+        requestId: testRequestId, operation: .fetchUsage, providerId: "fixture",
+        connectorId: "fixture", accountRef: accountRef, requestedAtMs: testNowMs,
+        deadlineAtMs: testNowMs + 1_000, credential: .oauth(access: "old", refresh: "old")
+    )
+}

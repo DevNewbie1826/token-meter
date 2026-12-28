@@ -68,7 +68,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, runDeviceAuthorizationFlow } from "../auth/device";
 import type { FetchLike } from "../auth/device";
-import { rethrowWithRefreshedCredential } from "../auth/refresh";
+import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
@@ -590,7 +590,7 @@ function kimiRateLimited(headers: Headers): BridgeError {
  * refresh_token falling back to the previous one and the 5-minute skew on the
  * new absolute expiry.
  */
-async function rotateKimiToken(input: {
+async function exchangeKimiToken(input: {
   readonly credential: OAuthCredential;
   readonly fetcher: Fetcher;
   readonly signal: AbortSignal;
@@ -655,6 +655,8 @@ async function rotateKimiToken(input: {
     },
   };
 }
+
+const rotateKimiToken = durableRotation(exchangeKimiToken);
 
 export const kimiCodeConnector: ConnectorModule = {
   providerId: PROVIDER_ID,

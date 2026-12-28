@@ -64,7 +64,7 @@ describe("published TokenMeter/1.3.0 JSON schemas", () => {
     expect(windows?.minItems).toBeUndefined();
 
     const branches = readSchema("response").oneOf ?? [];
-    expect(branches).toHaveLength(2);
+    expect(branches.map(branch => branch.properties?.["status"]?.const)).toEqual(["ok", "error", "rotated"]);
     for (const branch of branches) {
       expect(branch.properties).toHaveProperty("refreshedCredential");
     }
