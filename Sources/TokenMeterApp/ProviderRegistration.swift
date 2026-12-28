@@ -131,6 +131,11 @@ extension ProviderCapability {
         registrationMethods.first { $0.authMethod == method }
     }
 
+    /// The method used when a card asks to log an account in again.
+    var primaryRegistrationMethod: ProviderRegistrationMethod? {
+        registrationMethods.first
+    }
+
     /// A credential is acceptable when its kind is declared by the
     /// manifest. OAuth-family methods (browser/device) mint `oauth` credentials
     /// by construction of the OMP flows — including GitHub's device flow,

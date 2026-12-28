@@ -167,11 +167,14 @@ final class RefreshEngineTests: XCTestCase {
     }
 
     func testANewLoginDuringAFetchIsNotTouchedByTheOldAnswer() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
         let credentials = AppTestCredentialStore()
         let bridge = AppTestBridge()
         stubLogins(bridge)
         let clock = MutableAppTestClock(nowMs: t0)
-        let model = makeModel(credentials: credentials, bridge: bridge, clock: clock)
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata, clock: clock)
         await model.register(providerId: "anthropic", method: .browser)
         let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
 
@@ -194,17 +197,25 @@ final class RefreshEngineTests: XCTestCase {
         bridge.stubLoginOutcome { request in
             .success(LoginSuccess(providerId: request.providerId, completedAtMs: 2, credential: again))
         }
-        await model.register(providerId: "anthropic", method: .browser)
+        await model.register(
+            providerId: "anthropic", method: .browser, replacingAccountRef: account)
         XCTAssertNil(model.card(for: "anthropic")?.error)
         bridge.usageHandler = { _ in .failure(.credentialUpdated(late, underlying: .authRequired)) }
         release.yield(())
         await old.value
 
         let newRef = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        XCTAssertEqual(newRef, account, "the login keeps its place")
+        XCTAssertEqual(model.accountRefs(forProvider: "anthropic"), [account])
         XCTAssertTrue(credentials.stored(for: newRef)?.credential == again, "the new login stays")
-        XCTAssertNil(credentials.stored(for: account), "nothing of the old login stays")
         XCTAssertNil(model.card(for: "anthropic")?.error)
         XCTAssertEqual(model.card(for: "anthropic")?.rows.count, 1)
+        let record = try ProviderManagementStore(storageDirectory: directory)
+            .accounts(forProvider: "anthropic").first
+        XCTAssertNil(
+            record?.refusedRevision,
+            "the old fetch's refused login is not remembered on the new login"
+        )
     }
 
     func testTheCardOfANewLoginShowsNothingOfTheAccountBefore() async throws {
@@ -215,6 +226,7 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(
             providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"), accountLabel: "A")
         XCTAssertEqual(model.card(for: "synthetic")?.rows.count, 1)
+        let oldRef = try XCTUnwrap(model.accountRef(for: "synthetic"))
 
         let (gate, release) = AsyncStream<Void>.makeStream()
         bridge.usageGate = { [gate] in
@@ -226,7 +238,8 @@ final class RefreshEngineTests: XCTestCase {
         bridge.usageHandler = { _ in .failure(.transport("offline")) }
         let again = Task {
             await model.register(
-                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"), accountLabel: "B")
+                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"),
+                accountLabel: "B", replacingAccountRef: oldRef)
         }
         await fulfillment(of: [started], timeout: 2)
         let waiting = try XCTUnwrap(model.card(for: "synthetic"))
@@ -236,13 +249,15 @@ final class RefreshEngineTests: XCTestCase {
 
         release.yield(())
         await again.value
+        XCTAssertEqual(model.accountRef(for: "synthetic"), oldRef)
+        XCTAssertEqual(model.accountRefs(forProvider: "synthetic"), [oldRef])
         let failed = try XCTUnwrap(model.card(for: "synthetic"))
         XCTAssertEqual(failed.rows, [])
         XCTAssertNil(failed.lastSuccessAtMs)
         XCTAssertEqual(failed.error, .transport("offline"))
     }
 
-    func testAWaitingTimeHoldsForANewLoginToo() async throws {
+    func testAWaitingTimeHoldsForAReloginToo() async throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let bridge = AppTestBridge()
@@ -254,13 +269,15 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
         let old = try XCTUnwrap(model.accountRef(for: "synthetic"))
 
-        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+        await model.register(
+            providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"),
+            replacingAccountRef: old)
 
         XCTAssertEqual(bridge.usageRequests.count, 1)
         XCTAssertEqual(model.card(for: "synthetic")?.rateLimitUntilMs, t0 + 60_000)
         let records = try ProviderManagementStore(storageDirectory: directory).accounts(forProvider: "synthetic")
         XCTAssertEqual(records.count, 1)
-        XCTAssertNotEqual(records.first?.accountRef, old)
+        XCTAssertEqual(records.first?.accountRef, old)
         XCTAssertEqual(records.first?.notBeforeMs, t0 + 60_000)
     }
 

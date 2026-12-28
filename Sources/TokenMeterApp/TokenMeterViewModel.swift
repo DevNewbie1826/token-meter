@@ -3,6 +3,27 @@ import Foundation
 import SwiftUI
 import TokenMeterCore
 
+/// One stored account of a provider, as the management views show it.
+struct ProviderAccountSummary: Identifiable, Equatable, Sendable {
+    let accountRef: String
+    let accountLabel: String
+
+    var id: String { accountRef }
+}
+
+/// A request from a menu card to open the login sheet for one account.
+struct ReloginRequest: Equatable, Identifiable, Sendable {
+    let id: UUID
+    let providerId: String
+    let accountRef: String
+
+    init(providerId: String, accountRef: String) {
+        self.id = UUID()
+        self.providerId = providerId
+        self.accountRef = accountRef
+    }
+}
+
 @MainActor
 final class TokenMeterViewModel: ObservableObject {
     @Published private(set) var catalog = ProviderCatalog.locked
@@ -13,6 +34,8 @@ final class TokenMeterViewModel: ObservableObject {
     @Published private(set) var refreshingAccountKeys: Set<AccountKey> = []
     @Published private(set) var refreshingProviderIDs: Set<String> = []
     @Published var managementError: String?
+    /// Asks the management window to open the login sheet for one account.
+    @Published var reloginRequest: ReloginRequest?
     /// Called when a login that sent the user to the browser has ended, unless
     /// the user cancelled it.
     var onBrowserLoginEnded: (@MainActor () -> Void)?
@@ -23,11 +46,15 @@ final class TokenMeterViewModel: ObservableObject {
         let credentialRevision: Int
         var notBeforeMs: Int64?
         var refusedRevision: Int?
+        /// Changes on every login; an answer to a fetch started before a new
+        /// login must not overwrite it or remember its error.
+        let loginNonce: UUID
     }
 
     private struct ActiveLogin {
         let token: UUID
         let session: BridgeLoginSession
+        let targetAccountRef: String?
         var cancelled = false
         var openedBrowser = false
     }
@@ -42,7 +69,7 @@ final class TokenMeterViewModel: ObservableObject {
     private let jitter: JitterSource
     private let monitorsNetwork: Bool
     private let openURL: (URL) -> Void
-    private var accountsByProvider: [String: RegisteredProviderAccount] = [:]
+    private var accountsByProvider: [String: [RegisteredProviderAccount]] = [:]
     /// A login that has just been made, for its first request.
     private var newCredentials: [AccountKey: BridgeCredential] = [:]
     /// Renewed logins that could not be written; the old ones no longer work.
@@ -123,36 +150,79 @@ final class TokenMeterViewModel: ObservableObject {
         cards.first(where: { $0.provider.id == providerID })
     }
 
+    func card(for providerID: String, accountRef: String) -> ProviderQuotaCard? {
+        cards.first(where: { $0.provider.id == providerID && $0.accountRef == accountRef })
+    }
+
     func progress(for providerID: String) -> ProviderAuthenticationProgress? {
         authenticationProgress[providerID]
     }
 
     func accountRef(for providerID: String) -> String? {
-        accountsByProvider[providerID]?.accountRef
+        accountsByProvider[providerID]?.first?.accountRef
+    }
+
+    func accountRefs(forProvider providerID: String) -> [String] {
+        accountsByProvider[providerID]?.map(\.accountRef) ?? []
+    }
+
+    func accounts(forProvider providerID: String) -> [ProviderAccountSummary] {
+        accountsByProvider[providerID]?.map {
+            ProviderAccountSummary(accountRef: $0.accountRef, accountLabel: $0.accountLabel)
+        } ?? []
+    }
+
+    func isPrimaryAccount(providerId: String, accountRef: String) -> Bool {
+        accountsByProvider[providerId]?.first?.accountRef == accountRef
+    }
+
+    func isRefreshing(providerId: String, accountRef: String) -> Bool {
+        refreshingAccountKeys.contains(AccountKey(providerId: providerId, accountRef: accountRef))
     }
 
     func credentialRevision(for providerID: String) -> Int? {
-        accountsByProvider[providerID]?.credentialRevision
+        accountsByProvider[providerID]?.first?.credentialRevision
+    }
+
+    /// Asks the management window to open the login sheet for one account.
+    func requestRelogin(providerId: String, accountRef: String) {
+        guard catalog.providers.contains(where: { $0.id == providerId }),
+              accountEntry(providerId: providerId, accountRef: accountRef) != nil
+        else { return }
+        reloginRequest = ReloginRequest(providerId: providerId, accountRef: accountRef)
+    }
+
+    func consumeReloginRequest(_ id: UUID) {
+        if reloginRequest?.id == id { reloginRequest = nil }
     }
 
     /// Registers one provider through one declared auth method. Every
     /// method — API key included — starts a bridge LoginSession carrying the
     /// structured inputs; only the credential the helper returns is ever
-    /// stored.
+    /// stored. Without `replacingAccountRef` the login becomes another
+    /// account of the provider; with it, that existing account is logged in
+    /// again in its own place and keeps its name unless a new one is typed.
+    @discardableResult
     func register(
         providerId: String,
         method: AuthMethod,
         inputs: LoginInputs = LoginInputs(),
-        accountLabel: String? = nil
-    ) async {
-        guard !isQuitting else { return }
+        accountLabel: String? = nil,
+        replacingAccountRef: String? = nil
+    ) async -> Bool {
+        guard !isQuitting else { return false }
         openOperations += 1
         defer { openOperations -= 1 }
         guard let provider = catalog.providers.first(where: { $0.id == providerId }),
               provider.registrationMethod(for: method) != nil
         else {
             failAuthentication(providerId: providerId, error: .invalidProvider(providerId))
-            return
+            return false
+        }
+        if let replacingAccountRef,
+           accountEntry(providerId: provider.id, accountRef: replacingAccountRef) == nil {
+            managementError = "다시 로그인할 계정을 찾지 못했습니다."
+            return false
         }
 
         managementError = nil
@@ -161,28 +231,31 @@ final class TokenMeterViewModel: ObservableObject {
         guard let success = await performBridgeLogin(
             provider: provider,
             method: method,
-            inputs: inputs
+            inputs: inputs,
+            targetAccountRef: replacingAccountRef
         ) else {
-            return
+            return false
         }
         guard success.providerId == provider.id else {
             failAuthentication(
                 providerId: provider.id,
                 error: .invalidProtocol("login providerId mismatch")
             )
-            return
+            return false
         }
         guard provider.accepts(success.credential, for: method) else {
             failAuthentication(
                 providerId: provider.id,
                 error: .invalidProtocol("login returned an undeclared credential kind")
             )
-            return
+            return false
         }
-        await completeRegistration(
+        return await completeRegistration(
             provider: provider,
             credential: success.credential,
-            accountLabel: success.accountLabel ?? accountLabel
+            bridgeAccountLabel: success.accountLabel,
+            userAccountLabel: accountLabel,
+            replacingAccountRef: replacingAccountRef
         )
     }
 
@@ -222,10 +295,21 @@ final class TokenMeterViewModel: ObservableObject {
         )
     }
 
+    /// Refreshes every account of one provider.
     func refresh(providerId: String) async {
         guard !isQuitting,
+              catalog.providers.contains(where: { $0.id == providerId })
+        else { return }
+        for accountRef in accountRefs(forProvider: providerId) {
+            await refresh(providerId: providerId, accountRef: accountRef)
+        }
+    }
+
+    /// Refreshes one account of a provider.
+    func refresh(providerId: String, accountRef: String) async {
+        guard !isQuitting,
               let provider = catalog.providers.first(where: { $0.id == providerId }),
-              let account = accountsByProvider[providerId]
+              let account = accountEntry(providerId: providerId, accountRef: accountRef)
         else { return }
         let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
         openOperations += 1
@@ -246,8 +330,7 @@ final class TokenMeterViewModel: ObservableObject {
         let key = job.accountKey
         guard !isQuitting,
               let provider = catalog.providers.first(where: { $0.id == key.providerId }),
-              let account = accountsByProvider[key.providerId],
-              account.accountRef == key.accountRef
+              let account = accountEntry(providerId: key.providerId, accountRef: key.accountRef)
         else { return .failed(.missingCredential) }
 
         openOperations += 1
@@ -288,8 +371,11 @@ final class TokenMeterViewModel: ObservableObject {
             await self?.persistRefreshedCredential(credential, provider: provider, account: account)
         }
         let response = await bridge.fetchUsage(request, onRotation: storeRotation)
-        guard accountsByProvider[key.providerId]?.accountRef == account.accountRef else {
-            // An account removed while its fetch was running stays removed.
+        guard let current = accountEntry(providerId: key.providerId, accountRef: account.accountRef),
+              current.loginNonce == account.loginNonce
+        else {
+            // An account removed or logged in again while its fetch was
+            // running stays so; the old answer is not used.
             return .failed(.missingCredential)
         }
         switch response {
@@ -297,7 +383,7 @@ final class TokenMeterViewModel: ObservableObject {
             // A rotated credential is persisted before the error is shown,
             // exactly like the success path.
             persistRefreshedCredential(error.refreshedCredential, provider: provider, account: account)
-            rememberHold(error, provider: provider)
+            rememberHold(error, provider: provider, account: account)
             return .failed(error.underlyingError)
         case .report(let report):
             guard report.providerId == provider.id,
@@ -318,39 +404,75 @@ final class TokenMeterViewModel: ObservableObject {
         }
     }
 
+    /// Removes every account of a provider.
     func remove(providerId: String) {
         cancelLogin(providerId: providerId)
-        guard let account = accountsByProvider[providerId] else {
+        let refs = accountsByProvider[providerId]?.map(\.accountRef) ?? []
+        if refs.isEmpty {
             registeredProviderIDs.remove(providerId)
             cards.removeAll { $0.provider.id == providerId }
             managementError = nil
             return
         }
-        let key = AccountKey(providerId: providerId, accountRef: account.accountRef)
-
-        do {
-            try credentialStore.delete(for: account.accountRef)
-            try providerManagementStore?.removeAccount(
-                providerId: providerId,
-                accountRef: account.accountRef
-            )
-            accountsByProvider.removeValue(forKey: providerId)
-            registeredProviderIDs.remove(providerId)
-            cards.removeAll { $0.provider.id == providerId }
-            authenticationErrors.removeValue(forKey: providerId)
-            authenticationProgress.removeValue(forKey: providerId)
-            newCredentials.removeValue(forKey: key)
-            unsavedCredentials.removeValue(forKey: key)
-            refreshCallCounts.removeValue(forKey: key)
-            refreshingAccountKeys.remove(key)
-            refreshingProviderIDs = Set(refreshingAccountKeys.map(\.providerId))
-            managementError = nil
-            Task { [weak self] in
-                await self?.forgetCoordinatorAccount(key)
-            }
-        } catch {
+        var failed = false
+        for ref in refs where !removeAccount(providerId: providerId, accountRef: ref) {
+            failed = true
+        }
+        if failed {
             managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
         }
+    }
+
+    /// Removes one account; the provider's other accounts stay.
+    func remove(providerId: String, accountRef: String) {
+        _ = removeAccount(providerId: providerId, accountRef: accountRef)
+    }
+
+    @discardableResult
+    private func removeAccount(providerId: String, accountRef: String) -> Bool {
+        if activeLogins[providerId]?.targetAccountRef == accountRef {
+            cancelLogin(providerId: providerId)
+        }
+        guard accountEntry(providerId: providerId, accountRef: accountRef) != nil else {
+            cards.removeAll { $0.provider.id == providerId && $0.accountRef == accountRef }
+            return true
+        }
+        let key = AccountKey(providerId: providerId, accountRef: accountRef)
+        do {
+            try credentialStore.delete(for: accountRef)
+            try providerManagementStore?.removeAccount(
+                providerId: providerId,
+                accountRef: accountRef
+            )
+        } catch {
+            managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
+            return false
+        }
+
+        if var remaining = accountsByProvider[providerId] {
+            remaining.removeAll { $0.accountRef == accountRef }
+            if remaining.isEmpty {
+                accountsByProvider.removeValue(forKey: providerId)
+            } else {
+                accountsByProvider[providerId] = remaining
+            }
+        }
+        if accountsByProvider[providerId] == nil {
+            registeredProviderIDs.remove(providerId)
+            authenticationErrors.removeValue(forKey: providerId)
+            authenticationProgress.removeValue(forKey: providerId)
+        }
+        cards.removeAll { $0.provider.id == providerId && $0.accountRef == accountRef }
+        newCredentials.removeValue(forKey: key)
+        unsavedCredentials.removeValue(forKey: key)
+        refreshCallCounts.removeValue(forKey: key)
+        refreshingAccountKeys.remove(key)
+        refreshingProviderIDs = Set(refreshingAccountKeys.map(\.providerId))
+        managementError = nil
+        Task { [weak self] in
+            await self?.forgetCoordinatorAccount(key)
+        }
+        return true
     }
 
     private func forgetCoordinatorAccount(_ key: AccountKey) async {
@@ -374,7 +496,9 @@ final class TokenMeterViewModel: ObservableObject {
     func saveUnsavedLogins() {
         for (key, credential) in unsavedCredentials {
             guard let provider = catalog.providers.first(where: { $0.id == key.providerId }),
-                  let account = accountsByProvider[key.providerId] else { continue }
+                  let account = accountEntry(
+                    providerId: key.providerId, accountRef: key.accountRef)
+            else { continue }
             persistRefreshedCredential(credential, provider: provider, account: account)
         }
     }
@@ -443,12 +567,13 @@ final class TokenMeterViewModel: ObservableObject {
         guard !isQuitting else { return }
         var tasks: [Task<Void, Never>] = []
         for provider in catalog.providers {
-            guard let account = accountsByProvider[provider.id] else { continue }
-            let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
-            tasks.append(Task { [weak self] in
-                guard let self else { return }
-                await self.refreshDueAccount(key)
-            })
+            for account in accountsByProvider[provider.id] ?? [] {
+                let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
+                tasks.append(Task { [weak self] in
+                    guard let self else { return }
+                    await self.refreshDueAccount(key)
+                })
+            }
         }
         for task in tasks {
             await task.value
@@ -457,8 +582,7 @@ final class TokenMeterViewModel: ObservableObject {
 
     private func refreshDueAccount(_ key: AccountKey) async {
         guard !isQuitting,
-              let account = accountsByProvider[key.providerId],
-              account.accountRef == key.accountRef
+              let account = accountEntry(providerId: key.providerId, accountRef: key.accountRef)
         else { return }
         _ = await refreshCoordinator.refreshIfDue(
             key: key,
@@ -474,9 +598,13 @@ final class TokenMeterViewModel: ObservableObject {
     private func refreshAfterEvent() {
         Task { [weak self] in
             guard let self else { return }
-            for (providerId, account) in self.accountsByProvider {
-                await self.refreshCoordinator.noteEvent(
-                    key: AccountKey(providerId: providerId, accountRef: account.accountRef))
+            let keys = self.accountsByProvider.flatMap { providerId, accounts in
+                accounts.map {
+                    AccountKey(providerId: providerId, accountRef: $0.accountRef)
+                }
+            }
+            for key in keys {
+                await self.refreshCoordinator.noteEvent(key: key)
             }
             await self.rescheduleAutomation()
         }
@@ -517,9 +645,10 @@ final class TokenMeterViewModel: ObservableObject {
     /// Re-projects every card from the coordinator at the current clock.
     func updateDisplayedCards() async {
         for provider in catalog.providers {
-            guard let account = accountsByProvider[provider.id] else { continue }
-            let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
-            await updateCard(for: key)
+            for account in accountsByProvider[provider.id] ?? [] {
+                let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
+                await updateCard(for: key)
+            }
         }
     }
 
@@ -582,7 +711,8 @@ final class TokenMeterViewModel: ObservableObject {
     private func performBridgeLogin(
         provider: ProviderCapability,
         method: AuthMethod,
-        inputs: LoginInputs
+        inputs: LoginInputs,
+        targetAccountRef: String?
     ) async -> LoginSuccess? {
         let requestedAtMs = clock.nowMs()
         let session = bridge.login(request: LoginRequest(
@@ -593,7 +723,11 @@ final class TokenMeterViewModel: ObservableObject {
             inputs: inputs
         ))
         let token = UUID()
-        activeLogins[provider.id] = ActiveLogin(token: token, session: session)
+        activeLogins[provider.id] = ActiveLogin(
+            token: token,
+            session: session,
+            targetAccountRef: targetAccountRef
+        )
         authenticationProgress[provider.id] = ProviderAuthenticationProgress(
             method: method,
             statusText: method == .device
@@ -709,13 +843,35 @@ final class TokenMeterViewModel: ObservableObject {
     private func completeRegistration(
         provider: ProviderCapability,
         credential: BridgeCredential,
-        accountLabel: String?
-    ) async {
-        let existing = accountsByProvider[provider.id]
-        // Every login gets a place of its own. The record moves to it in one
-        // step, so an old name never stands beside a new login.
-        let accountRef = UUID().uuidString
-        let label = normalizedAccountLabel(accountLabel, provider: provider)
+        bridgeAccountLabel: String?,
+        userAccountLabel: String?,
+        replacingAccountRef: String?
+    ) async -> Bool {
+        var existingIndex: Int?
+        let existing: RegisteredProviderAccount?
+        if let replacingAccountRef {
+            guard let accounts = accountsByProvider[provider.id],
+                  let index = accounts.firstIndex(where: { $0.accountRef == replacingAccountRef })
+            else {
+                managementError = "다시 로그인할 계정을 찾지 못했습니다."
+                return false
+            }
+            existingIndex = index
+            existing = accounts[index]
+        } else {
+            existing = nil
+        }
+        let accountRef = existing?.accountRef ?? UUID().uuidString
+        let label: String
+        if let existing {
+            let typed = userAccountLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            label = typed.isEmpty ? existing.accountLabel : typed
+        } else {
+            label = normalizedAccountLabel(bridgeAccountLabel ?? userAccountLabel, provider: provider)
+        }
+        let previousCredential: StoredCredential? = existing == nil
+            ? nil
+            : try? credentialStore.load(for: accountRef)
 
         let account: RegisteredProviderAccount
         do {
@@ -723,43 +879,54 @@ final class TokenMeterViewModel: ObservableObject {
                 accountRef: accountRef,
                 accountLabel: label,
                 credentialRevision: try credentialStore.save(credential: credential, for: accountRef),
-                notBeforeMs: existing?.notBeforeMs
+                notBeforeMs: existing?.notBeforeMs,
+                refusedRevision: nil,
+                loginNonce: UUID()
             )
         } catch {
             managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
-            return
+            return false
         }
         do {
-            try persistAccount(providerID: provider.id, account: account, replacing: existing?.accountRef)
+            try persistAccount(providerID: provider.id, account: account)
         } catch {
-            try? credentialStore.delete(for: accountRef)
+            if let previousCredential {
+                _ = try? credentialStore.save(
+                    credential: previousCredential.credential, for: accountRef)
+            } else {
+                try? credentialStore.delete(for: accountRef)
+            }
             managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
-            return
+            return false
         }
 
-        accountsByProvider[provider.id] = account
+        if let index = existingIndex, var accounts = accountsByProvider[provider.id],
+           index < accounts.count, accounts[index].accountRef == accountRef {
+            accounts[index] = account
+            accountsByProvider[provider.id] = accounts
+        } else {
+            var accounts = accountsByProvider[provider.id] ?? []
+            accounts.append(account)
+            accountsByProvider[provider.id] = accounts
+        }
         registeredProviderIDs.insert(provider.id)
         managementError = nil
         authenticationErrors.removeValue(forKey: provider.id)
         let key = AccountKey(providerId: provider.id, accountRef: accountRef)
         newCredentials[key] = credential
-        if let existing {
-            let oldKey = AccountKey(providerId: provider.id, accountRef: existing.accountRef)
-            newCredentials.removeValue(forKey: oldKey)
-            unsavedCredentials.removeValue(forKey: oldKey)
-            cards.removeAll { $0.provider.id == provider.id && $0.accountRef == existing.accountRef }
-            cards.append(emptyCard(for: account, provider: provider, error: nil))
-            cards.sort { $0.provider.displayName < $1.provider.displayName }
-            do {
-                try credentialStore.delete(for: existing.accountRef)
-            } catch {
-                managementError = "이전 로그인을 auth.json에서 지우지 못했습니다."
-            }
-            await refreshCoordinator.remove(key: oldKey)
+        unsavedCredentials.removeValue(forKey: key)
+        cards.removeAll { $0.provider.id == provider.id && $0.accountRef == accountRef }
+        cards.append(emptyCard(for: account, provider: provider, error: nil))
+        sortCards()
+        if existingIndex != nil {
+            // A new login ends an old refusal and any fetch still using the
+            // previous login.
+            await refreshCoordinator.remove(key: key)
         }
         await restoreHold(account, providerId: provider.id)
         await updateCard(for: key)
-        await refresh(providerId: provider.id)
+        await refresh(providerId: provider.id, accountRef: accountRef)
+        return true
     }
 
     private func emptyCard(
@@ -793,7 +960,8 @@ final class TokenMeterViewModel: ObservableObject {
     ) -> BridgeServiceError? {
         // An account removed or logged in again during its fetch stays so.
         guard let refreshedCredential,
-              accountsByProvider[provider.id]?.accountRef == account.accountRef
+              let current = accountEntry(providerId: provider.id, accountRef: account.accountRef),
+              current.loginNonce == account.loginNonce
         else { return nil }
         let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
         // The answer repeats a credential that was stored when it was renewed.
@@ -804,16 +972,20 @@ final class TokenMeterViewModel: ObservableObject {
                 credential: refreshedCredential,
                 for: account.accountRef
             )
-            let current = accountsByProvider[provider.id] ?? account
+            guard let latest = accountEntry(
+                providerId: provider.id, accountRef: account.accountRef),
+                latest.loginNonce == account.loginNonce
+            else { return nil }
             let updated = RegisteredProviderAccount(
-                accountRef: account.accountRef,
-                accountLabel: account.accountLabel,
+                accountRef: latest.accountRef,
+                accountLabel: latest.accountLabel,
                 credentialRevision: revision,
-                notBeforeMs: current.notBeforeMs,
-                refusedRevision: current.refusedRevision == current.credentialRevision ? revision : nil
+                notBeforeMs: latest.notBeforeMs,
+                refusedRevision: latest.refusedRevision == latest.credentialRevision ? revision : nil,
+                loginNonce: latest.loginNonce
             )
             unsavedCredentials.removeValue(forKey: key)
-            accountsByProvider[provider.id] = updated
+            setAccount(updated, providerId: provider.id)
             do {
                 try persistAccount(providerID: provider.id, account: updated)
             } catch {
@@ -829,34 +1001,43 @@ final class TokenMeterViewModel: ObservableObject {
 
     /// Keeps with the record what must hold after a restart too: a refused
     /// login, and the time a provider named.
-    private func rememberHold(_ error: BridgeServiceError, provider: ProviderCapability) {
-        guard var account = accountsByProvider[provider.id] else { return }
+    private func rememberHold(
+        _ error: BridgeServiceError,
+        provider: ProviderCapability,
+        account: RegisteredProviderAccount
+    ) {
+        guard let current = accountEntry(providerId: provider.id, accountRef: account.accountRef),
+              current.loginNonce == account.loginNonce
+        else { return }
+        var updated = current
         // A missing permission may come back without a new login: ask once
         // more at the next start, so that the card gives the right reason.
         if error.underlyingError == .authRequired {
-            account.refusedRevision = account.credentialRevision
+            updated.refusedRevision = current.credentialRevision
         } else if let wait = error.retryAfterMs, wait > 0 {
-            account.notBeforeMs = clock.nowMs() + wait
+            updated.notBeforeMs = clock.nowMs() + wait
         } else {
             return
         }
-        accountsByProvider[provider.id] = account
-        try? persistAccount(providerID: provider.id, account: account)
+        setAccount(updated, providerId: provider.id)
+        try? persistAccount(providerID: provider.id, account: updated)
     }
 
     private func restoreHold(_ account: RegisteredProviderAccount, providerId: String) async {
-        // The account may have been removed or replaced while the caller waited.
-        guard accountsByProvider[providerId]?.accountRef == account.accountRef else { return }
+        // The account may have been removed or logged in again while the caller waited.
+        guard let current = accountEntry(providerId: providerId, accountRef: account.accountRef),
+              current.loginNonce == account.loginNonce
+        else { return }
         let error: BridgeServiceError
-        if account.refusedRevision == account.credentialRevision {
+        if current.refusedRevision == current.credentialRevision {
             error = .authRequired
-        } else if let notBefore = account.notBeforeMs, notBefore > clock.nowMs() {
+        } else if let notBefore = current.notBeforeMs, notBefore > clock.nowMs() {
             error = .rateLimited(retryAfterMs: Int(notBefore - clock.nowMs()))
         } else {
             return
         }
         await refreshCoordinator.restore(
-            key: AccountKey(providerId: providerId, accountRef: account.accountRef), error: error)
+            key: AccountKey(providerId: providerId, accountRef: current.accountRef), error: error)
     }
 
     private func normalizedAccountLabel(
@@ -873,41 +1054,44 @@ final class TokenMeterViewModel: ObservableObject {
             managementError = "계정 정보 파일 \(loadErrors.count)개를 읽지 못했습니다."
         }
         for provider in catalog.providers {
-            guard let record = (try? store.accounts(forProvider: provider.id))?.first else {
-                continue
-            }
-            let account = RegisteredProviderAccount(
-                accountRef: record.accountRef,
-                accountLabel: record.displayName,
-                credentialRevision: record.credentialRevision,
-                notBeforeMs: record.notBeforeMs,
-                refusedRevision: record.refusedRevision
-            )
-            accountsByProvider[provider.id] = account
-            registeredProviderIDs.insert(provider.id)
+            let records = (try? store.accounts(forProvider: provider.id)) ?? []
+            for record in records {
+                let account = RegisteredProviderAccount(
+                    accountRef: record.accountRef,
+                    accountLabel: record.displayName,
+                    credentialRevision: record.credentialRevision,
+                    notBeforeMs: record.notBeforeMs,
+                    refusedRevision: record.refusedRevision,
+                    loginNonce: UUID()
+                )
+                var accounts = accountsByProvider[provider.id] ?? []
+                accounts.append(account)
+                accountsByProvider[provider.id] = accounts
+                registeredProviderIDs.insert(provider.id)
 
-            // A missing or unreadable login never removes the account: it
-            // stays and asks for a new login until one arrives.
-            var loginError: BridgeServiceError?
-            do {
-                if try credentialStore.load(for: record.accountRef) == nil {
-                    loginError = .missingCredential
+                // A missing or unreadable login never removes the account: it
+                // stays and asks for a new login until one arrives.
+                var loginError: BridgeServiceError?
+                do {
+                    if try credentialStore.load(for: record.accountRef) == nil {
+                        loginError = .missingCredential
+                    }
+                } catch {
+                    loginError = .dependency("로그인 파일을 못 읽었어요")
                 }
-            } catch {
-                loginError = .dependency("로그인 파일을 못 읽었어요")
-            }
-            cards.append(emptyCard(for: account, provider: provider, error: loginError))
-            Task { [weak self] in
-                await self?.restoreHold(account, providerId: provider.id)
-                await self?.refresh(providerId: provider.id)
+                cards.append(emptyCard(for: account, provider: provider, error: loginError))
+                Task { [weak self] in
+                    await self?.restoreHold(account, providerId: provider.id)
+                    await self?.refresh(providerId: provider.id, accountRef: account.accountRef)
+                }
             }
         }
+        sortCards()
     }
 
     private func persistAccount(
         providerID: String,
-        account: RegisteredProviderAccount,
-        replacing oldRef: String? = nil
+        account: RegisteredProviderAccount
     ) throws {
         guard let providerManagementStore else { return }
         try providerManagementStore.upsert(account: AccountRecord(
@@ -917,7 +1101,45 @@ final class TokenMeterViewModel: ObservableObject {
             credentialRevision: account.credentialRevision,
             notBeforeMs: account.notBeforeMs,
             refusedRevision: account.refusedRevision
-        ), replacing: oldRef)
+        ))
+    }
+
+    private func accountEntry(
+        providerId: String,
+        accountRef: String
+    ) -> RegisteredProviderAccount? {
+        accountsByProvider[providerId]?.first { $0.accountRef == accountRef }
+    }
+
+    private func setAccount(_ account: RegisteredProviderAccount, providerId: String) {
+        guard var accounts = accountsByProvider[providerId],
+              let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef })
+        else { return }
+        accounts[index] = account
+        accountsByProvider[providerId] = accounts
+    }
+
+    private func accountIndex(providerId: String, accountRef: String) -> Int? {
+        accountsByProvider[providerId]?.firstIndex { $0.accountRef == accountRef }
+    }
+
+    /// Providers in the catalog order by display name; accounts of one
+    /// provider keep their registration order.
+    private func sortCards() {
+        cards.sort { lhs, rhs in
+            if lhs.provider.displayName != rhs.provider.displayName {
+                return lhs.provider.displayName < rhs.provider.displayName
+            }
+            if lhs.provider.id != rhs.provider.id {
+                return lhs.provider.id < rhs.provider.id
+            }
+            let lhsIndex = accountIndex(providerId: lhs.provider.id, accountRef: lhs.accountRef)
+            let rhsIndex = accountIndex(providerId: rhs.provider.id, accountRef: rhs.accountRef)
+            if lhsIndex != rhsIndex {
+                return (lhsIndex ?? Int.max) < (rhsIndex ?? Int.max)
+            }
+            return lhs.accountRef < rhs.accountRef
+        }
     }
 
     private func beginRefreshing(_ key: AccountKey) {
@@ -940,14 +1162,17 @@ final class TokenMeterViewModel: ObservableObject {
     /// Re-reads the coordinator's projected state for one account at the
     /// current clock time and publishes its card.
     private func updateCard(for key: AccountKey) async {
-        guard let account = accountsByProvider[key.providerId],
-              account.accountRef == key.accountRef,
+        guard accountsByProvider[key.providerId]?.contains(where: {
+                  $0.accountRef == key.accountRef
+              }) == true,
               let provider = catalog.providers.first(where: { $0.id == key.providerId })
         else { return }
         guard let snapshot = await refreshCoordinator.snapshot(for: key) else { return }
         let lastSuccess = await refreshCoordinator.lastSuccessAtMs(for: key)
         let nextDue = await refreshCoordinator.nextDueMs(for: key)
-        guard accountsByProvider[key.providerId]?.accountRef == key.accountRef else { return }
+        guard let account = accountEntry(providerId: key.providerId, accountRef: key.accountRef) else {
+            return
+        }
         let card = ProviderQuotaCard(
             provider: provider,
             accountRef: key.accountRef,
@@ -964,7 +1189,7 @@ final class TokenMeterViewModel: ObservableObject {
         )
         cards.removeAll { $0.provider.id == provider.id && $0.accountRef == key.accountRef }
         cards.append(card)
-        cards.sort { $0.provider.displayName < $1.provider.displayName }
+        sortCards()
     }
 
     private static func actionTitle(_ method: ProviderRegistrationMethod) -> String {
