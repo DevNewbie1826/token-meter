@@ -281,17 +281,17 @@ async function exchangeKimiToken(input: {
 const rotateKimiToken = durableRotation(exchangeKimiToken);
 
 async function readKimiUsage(input: {
-  readonly credential: BridgeCredential;
   readonly request: BridgeRequest;
   readonly fetcher: Fetcher;
   readonly nowMs: number;
 }): Promise<BridgeSuccessResponse> {
-  const accountId = input.credential.kind === "oauth"
-    ? input.credential.oauth.identity?.["accountId"]
+  const { credential } = input.request;
+  const accountId = credential?.kind === "oauth"
+    ? credential.oauth.identity?.["accountId"]
     : undefined;
   return await fetchUpstreamUsage({
     reader: kimiUsageProvider,
-    request: { ...input.request, credential: input.credential },
+    request: input.request,
     fetcher: input.fetcher,
     nowMs: input.nowMs,
     connectorVersion: CONNECTOR_VERSION,
@@ -299,6 +299,14 @@ async function readKimiUsage(input: {
     endpointLabel: "Kimi usage endpoint",
     baseUrl: DEFAULT_BASE_URL,
     ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
+    limitCall: (url) =>
+      url === `${DEFAULT_BASE_URL}/usages`
+        ? {
+            limit: "usage",
+            problem: (answer) =>
+              isRecord(answer) && Object.keys(answer).length === 0 ? "noData" : undefined,
+          }
+        : undefined,
   });
 }
 
@@ -306,18 +314,13 @@ export const kimiCodeConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
   async fetchUsage({ request, fetcher, nowMs }): Promise<BridgeSuccessResponse> {
-    if (request.providerId !== PROVIDER_ID) {
-      throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
-    }
     const credential = request.credential;
-    if (credential === undefined) {
-      throw new BridgeError("missingCredential", "kimi-code usage requires a credential");
-    }
-    if (credential.kind !== "oauth" && credential.kind !== "apiKey") {
+    if (credential !== undefined && credential.kind !== "none" && credential.kind !== "oauth" && credential.kind !== "apiKey") {
       throw new BridgeError("invalidRequest", 'kimi-code usage requires an "oauth" or "apiKey" credential');
     }
-    if (credential.secret === "") {
-      throw new BridgeError("authRequired", "kimi-code credential carries no access token");
+    if (credential === undefined || credential.kind === "none") {
+      // The shared connection reports the missing credential.
+      return await readKimiUsage({ request, fetcher, nowMs });
     }
 
     const signal = requestDeadlineSignal(request, nowMs);
@@ -333,7 +336,7 @@ export const kimiCodeConnector: ConnectorModule = {
       }
 
       try {
-        return withRefreshed(await readKimiUsage({ credential: active, request, fetcher, nowMs }));
+        return withRefreshed(await readKimiUsage({ request: { ...request, credential: active }, fetcher, nowMs }));
       } catch (error) {
         const retryWithRotation =
           active.kind === "oauth"
@@ -350,7 +353,7 @@ export const kimiCodeConnector: ConnectorModule = {
         // 401 mid-flow: rotate once, retry the usage call once.
         active = await rotateKimiToken({ credential: active, fetcher, signal, nowMs });
         refreshedCredential = active;
-        return withRefreshed(await readKimiUsage({ credential: active, request, fetcher, nowMs }));
+        return withRefreshed(await readKimiUsage({ request: { ...request, credential: active }, fetcher, nowMs }));
       }
     } catch (error) {
       // Rotation durability: Kimi's refresh grant burns the old refresh
@@ -441,7 +444,7 @@ async function validateKimiApiKey(
     deadlineAtMs: nowMs + 60_000,
     credential: { kind: "apiKey", secret: apiKey },
   };
-  await readKimiUsage({ credential: { kind: "apiKey", secret: apiKey }, request, fetcher: guarded, nowMs });
+  await readKimiUsage({ request, fetcher: guarded, nowMs });
 }
 
 export type KimiCodeLoginDeps = {

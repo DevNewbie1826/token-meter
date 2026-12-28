@@ -1042,11 +1042,11 @@ describe("kimi reader after the switch to the upstream copy", () => {
     ]);
   });
 
-  test("upstream answer 7: reports an empty plan and garbled usage as malformedPayload", async () => {
+  test("upstream answer 7: treats an empty plan as noData and garbled usage as malformedPayload", async () => {
     const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),
-      "malformedPayload",
+      "noData",
     );
     const garbledFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: "garbled" } } });
     await expectKind(
