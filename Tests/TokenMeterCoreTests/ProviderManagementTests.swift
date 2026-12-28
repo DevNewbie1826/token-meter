@@ -391,6 +391,29 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try permissions(at: accountsDirectory), 0o700)
     }
 
+    func testLoadingSetsAccountFilesOfAnOlderVersionToOwnerOnly() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let healthy = AccountRecord(
+            providerId: "anthropic",
+            accountRef: "healthy-account",
+            displayName: "Healthy",
+            credentialRevision: 1
+        )
+        try ProviderManagementStore(storageDirectory: directory).upsert(account: healthy)
+        let files = ["anthropic.json", "cursor.json"].map { directory.appendingPathComponent($0) }
+        try Data("{not-json".utf8).write(to: files[1])
+        for file in files {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o644))], ofItemAtPath: file.path)
+        }
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+
+        XCTAssertEqual(try files.map { try permissions(at: $0) }, [0o600, 0o600])
+        XCTAssertEqual(try reloaded.accounts(forProvider: "anthropic"), [healthy])
+    }
+
     func testUpsertOverDamagedFileBacksUpOriginalBytesWithOwnerOnlyMode() throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

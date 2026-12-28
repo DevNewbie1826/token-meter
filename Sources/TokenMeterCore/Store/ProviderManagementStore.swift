@@ -328,6 +328,9 @@ public final class ProviderManagementStore: @unchecked Sendable {
                 ))
                 continue
             }
+            // 1.0.0 set no permissions. The folder is owner-only already, so a
+            // failure here must not hide the accounts.
+            try? OwnerOnlyStoreFile.setOwnerOnlyPermissions(at: file)
             let document: ProviderAccountsDocument
             do {
                 document = try JSONDecoder().decode(ProviderAccountsDocument.self, from: data)
