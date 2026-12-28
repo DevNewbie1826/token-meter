@@ -130,10 +130,9 @@ verify_bundle_integrity() {
 assert_installed_app_not_running() {
   local bundle folder executables executable output status
   for bundle in "$CURRENT_APP" "$SWAP_OLD_APP"; do
-    folder="$bundle/Contents"
-    [[ -d "$folder" ]] || continue
-    folder="$(cd "$folder" && pwd -P)" \
-      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle/Contents"
+    [[ -e "$bundle" ]] || continue
+    folder="$(cd "$bundle" && pwd -P)" \
+      || swap_die "cannot check whether TokenMeter is running: cannot open $bundle"
     executables="$(find -L "$folder" -type f -perm -100)" \
       || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
     [[ -n "$executables" ]] || continue
