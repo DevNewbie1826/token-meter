@@ -296,7 +296,11 @@ protocol BridgeLoginSession: Sendable {
 extension LoginSession: BridgeLoginSession {}
 
 protocol BridgeServing: Sendable {
-    func fetchUsage(_ request: UsageRequest) async -> UsageResponse
+    /// `onRotation` receives a renewed credential before the answer arrives.
+    func fetchUsage(
+        _ request: UsageRequest,
+        onRotation: @escaping @Sendable (BridgeCredential) async -> Void
+    ) async -> UsageResponse
     func login(request: LoginRequest) -> BridgeLoginSession
 }
 
@@ -553,7 +557,7 @@ final class TokenMeterViewModel: ObservableObject {
                 }
             } catch {
                 publishFailure(
-                    .dependency("Credential file load failed"),
+                    .dependency("로그인 파일을 못 읽었어요"),
                     provider: provider,
                     account: account
                 )
@@ -573,7 +577,10 @@ final class TokenMeterViewModel: ObservableObject {
             credential: credential
         )
 
-        switch await bridge.fetchUsage(request) {
+        let response = await bridge.fetchUsage(request) { [weak self] credential in
+            await self?.persistRefreshedCredential(credential, provider: provider, account: account)
+        }
+        switch response {
         case .failure(let error):
             // A rotated credential is persisted before the error is shown,
             // exactly like the success path.
@@ -888,7 +895,13 @@ final class TokenMeterViewModel: ObservableObject {
         provider: ProviderCapability,
         account: RegisteredProviderAccount
     ) -> BridgeServiceError? {
-        guard let refreshedCredential else { return nil }
+        // An account removed while its fetch was running stays removed.
+        guard let refreshedCredential,
+              accountsByProvider[provider.id]?.accountRef == account.accountRef
+        else { return nil }
+        // The answer repeats a credential that was stored when it was renewed.
+        if let stored = try? credentialStore.load(for: account.accountRef),
+           stored.credential == refreshedCredential { return nil }
         do {
             let revision = try credentialStore.save(
                 credential: refreshedCredential,
@@ -925,11 +938,18 @@ final class TokenMeterViewModel: ObservableObject {
             guard let record = (try? store.accounts(forProvider: provider.id))?.first else {
                 continue
             }
-            let storedCredential = try? credentialStore.load(for: record.accountRef)
+            // A login file that cannot be read does not say that this account
+            // has no login: the account stays and its card shows the error.
+            let hasNoLogin: Bool
+            do {
+                hasNoLogin = try credentialStore.load(for: record.accountRef) == nil
+            } catch {
+                hasNoLogin = false
+            }
             let canRestoreWithoutCredentialFile =
                 record.credentialRevision == 0
                 && provider.credentialKinds.contains(.none)
-            guard storedCredential != nil || canRestoreWithoutCredentialFile else {
+            guard !hasNoLogin || canRestoreWithoutCredentialFile else {
                 try? store.removeAccount(
                     providerId: provider.id,
                     accountRef: record.accountRef

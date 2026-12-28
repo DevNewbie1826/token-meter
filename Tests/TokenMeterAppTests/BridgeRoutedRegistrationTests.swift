@@ -22,7 +22,7 @@ private final class SaveOnlyCredentialStore: CredentialStoreProtocol, @unchecked
 @MainActor
 final class BridgeRoutedRegistrationTests: XCTestCase {
     private func makeModel(
-        credentials: AppTestCredentialStore = AppTestCredentialStore(),
+        credentials: CredentialStoreProtocol = AppTestCredentialStore(),
         bridge: AppTestBridge = AppTestBridge(),
         metadata: ProviderManagementStore? = nil
     ) -> TokenMeterViewModel {
@@ -583,6 +583,65 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertFalse(restored.isRegistered("minimax-code"))
         XCTAssertNil(restored.card(for: "minimax-code"))
         XCTAssertTrue(try metadata.accounts(forProvider: "minimax-code").isEmpty)
+    }
+
+    func testADamagedLoginFileKeepsTheAccountRecordAndIsShown() async throws {
+        let result = try await restart { try Data("{not-json".utf8).write(to: $0) }
+
+        XCTAssertEqual(result.after, result.before)
+        XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
+    }
+
+    func testALoginFileWithoutReadPermissionKeepsTheAccountRecordAndIsShown() async throws {
+        try XCTSkipIf(geteuid() == 0, "root can read every file")
+        let result = try await restart {
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: $0.path)
+        }
+
+        XCTAssertEqual(result.after, result.before)
+        XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
+    }
+
+    func testAnAbsentLoginFileStillRemovesTheAccountRecord() async throws {
+        let result = try await restart { try FileManager.default.removeItem(at: $0) }
+
+        XCTAssertEqual(result.before.count, 1)
+        XCTAssertEqual(result.after, [])
+        XCTAssertNil(result.shownError)
+    }
+
+    /// Starts the app with one account whose login file was changed before.
+    private func restart(
+        afterChanging changeLoginFile: (URL) throws -> Void
+    ) async throws -> (before: [AccountRecord], after: [AccountRecord], shownError: String?) {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let metadata = try ProviderManagementStore(storageDirectory: records)
+        try metadata.upsert(account: AccountRecord(
+            providerId: "minimax-code",
+            accountRef: "minimax-code:team",
+            displayName: "Team",
+            credentialRevision: 1
+        ))
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        _ = try credentials.save(
+            credential: .staticCredential(kind: .apiKey, secret: "invented"),
+            for: "minimax-code:team"
+        )
+        let before = try metadata.accounts(forProvider: "minimax-code")
+        try changeLoginFile(loginFile)
+
+        let model = makeModel(credentials: credentials, metadata: metadata)
+        await model.refresh(providerId: "minimax-code")
+
+        return (
+            before,
+            try ProviderManagementStore(storageDirectory: records)
+                .accounts(forProvider: "minimax-code"),
+            model.card(for: "minimax-code")?.error.map(model.errorText)
+        )
     }
 
     func testCredentialFreeOllamaMetadataRestoresWithoutCredentialFileEntry() throws {

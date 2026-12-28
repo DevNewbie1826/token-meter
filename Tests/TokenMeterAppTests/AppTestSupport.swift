@@ -191,6 +191,8 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         .report(testReport(for: request))
     }
     var onUsage: (@Sendable () -> Void)?
+    /// Handed to the model before the answer, like a helper that renewed it.
+    var rotation: (@Sendable () async -> BridgeCredential)?
     var initialLoginEvents: @Sendable (LoginRequest) -> [AuthEvent] = { _ in [] }
     var loginOutcome: (@Sendable (LoginRequest, any AppTestLoginSession.Control) async -> LoginResult)?
 
@@ -206,8 +208,12 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         return loginRequestsStorage
     }
 
-    func fetchUsage(_ request: UsageRequest) async -> UsageResponse {
+    func fetchUsage(
+        _ request: UsageRequest,
+        onRotation: @escaping @Sendable (BridgeCredential) async -> Void
+    ) async -> UsageResponse {
         let (handler, callback) = recordUsage(request)
+        if let rotation { await onRotation(await rotation()) }
         callback?()
         return handler(request)
     }

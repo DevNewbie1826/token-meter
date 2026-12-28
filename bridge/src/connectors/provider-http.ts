@@ -72,5 +72,10 @@ function retryAfterMsFrom(response: Response): number | undefined {
   const raw = response.headers.get("retry-after");
   if (raw === null) return undefined;
   const seconds = Number(raw);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+  if (Number.isFinite(seconds)) return seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+  // toUTCString writes the one date form RFC 9110 lets senders use. Date.parse
+  // alone also accepts "1, 2" and turns 31 Feb into March.
+  const retryAtMs = Date.parse(raw);
+  if (Number.isNaN(retryAtMs) || new Date(retryAtMs).toUTCString() !== raw) return undefined;
+  return Math.max(0, retryAtMs - Date.now());
 }
