@@ -49,8 +49,7 @@ function codexJwt(payload: Record<string, unknown>): string {
 
 // Realistic OMP-shaped /wham/usage payload (packages/ai/src/usage/
 // openai-codex.ts shapes): live primary/secondary chat windows, one Spark
-// additional meter, and a positive saved-reset count that triggers the
-// detail-endpoint sync.
+// additional meter, and a positive saved-reset count.
 const HAPPY_BODY = {
   plan_type: "pro",
   rate_limit: {
@@ -1562,7 +1561,7 @@ describe("Codex login identity fallback and refresh isolation", () => {
   });
 
   for (const mode of ["preflight", "401", "rateLimited", "noData"] as const) {
-    test(`${mode} rotation preserves login identity in credentials and outgoing usage/reset-credit headers`, async () => {
+    test(`${mode} rotation preserves login identity in credentials and outgoing usage headers`, async () => {
       let calls = 0;
       const fetcher = mockFetcher([
         { when: `POST ${TOKEN_URL}`, respond: { status: 200, body: changedTokens } },
