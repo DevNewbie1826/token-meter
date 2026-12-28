@@ -111,11 +111,7 @@ for (const [operation, execute] of [["usage", usage], ["login", login]] as const
       await expect(result).rejects.not.toHaveProperty("message", expect.stringContaining(KEY));
     });
   }
-  for (const malformed of [null, {}, { farms: null }, { farms: "none" }, { farms: [null] },
-    { farms: [{ farm: "", five_hour: baseRow.five_hour, weekly: baseRow.weekly }] },
-    { farms: [{ farm: " ", five_hour: baseRow.five_hour, weekly: baseRow.weekly }] },
-    { farms: [{ farm: 42, five_hour: baseRow.five_hour, weekly: baseRow.weekly }] },
-    { farms: [{ farm: "Bad\ud800", five_hour: baseRow.five_hour, weekly: baseRow.weekly }] }]) {
+  for (const malformed of [null, {}, { farms: null }, { farms: "none" }]) {
     test(`returns malformedPayload when ${operation} receives invalid structure: ${JSON.stringify(malformed)}`, async () => {
       // Given
       const fetcher = bodyFetcher(malformed);
@@ -235,6 +231,14 @@ test("treats JSON numeric overflow in remaining_percent as unread, never healthy
     { id: "unread:1", unit: "unknown", severity: "unknown" },
     { id: "thefarmer:A:weekly", label: "A · 주간", unit: "percent", resolvedFraction: 0.5, severity: "ok" },
   ]);
+});
+
+test("shows the good farm and counts both limits of a farm without a name as unread", async () => {
+  const good = { farm: "North", five_hour: baseRow.five_hour, weekly: baseRow.weekly };
+  for (const broken of [null, { ...good, farm: "" }, { ...good, farm: " " }, { ...good, farm: 42 }, { ...good, farm: "Bad\ud800" }]) {
+    const { report } = await usage(bodyFetcher({ farms: [broken, good] }));
+    expect(report.windows.map((row) => row.id)).toEqual(["unread:1", "unread:2", "thefarmer:North:5h", "thefarmer:North:weekly"]);
+  }
 });
 
 test("returns noData when the answer has no farms", async () => {

@@ -86,7 +86,7 @@ async function readTheFarmerWindows(secret: string, fetcher: Fetcher, signal: Ab
   try {
     const response = await Promise.race([aborted.promise, callProviderHttp({
       call: { url: QUOTA_URL, method: "GET", headers: { "x-api-key": secret } },
-      fetcher, signal, endpointLabel: "TheFarmer quota endpoint", extraSecrets: [secret],
+      fetcher, signal, endpointLabel: "TheFarmer quota endpoint",
     })]);
     const payload = await Promise.race([aborted.promise, response.json()]);
     return parseTheFarmerWindows(payload);
@@ -117,8 +117,8 @@ function usedFraction(source: unknown): number | undefined {
 }
 
 /** Match the bridge's dependency-free boundary parsers, returning only typed
- * wire windows. Unreadable rows stay visible as the shared unread row; a
- * structural break fails the whole answer instead of dropping data silently.
+ * wire windows. What cannot be read stays visible as the shared unread row;
+ * only an answer without a list of farms fails as a whole.
  */
 function parseTheFarmerWindows(payload: unknown): readonly UsageWindow[] {
   if (!isRecord(payload) || !Array.isArray(payload["farms"])) {
@@ -143,12 +143,12 @@ function parseTheFarmerWindows(payload: unknown): readonly UsageWindow[] {
     });
   };
   for (const rawFarm of payload["farms"]) {
-    if (!isRecord(rawFarm)) {
-      throw new BridgeError("malformedPayload", "TheFarmer farm must be an object");
-    }
-    const farm = rawFarm["farm"];
-    if (typeof farm !== "string" || farm.trim() === "" || !farm.isWellFormed()) {
-      throw new BridgeError("malformedPayload", "TheFarmer farm requires a valid name");
+    const farm = isRecord(rawFarm) ? rawFarm["farm"] : undefined;
+    if (!isRecord(rawFarm) || typeof farm !== "string" || farm.trim() === "" || !farm.isWellFormed()) {
+      // Without a name neither of its two limits can be shown; the other farms can.
+      pushRow("", "5h", "", undefined);
+      pushRow("", "weekly", "", undefined);
+      continue;
     }
     const encoded = encodeURIComponent(farm);
     const occurrence = (occurrences.get(encoded) ?? 0) + 1;
