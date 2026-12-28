@@ -116,14 +116,14 @@ function isXaiEndpoint(url: string, field: string, isHostAllowed: (host: string)
   try {
     parsed = new URL(url);
   } catch {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   if (parsed.protocol !== "https:") {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   const host = parsed.hostname.toLowerCase();
   if (host === "" || !isHostAllowed(host)) {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   return url;
 }
