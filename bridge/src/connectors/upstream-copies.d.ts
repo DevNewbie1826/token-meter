@@ -32,12 +32,10 @@ export type UpstreamCredential = {
   readonly accessToken?: string;
   readonly expiresAt?: number;
   readonly accountId?: string;
-  readonly projectId?: string;
   readonly email?: string;
   readonly orgId?: string;
   readonly enterpriseUrl?: string;
   readonly apiEndpoint?: string;
-  readonly metadata?: Readonly<Record<string, unknown>>;
 };
 
 export type UpstreamReader = {
