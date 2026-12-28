@@ -202,6 +202,7 @@ final class RefreshSchedulingTests: XCTestCase {
         bridge.onUsageStarted = { offline.fulfill() }
         let button = Task { await model.refresh(providerId: "github-copilot") }
         await fulfillment(of: [offline], timeout: 2)
+        bridge.onUsageStarted = nil
         await button.value
         XCTAssertEqual(model.card(for: "github-copilot")?.error, .transport("offline"))
         XCTAssertEqual(bridge.usageRequests.count, 2)
