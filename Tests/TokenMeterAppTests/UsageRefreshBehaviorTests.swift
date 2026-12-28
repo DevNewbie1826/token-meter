@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 import TokenMeterCore
 @testable import TokenMeterApp
@@ -115,6 +116,58 @@ final class UsageRefreshBehaviorTests: XCTestCase {
 
         XCTAssertEqual(model.card(for: "minimax-code")?.error, .missingCredential)
         XCTAssertEqual(bridge.usageRequests.count, 1, "the missing credential refresh never reaches the bridge")
+    }
+
+    // MARK: - Rows that could not be read
+
+    func testTheCardSaysThatTheUsedUpLimitCouldNotBeReadAndIsNotGreen() async throws {
+        for isMalformed in [true, false] {
+            let bridge = AppTestBridge()
+            bridge.stubLoginOutcome { request in
+                .success(LoginSuccess(
+                    providerId: request.providerId,
+                    completedAtMs: 22,
+                    credential: .staticCredential(kind: .apiKey, secret: "invented")
+                ))
+            }
+            bridge.usageHandler = { request in
+                var usedUp: [String: Any] = [
+                    "id": "weekly", "unit": "percent", "resolvedFraction": 1, "severity": "exhausted",
+                ]
+                if isMalformed { usedUp["resetsAtMs"] = "soon" }
+                let answer: [String: Any] = [
+                    "schemaVersion": "1.3.0", "requestId": request.requestId,
+                    "providerId": request.providerId, "connectorId": request.connectorId,
+                    "accountRef": request.accountRef, "status": "ok",
+                    "completedAtMs": request.requestedAtMs,
+                    "report": [
+                        "productKind": "quota", "sourceKind": "privateApi",
+                        "fetchedAtMs": request.requestedAtMs, "connectorVersion": "test-1",
+                        "windows": [
+                            ["id": "daily", "unit": "percent", "resolvedFraction": 0.25, "severity": "ok"],
+                            usedUp,
+                        ],
+                    ] as [String: Any],
+                ]
+                do {
+                    return try UsageResponseDecoder().decode(
+                        JSONSerialization.data(withJSONObject: answer))
+                } catch {
+                    return .failure(.internalError("invalid test answer"))
+                }
+            }
+            let model = makeModel(bridge: bridge)
+
+            await model.register(
+                providerId: "minimax-code", method: .apiKey, inputs: LoginInputs(apiKey: "k"))
+
+            let card = try XCTUnwrap(model.card(for: "minimax-code"))
+            XCTAssertEqual(card.rows.count, isMalformed ? 1 : 2)
+            let view = MenuPanelView(model: model, openManagement: {}).providerCard(card)
+            XCTAssertEqual(
+                renderedParts(of: view, as: String.self).contains("읽지 못한 한도 1개"), isMalformed)
+            XCTAssertEqual(renderedParts(of: view, as: Color.self).contains(.green), !isMalformed)
+        }
     }
 
     // MARK: - Nil fraction renders no progress bar

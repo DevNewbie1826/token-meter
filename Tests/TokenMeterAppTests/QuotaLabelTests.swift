@@ -221,6 +221,7 @@ final class QuotaLabelTests: XCTestCase {
         XCTAssertTrue(strings.contains("5시간 · Opus"), "name: \(strings.sorted())")
         XCTAssertTrue(strings.contains("42% 사용"), "used share amount: \(strings.sorted())")
         XCTAssertTrue(strings.contains("45분 후 리셋"), "remaining reset time: \(strings.sorted())")
+        XCTAssertFalse(renderedParts(of: QuotaRowView(row: row).body, as: Circle.self).isEmpty, "colour dot")
         let accessibility = try renderedStrings(of: row, accessibility: true)
         XCTAssertTrue(
             accessibility.contains { $0.contains("5시간 · Opus") },

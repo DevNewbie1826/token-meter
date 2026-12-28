@@ -45,7 +45,7 @@ struct MenuPanelView: View {
         .accessibilityIdentifier("token-meter-menu-panel")
     }
 
-    private func providerCard(_ card: ProviderQuotaCard) -> some View {
+    func providerCard(_ card: ProviderQuotaCard) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
