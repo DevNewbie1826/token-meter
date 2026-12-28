@@ -68,12 +68,6 @@ export const opencodeGoConnector = {
   async fetchUsage({ request, fetcher, nowMs, installationIdPath = join(homedir(), "Library", "Application Support", "TokenMeter", "opencode-install-id") }:
     Parameters<ConnectorModule["fetchUsage"]>[0] & { readonly installationIdPath?: string },
   ): Promise<BridgeSuccessResponse> {
-    if (request.providerId !== PROVIDER_ID) {
-      throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
-    }
-    if (request.credential === undefined || request.credential.kind === "none") {
-      throw new BridgeError("missingCredential", "opencode-go usage requires a credential");
-    }
     const installId = installationId(installationIdPath);
     return await withInstallId(installId, () => fetchUpstreamUsage({
       reader: opencodeGoUsageProvider,
