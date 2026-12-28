@@ -305,13 +305,14 @@ describe("githubCopilotConnector", () => {
 
   test("maps 429 with Retry-After to rateLimited", async () => {
     const fetcher = mockFetcher({
+      [`GET ${USER_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { message: "slow down" } },
       [`GET ${QUOTA_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { message: "slow down" } },
     });
     const error = await expectKind(
       () => githubCopilotConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
       "rateLimited",
     );
-    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL, USER_URL]);
     expect(error.retryAfterMs).toBe(30_000);
   });
 

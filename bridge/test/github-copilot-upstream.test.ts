@@ -595,12 +595,25 @@ describe("github-copilot post-switch — preserved deadline", () => {
     }
   });
 
-  test("a quota address that fails for the moment is not replaced by billing", async () => {
-    for (const internal of [429, 503]) {
-      const fetcher = endpointFetch({ internal, billing: 200 });
-      await expectKind(fetchWith(API_KEY_CREDENTIAL, fetcher), internal === 429 ? "rateLimited" : "upstreamError", [STATIC_TOKEN]);
-      expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
+  test("beside a quota address that failed the monthly use is shown, and one limit counts as unread", async () => {
+    for (const internal of [429, 503, new TypeError("fetch failed")]) {
+      const { report } = await fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal, billing: 200 }));
+      expect(report.windows.map(({ id }) => id)).toEqual([PREMIUM, "unread:1"]);
     }
+    const { report } = await fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal: 404, billing: 200 }));
+    expect(report.windows.map(({ id }) => id)).toEqual([PREMIUM]);
+    await expectKind(fetchWith(API_KEY_CREDENTIAL, endpointFetch({ internal: 429, billing: 403 })), "rateLimited", [STATIC_TOKEN]);
+  });
+
+  test("a quota address that never answers leaves billing its time", async () => {
+    const answers = endpointFetch({ internal: 200, billing: 200 });
+    const fetcher: Fetcher = (url, init) => url === QUOTA_URL
+      ? new Promise((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(init.signal?.reason)); })
+      : answers(url, init);
+    const { report } = await githubCopilotConnector.fetchUsage({
+      request: usageRequestFor(API_KEY_CREDENTIAL, { requestedAtMs: NOW_MS, deadlineAtMs: NOW_MS + 400 }), fetcher, nowMs: NOW_MS,
+    });
+    expect(report.windows.map(({ id }) => id)).toEqual([PREMIUM, "unread:1"]);
   });
 
   test("a card without limits names the reason of the address that was asked last", async () => {

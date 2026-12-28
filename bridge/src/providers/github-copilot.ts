@@ -65,13 +65,26 @@ export type GitHubCopilotLoginDeps = {
 
 const ENDPOINT_LABEL = "GitHub Copilot usage";
 
-/** Billing stands in for the quota; it needs the login name, so that lookup belongs to it. */
-function limitCall(url: string): LimitCall {
-  if (url.endsWith("/copilot_internal/user")) return { limit: "quota" };
-  if (!url.endsWith("/user")) return { limit: "billing", insteadOf: "quota" };
-  return {
-    limit: "billing",
-    problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
+/** What one refresh has seen. */
+type Seen = {
+  /** The quota address does not serve this key at all. */
+  unserved: boolean;
+  billing: boolean;
+};
+
+/**
+ * Billing takes the place of a quota address that does not serve the key.
+ * Beside one that only failed, the quota stays a limit that could not be read.
+ * Billing needs the login name, so that lookup belongs to it.
+ */
+function limitCallFor(seen: Seen): (url: string) => LimitCall {
+  return (url) => {
+    if (url.endsWith("/copilot_internal/user")) return { limit: "quota" };
+    if (!url.endsWith("/user")) return { limit: "billing", ...(seen.unserved ? { insteadOf: "quota" } : {}) };
+    return {
+      limit: "billing",
+      problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
+    };
   };
 }
 
@@ -88,15 +101,14 @@ function measuredItems(answer: unknown): Readonly<Record<string, unknown>>[] {
 /**
  * The quota address knows every limit with its reset, so it is asked first,
  * for an API key too. Billing only knows what was used in a month: it is asked
- * for a key that the quota address does not serve, or that has no limit there.
+ * when no limit came, and a silent quota address leaves it half of the time.
  */
-function copilotReader(onBilling: () => void): UpstreamReader {
+function copilotReader(seen: Seen, timeMs: number): UpstreamReader {
   const { id } = githubCopilotUsageProvider;
   return {
     id,
     async fetchUsage(params, context) {
       const { apiKey } = params.credential;
-      let refused = false;
       const quota = await githubCopilotUsageProvider.fetchUsage(
         apiKey === undefined ? params : { ...params, credential: { type: "oauth", accessToken: apiKey } },
         {
@@ -104,15 +116,17 @@ function copilotReader(onBilling: () => void): UpstreamReader {
           fetch: async (target, init) => {
             // The login name is not shown.
             if (!String(target).endsWith("/copilot_internal/user")) return new Response(null, { status: 404 });
-            const response = await context.fetch(target, init);
-            refused = [401, 403, 404].includes(response.status);
+            const response = await context.fetch(target, apiKey === undefined ? init : {
+              ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, timeMs / 2))]),
+            });
+            seen.unserved = [401, 403, 404].includes(response.status);
             return response;
           },
         },
       ).catch(() => null);
       // An unlimited quota is a row without amounts: no limit to show.
       const limits = quota?.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined) ?? [];
-      if (apiKey === undefined || limits.length > 0 || (quota === null && !refused)) return quota && { limits };
+      if (apiKey === undefined || limits.length > 0) return quota && { limits };
 
       let items: ReturnType<typeof measuredItems> = [];
       const billing = await githubCopilotUsageProvider.fetchUsage(params, {
@@ -128,7 +142,7 @@ function copilotReader(onBilling: () => void): UpstreamReader {
         },
       }).catch(() => null);
       if (billing === null) return quota && { limits };
-      onBilling();
+      seen.billing = true;
       // Upstream adds a total of 0 when no item belongs to it.
       const total = items.some(({ sku }) => String(sku).includes("Premium"));
       return {
@@ -170,9 +184,9 @@ export const githubCopilotConnector: ConnectorModule = {
       throw new BridgeError("missingCredential", "github-copilot usage requires a credential");
     }
     const oauth = credential.kind === "oauth" ? oauthRequest(input.request, credential) : undefined;
-    let billing = false;
+    const seen: Seen = { unserved: false, billing: false };
     const response = await fetchUpstreamUsage({
-      reader: copilotReader(() => { billing = true; }),
+      reader: copilotReader(seen, input.request.deadlineAtMs - input.nowMs),
       request: oauth?.request ?? input.request,
       fetcher: input.fetcher,
       nowMs: input.nowMs,
@@ -180,10 +194,10 @@ export const githubCopilotConnector: ConnectorModule = {
       sourceKind: "privateApi",
       endpointLabel: ENDPOINT_LABEL,
       ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
-      limitCall,
+      limitCall: limitCallFor(seen),
     });
     // What was used in a month is not a quota.
-    return billing
+    return seen.billing
       ? { ...response, report: { ...response.report, productKind: "billingUsage", sourceKind: "documentedApi" } }
       : response;
   },
