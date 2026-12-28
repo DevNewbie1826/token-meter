@@ -70,24 +70,6 @@ function videoBucket(): RemainsBucket {
   };
 }
 
-function notInPlanBucket(modelName: string): RemainsBucket {
-  return {
-    model_name: modelName,
-    start_time: INTERVAL_START,
-    end_time: INTERVAL_END,
-    current_interval_total_count: 0,
-    current_interval_usage_count: 0,
-    current_interval_remaining_percent: 100,
-    current_interval_status: 3,
-    weekly_start_time: WEEKLY_START,
-    weekly_end_time: WEEKLY_END,
-    current_weekly_total_count: 0,
-    current_weekly_usage_count: 0,
-    current_weekly_remaining_percent: 100,
-    current_weekly_status: 3,
-  };
-}
-
 function remainsPayload(...buckets: RemainsBucket[]): Record<string, unknown> {
   return { model_remains: buckets, base_resp: { status_code: 0, status_msg: "success" } };
 }
@@ -259,16 +241,6 @@ describe("minimaxCodeConnector", () => {
     expect(error.message).not.toContain(API_KEY);
   });
 
-  test("maps a 200 envelope rejection to authRequired", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${REMAINS_URL}`]: {
-        status: 200,
-        body: { base_resp: { status_code: 1004, status_msg: "login fail: Please carry the API secret key" } },
-      },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("authRequired");
-  });
-
   test("maps 429 to rateLimited with Retry-After milliseconds", async () => {
     const fetcher = mockFetcher({
       [`GET ${REMAINS_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { message: "slow down" } },
@@ -278,31 +250,11 @@ describe("minimaxCodeConnector", () => {
     expect(error.retryAfterMs).toBe(30_000);
   });
 
-  test("maps a non-JSON body or missing envelope to malformedPayload", async () => {
+  test("maps a non-JSON body to malformedPayload", async () => {
     const nonJson = mockFetcher({
       [`GET ${REMAINS_URL}`]: { status: 200 },
     });
     expect((await bridgeErrorFrom(() => runFetch(nonJson))).kind).toBe("malformedPayload");
-
-    const missingEnvelope = mockFetcher({
-      [`GET ${REMAINS_URL}`]: { status: 200, body: { model_remains: [generalBucket()] } },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(missingEnvelope))).kind).toBe("malformedPayload");
-  });
-
-  test("maps zero usable rows to noData", async () => {
-    const empty = mockFetcher({
-      [`GET ${REMAINS_URL}`]: { status: 200, body: remainsPayload() },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("noData");
-
-    const unavailable = mockFetcher({
-      [`GET ${REMAINS_URL}`]: {
-        status: 200,
-        body: remainsPayload(notInPlanBucket("general"), notInPlanBucket("video")),
-      },
-    });
-    expect((await bridgeErrorFrom(() => runFetch(unavailable))).kind).toBe("noData");
   });
 
   test("labels a non-hour interval in minutes", async () => {
@@ -320,15 +272,6 @@ describe("minimaxCodeConnector", () => {
     const response = await runFetch(fetcher);
     expect(response.report.windows.map((window) => window.id)).toEqual(["general:90m", "general:7d"]);
     expect(response.report.windows[0]?.label).toBe("General 90 Minute");
-  });
-
-  test("keeps a not-in-plan bucket out of the reported windows", async () => {
-    const fetcher = mockFetcher({
-      [`GET ${REMAINS_URL}`]: { status: 200, body: remainsPayload(generalBucket(), notInPlanBucket("video")) },
-    });
-    const response = await runFetch(fetcher);
-    expect(response.report.windows.map((window) => window.id)).toEqual(["general:4h", "general:7d"]);
-    expectNoModelFields(response.report);
   });
 });
 

@@ -1,7 +1,7 @@
 /**
- * Post-switch conformance tests for MiniMax Token Plan, built from every
- * answer in bridge/upstream/answers/minimax-token-plan-usage.test.ts.txt and
- * driven through the public connector entry the helper uses.
+ * Post-switch conformance tests for MiniMax Token Plan, covering the
+ * recorded plan answers, status codes, unavailable buckets, partial windows,
+ * refusals and timeouts through the public connector entry.
  *
  * Expectations describe the wire result once the usage reader is the
  * unchanged upstream copy behind the shared adapter. Fields with no bridge
@@ -328,7 +328,7 @@ describe("MiniMax upstream answer conformance", () => {
     });
   });
 
-  test("shows a window without a limit, with nothing used, also without a percentage", async () => {
+  test("shows the status-3 interval window without a percentage as 0% used and without a limit", async () => {
     const fetcher = mockFetcher({
       [`GET ${REMAINS_URL}`]: {
         status: 200,
@@ -341,7 +341,15 @@ describe("MiniMax upstream answer conformance", () => {
       },
     });
     const response = await runFetch(fetcher);
-    expect(response.report.windows.map(({ id, used }) => [id, used])).toEqual([["general:4h", 0], ["general:7d", expect.any(Number)]]);
+    const [interval, weekly] = response.report.windows;
+    expect(interval).toMatchObject({
+      id: "general:4h",
+      used: 0,
+      resolvedFraction: 0,
+      severity: "ok",
+    });
+    expect(interval).not.toHaveProperty("limit");
+    expect(weekly).toMatchObject({ id: "general:7d", used: 22 });
   });
 
   test("tells the person what the service means by 2062", async () => {
