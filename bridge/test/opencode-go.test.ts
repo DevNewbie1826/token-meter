@@ -287,6 +287,7 @@ describe("OpenCode current usage contract", () => {
     expect((await runFetch(fetcher)).report.windows[0]).toMatchObject({
       used: percent, resolvedFraction: percent / 100,
       severity: percent >= 100 ? "exhausted" : percent >= 95 ? "critical" : percent >= 80 ? "warning" : "ok",
+      label: percent === 100 ? "5 Hour limit" : "5 Hour limit (rate-limited)",
     });
   });
 

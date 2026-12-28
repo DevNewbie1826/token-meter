@@ -44,7 +44,7 @@ isolated implementation as parity. `provider-parity.sh` runs all of these:
 | xai-overage | credits HTTP500, real monthly fallback, monthly and on-demand120/100 ->120% |
 | zai-mixed | real key validation, four independent credits/tokens/requests windows at80/79.99/94.99/99.99% |
 | cursor-used | real key validation; used42.5 requests, no capacity or fraction |
-| opencode-12 | actual paste-key auth, raw rolling12%; isolated stable installation metadata |
+| opencode-12 | actual paste-key auth, raw rolling12% with separate rate-limited label; isolated stable installation metadata |
 | nekos | real key validation, five rows0/0/18.39/0/33.55%, native manual refresh |
 
 One scenario can be repeated in a fresh process:

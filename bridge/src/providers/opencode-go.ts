@@ -17,8 +17,8 @@ import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, 
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import { BridgeError } from "../protocol";
 import type { BridgeSuccessResponse } from "../protocol";
+import type { UpstreamReader } from "#upstream/usage";
 import { opencodeGoUsageProvider } from "#upstream/usage/opencode-go";
-import { withInstallId } from "../../upstream/shim";
 
 const PROVIDER_ID = "opencode-go";
 const CONNECTOR_VERSION = "opencode-go-1";
@@ -62,22 +62,42 @@ function installationId(path: string): string {
   }
 }
 
+/**
+ * The service can block a limit before it is used up. Upstream has a status
+ * for that; the app judges a row by its share alone, so the name says it.
+ */
+const reader: UpstreamReader = {
+  id: opencodeGoUsageProvider.id,
+  async fetchUsage(params, context) {
+    const report = await opencodeGoUsageProvider.fetchUsage(params, context);
+    return report && {
+      limits: report.limits.map((limit) => limit.status === "exhausted" && limit.amount.usedFraction !== 1
+        ? { ...limit, label: `${limit.label} (rate-limited)` } : limit),
+    };
+  },
+};
+
 export const opencodeGoConnector = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
   async fetchUsage({ request, fetcher, nowMs, installationIdPath = join(homedir(), "Library", "Application Support", "TokenMeter", "opencode-install-id") }:
     Parameters<ConnectorModule["fetchUsage"]>[0] & { readonly installationIdPath?: string },
   ): Promise<BridgeSuccessResponse> {
-    const installId = installationId(installationIdPath);
-    return await withInstallId(installId, () => fetchUpstreamUsage({
-      reader: opencodeGoUsageProvider,
+    const session = installationId(installationIdPath);
+    return await fetchUpstreamUsage({
+      reader,
       request,
-      fetcher,
+      // The copy knows only an id that is new in each process.
+      fetcher: (url, init) => {
+        const headers = new Headers(init.headers);
+        headers.set("x-opencode-session", session);
+        return fetcher(url, { ...init, headers });
+      },
       nowMs,
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "OpenCode Go usage",
-    }));
+    });
   },
 } satisfies ConnectorModule;
 

@@ -13,7 +13,6 @@
  * catalog lookups carry the exact rules the readers use.
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import * as crypto from "node:crypto";
 import * as os from "node:os";
 import pin from "./pin.json" with { type: "json" };
@@ -34,19 +33,11 @@ export function getAgentDir(): string {
 }
 
 let memoryInstallId: string | undefined;
-const installIdScope = new AsyncLocalStorage<string>();
-
-/**
- * Runs one usage fetch with the caller's persisted non-secret install id in
- * scope. Readers called outside this scope keep the ephemeral process id.
- */
-export function withInstallId<T>(id: string, run: () => T): T {
-  return installIdScope.run(id, run);
-}
 
 /** Upstream install id in process memory only; never read from or written to disk. */
 export function getInstallId(): string {
-  return installIdScope.getStore() ?? (memoryInstallId ??= crypto.randomUUID());
+  memoryInstallId ??= crypto.randomUUID();
+  return memoryInstallId;
 }
 
 // ─── environment / generic helpers ─────────────────────────────────────────
@@ -365,9 +356,9 @@ export const COPILOT_GITHUB_HEADERS = {
 
 export function readCopilotTokenBilling(data: unknown): boolean | undefined {
   if (!isRecord(data)) return undefined;
-  const snapshots = isRecord(data["quota_snapshots"]) ? data["quota_snapshots"] : undefined;
-  const premium = snapshots && isRecord(snapshots["premium_interactions"]) ? snapshots["premium_interactions"] : undefined;
-  const flags = [data["token_based_billing"], premium?.["token_based_billing"]];
+  const snapshots = isRecord(data.quota_snapshots) ? data.quota_snapshots : undefined;
+  const premium = snapshots && isRecord(snapshots.premium_interactions) ? snapshots.premium_interactions : undefined;
+  const flags = [data.token_based_billing, premium?.token_based_billing];
   if (flags.includes(true)) return true;
   return flags.includes(false) ? false : undefined;
 }
