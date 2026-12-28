@@ -436,21 +436,25 @@ extension BridgeClientIntegrationTests {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let helper = directory.appendingPathComponent("helper")
-        try """
-            #!/bin/sh
-            cat > /dev/null
-            echo
-            head -c 536870912 /dev/zero
-            exec sleep 60
-            """.write(to: helper, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
         let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
         let before = peakMemoryBytes()
 
-        let response = await client.fetchUsage(hangingRequest(accountRef: "mine"))
+        // With and without a line break before the zeros.
+        for start in ["echo", ":"] {
+            try """
+                #!/bin/sh
+                cat > /dev/null
+                \(start)
+                head -c 536870912 /dev/zero
+                exec sleep 60
+                """.write(to: helper, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
 
-        guard case .failure(let error) = response else { return XCTFail("expected a failure") }
-        XCTAssertEqual(error.wireCode, "invalidProtocol")
+            let response = await client.fetchUsage(hangingRequest(accountRef: "mine"))
+
+            guard case .failure(let error) = response else { return XCTFail("expected a failure") }
+            XCTAssertEqual(error.wireCode, "invalidProtocol", start)
+        }
         XCTAssertLessThan(peakMemoryBytes() - before, 100 * 1024 * 1024)
     }
 

@@ -384,11 +384,11 @@ public struct BridgeClient: Sendable {
         onRotation: @escaping @Sendable (BridgeCredential) async -> Void
     ) async -> (response: Data, rotation: BridgeCredential?) {
         await Task.detached(priority: .utility) {
-            // One byte more than allowed lets the decoder reject the excess.
-            let limit = UsageResponseDecoder.maximumResponseBytes + 1
             var data = Data()
             var rotation: BridgeCredential?
             for await chunk in Self.chunks(of: handle) {
+                // Too long already, the decoder rejects it: only empty the pipe.
+                if data.count > UsageResponseDecoder.maximumResponseBytes { continue }
                 data.append(chunk)
                 if rotation == nil,
                    let newline = data.firstIndex(of: 0x0A),
@@ -400,8 +400,6 @@ public struct BridgeClient: Sendable {
                     data = Data(data[data.index(after: newline)...])
                     await onRotation(credential)
                 }
-                // Cut only now: the limit is for the answer, not for the line.
-                data = data.prefix(limit)
             }
             return (data, rotation)
         }.value
@@ -412,17 +410,17 @@ public struct BridgeClient: Sendable {
     /// Everything the helper writes to one pipe, until EOF. The read blocks for
     /// as long as the helper is silent, so it stays off Swift's few shared
     /// threads: there, 20 helpers that ignore SIGTERM were ended far too late.
+    /// It reads only when the next chunk is wanted, so nothing piles up.
     private static func chunks(of handle: FileHandle) -> AsyncStream<Data> {
-        AsyncStream { continuation in
-            DispatchQueue(label: "token-meter.bridge.read", qos: .utility).async {
-                while true {
+        let queue = DispatchQueue(label: "token-meter.bridge.read", qos: .utility)
+        return AsyncStream(unfolding: {
+            await withCheckedContinuation { continuation in
+                queue.async {
                     let chunk = handle.availableData
-                    if chunk.isEmpty { break }
-                    continuation.yield(chunk)
+                    continuation.resume(returning: chunk.isEmpty ? nil : chunk)
                 }
-                continuation.finish()
             }
-        }
+        })
     }
 
     private static func readUpTo(handle: FileHandle, limit: Int) async -> Data {
