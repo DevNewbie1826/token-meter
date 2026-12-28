@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,10 +18,14 @@ process.env["PI_CODING_AGENT_DIR"] = agentDir;
 afterAll(() => {
   if (previousAgentDir === undefined) delete process.env["PI_CODING_AGENT_DIR"];
   else process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
+  setSystemTime();
   rmSync(agentDir, { recursive: true, force: true });
 });
 
 const NOW_MS = 1787011200500;
+// The unchanged upstream reader reads Date.now() (for expiry and ttl resets),
+// so pin the wall clock to the request clock the tests assert against.
+setSystemTime(new Date(NOW_MS));
 const ACCESS = "kimi-first-access";
 const REFRESH = "kimi-first-refresh";
 const ACCESS_2 = "kimi-second-access";
@@ -49,29 +53,32 @@ const USAGE_PAYLOAD = {
 
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
-    id: "kimi:7d",
+    // The shared connection keeps the upstream limit id (provider:index).
+    id: "kimi-code:0",
     label: "Weekly Quota",
     unit: "unknown",
     resolvedFraction: 0.4,
     severity: "ok",
     used: 40,
     limit: 100,
+    remaining: 60,
     resetsAtMs: Date.parse(RESET_ISO),
   },
   {
     // 300 time_unit_minute canonicalizes to the 5h burst span; the span
     // window's ttl reset wins over the detail row's reset_at (OMP rule).
-    id: "kimi:5h",
+    id: "kimi-code:1",
     label: "Kimi Code 5h quota",
     unit: "unknown",
     resolvedFraction: 0.9,
     severity: "warning",
     used: 9,
     limit: 10,
+    remaining: 1,
     resetsAtMs: NOW_MS + 5_400_000,
   },
   {
-    id: "kimi:1d",
+    id: "kimi-code:2",
     label: "1d limit",
     unit: "unknown",
     severity: "unknown",
@@ -79,13 +86,14 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     // No span window: row-level reset_in applies and the id falls to default.
-    id: "kimi:default",
+    id: "kimi-code:3",
     label: "Limit #3",
     unit: "unknown",
     resolvedFraction: 1,
     severity: "exhausted",
     used: 2,
     limit: 2,
+    remaining: 0,
     resetsAtMs: NOW_MS + 1_800_000,
   },
 ];
@@ -156,9 +164,9 @@ describe("kimiCodeConnector", () => {
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`GET ${USAGE_URL}`]);
     const headers = new Headers(fetcher.calls[0]?.init.headers);
     expect(headers.get("authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(headers.get("user-agent")).toBe("KimiCLI/17.3.7");
+    expect(headers.get("user-agent")).toBe("KimiCLI/19.8.15");
     expect(headers.get("x-msh-platform")).toBe("kimi_cli");
-    expect(headers.get("x-msh-version")).toBe("17.3.7");
+    expect(headers.get("x-msh-version")).toBe("19.8.15");
     expect(headers.get("x-msh-device-id")).toMatch(/^[0-9a-f]{32}$/);
     expect(headers.get("x-msh-device-model")).not.toBe("");
     expect(headers.get("x-msh-device-name")).not.toBe("");
@@ -249,7 +257,7 @@ describe("kimiCodeConnector", () => {
     expect(error.retryAfterMs).toBe(30_000);
   });
 
-  test("projects authenticated Kimi code 1308 as an exhausted 5h quota window", async () => {
+  test("reports a Kimi HTTP 429 refusal as rateLimited, including code 1308", async () => {
     const resetText = "2026-08-19 18:48:46";
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
@@ -261,25 +269,13 @@ describe("kimiCodeConnector", () => {
       },
     });
 
-    const response = await kimiCodeConnector.fetchUsage({
-      request: usageRequest(),
-      fetcher,
-      nowMs: NOW_MS,
-    });
-
-    expect(response.status).toBe("ok");
-    expect(response.report.windows).toEqual([
-      {
-        id: "kimi:5h",
-        label: "5h limit",
-        unit: "unknown",
-        resolvedFraction: 1,
-        severity: "exhausted",
-        resetsAtMs: new Date(2026, 7, 19, 18, 48, 46).getTime(),
-      },
-    ]);
-    expect(JSON.stringify(response)).not.toContain(ACCESS);
-    expect(JSON.stringify(response)).not.toContain("Usage limit reached");
+    const error = await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
+      "rateLimited",
+    );
+    expect(error.retryAfterMs).toBeUndefined();
+    expect(error.message).not.toContain(ACCESS);
+    expect(error.message).not.toContain("Usage limit reached");
   });
 
   test.each([
@@ -334,11 +330,11 @@ describe("kimiCodeConnector", () => {
     );
   });
 
-  test("maps a payload with no usable rows to noData", async () => {
+  test("maps a payload with no usable rows to malformedPayload", async () => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: {}, limits: [] } } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "noData",
+      "malformedPayload",
     );
   });
 
@@ -749,16 +745,24 @@ describe("kimiCodeAuth", () => {
 });
 
 describe("Kimi amount wire conformance", () => {
-  test("retains a remaining-only row in its independent unknown-unit window", async () => {
-    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 } } } }) });
-    expect(response.report.windows).toEqual([{ id: "kimi:7d", label: "Total quota", unit: "unknown", remaining: 17, severity: "unknown" }]);
+  test("rejects a remaining-only row as malformedPayload", async () => {
+    const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { remaining: 17 } } } });
+    await expectKind(
+      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher }),
+      "malformedPayload",
+    );
   });
   test("retains over-cap amounts with their exact ratio", async () => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { used: 120, limit: 100 } } } }) });
     expect(response.report.windows[0]).toMatchObject({ used: 120, limit: 100, resolvedFraction: 1.2, severity: "exhausted" });
   });
-  test.each([{ used: -1, limit: 100 }, { used: 0, limit: 0 }, { remaining: 101, limit: 100 }])("rejects invalid amounts %j", async usage => {
-    await expect(kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) })).rejects.toMatchObject({ kind: "malformedPayload" });
+  test.each([
+    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "ok", resolvedFraction: 0, limit: 100 }],
+    [{ used: 0, limit: 0 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: 0, limit: 0 }],
+    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "ok", resolvedFraction: 0, limit: 100 }],
+  ] as const)("passes impossible amounts %j through the shared connection", async (usage, expected) => {
+    const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) });
+    expect(response.report.windows).toEqual([expected]);
   });
 });
 
@@ -792,7 +796,8 @@ describe("kimi reader after the switch to the upstream copy", () => {
       connectorVersion: "kimi-code-1",
       windows: [
         {
-          id: "kimi:7d",
+          id: "kimi-code:0",
+          label: "Weekly limit",
           unit: "unknown",
           resolvedFraction: 0.28,
           severity: "ok",
@@ -800,10 +805,10 @@ describe("kimi reader after the switch to the upstream copy", () => {
           limit: 100,
           remaining: 72,
           resetsAtMs: Date.parse(usageReset),
-          windowSeconds: 604800,
         },
         {
-          id: "kimi:5h",
+          id: "kimi-code:1",
+          label: "5h limit",
           unit: "unknown",
           resolvedFraction: 0,
           severity: "ok",
@@ -811,7 +816,6 @@ describe("kimi reader after the switch to the upstream copy", () => {
           limit: 100,
           remaining: 100,
           resetsAtMs: Date.parse(detailReset),
-          windowSeconds: 18000,
         },
       ],
     });
@@ -836,7 +840,8 @@ describe("kimi reader after the switch to the upstream copy", () => {
 
     expect(response.report.windows).toEqual([
       {
-        id: "kimi:5h",
+        id: "kimi-code:0",
+        label: "5h limit",
         unit: "unknown",
         resolvedFraction: 0.6,
         severity: "ok",
@@ -844,7 +849,6 @@ describe("kimi reader after the switch to the upstream copy", () => {
         limit: 100,
         remaining: 40,
         resetsAtMs: Date.parse(windowReset),
-        windowSeconds: 18000,
       },
     ]);
   });
@@ -866,24 +870,24 @@ describe("kimi reader after the switch to the upstream copy", () => {
 
     expect(response.report.windows).toEqual([
       {
-        id: "kimi:7d",
+        id: "kimi-code:0",
+        label: "7d limit",
         unit: "unknown",
         resolvedFraction: 0.5,
         severity: "ok",
         used: 50,
         limit: 100,
         remaining: 50,
-        windowSeconds: 604800,
       },
       {
-        id: "kimi:90m",
+        id: "kimi-code:1",
+        label: "90m limit",
         unit: "unknown",
         resolvedFraction: 0.5,
         severity: "ok",
         used: 50,
         limit: 100,
         remaining: 50,
-        windowSeconds: 5400,
       },
     ]);
   });
@@ -903,14 +907,14 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(Object.keys(response.report).sort()).toEqual(["connectorVersion", "fetchedAtMs", "productKind", "sourceKind", "windows"]);
     expect(response.report.windows).toEqual([
       {
-        id: "kimi:7d",
+        id: "kimi-code:0",
+        label: "Weekly limit",
         unit: "unknown",
         resolvedFraction: 0.28,
         severity: "ok",
         used: 28,
         limit: 100,
         remaining: 72,
-        windowSeconds: 604800,
       },
     ]);
     expect(JSON.stringify(response)).not.toContain(ACCESS);
@@ -936,17 +940,17 @@ describe("kimi reader after the switch to the upstream copy", () => {
     const total = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: totalFetcher, nowMs: NOW_MS });
     expect(total.report.windows).toEqual([
       {
-        id: "kimi:7d",
+        id: "kimi-code:0",
+        label: "Weekly limit",
         unit: "unknown",
         resolvedFraction: 0.28,
         severity: "ok",
         used: 28,
         limit: 100,
         remaining: 72,
-        windowSeconds: 604800,
       },
       {
-        id: "kimi:30d",
+        id: "kimi-code:1",
         label: "Total quota",
         unit: "unknown",
         resolvedFraction: 0.2,
@@ -955,7 +959,6 @@ describe("kimi reader after the switch to the upstream copy", () => {
         limit: 500,
         remaining: 400,
         resetsAtMs: Date.parse(reset),
-        windowSeconds: 2592000,
       },
     ]);
 
@@ -968,14 +971,14 @@ describe("kimi reader after the switch to the upstream copy", () => {
     const empty = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS });
     expect(empty.report.windows).toEqual([
       {
-        id: "kimi:7d",
+        id: "kimi-code:0",
+        label: "Weekly limit",
         unit: "unknown",
         resolvedFraction: 0,
         severity: "ok",
         used: 0,
         limit: 100,
         remaining: 100,
-        windowSeconds: 604800,
       },
     ]);
   });
@@ -1004,7 +1007,8 @@ describe("kimi reader after the switch to the upstream copy", () => {
 
     expect(response.report.windows).toEqual([
       {
-        id: "kimi:5h",
+        id: "kimi-code:0",
+        label: "5h limit",
         unit: "unknown",
         resolvedFraction: 1,
         severity: "exhausted",
@@ -1012,10 +1016,9 @@ describe("kimi reader after the switch to the upstream copy", () => {
         limit: 100,
         remaining: 0,
         resetsAtMs: Date.parse("2026-09-22T12:22:15.593402Z"),
-        windowSeconds: 18000,
       },
       {
-        id: "kimi:limit_month_total",
+        id: "kimi-code:1",
         label: "Monthly total",
         unit: "percent",
         resolvedFraction: 0.0795,
@@ -1026,7 +1029,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
         resetsAtMs: Date.parse(monthlyReset),
       },
       {
-        id: "kimi:limit_month_code",
+        id: "kimi-code:2",
         label: "Monthly code",
         unit: "percent",
         resolvedFraction: 0,
@@ -1039,11 +1042,11 @@ describe("kimi reader after the switch to the upstream copy", () => {
     ]);
   });
 
-  test("upstream answer 7: treats an empty plan as noData and garbled usage as malformedPayload", async () => {
+  test("upstream answer 7: reports an empty plan and garbled usage as malformedPayload", async () => {
     const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),
-      "noData",
+      "malformedPayload",
     );
     const garbledFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage: "garbled" } } });
     await expectKind(
@@ -1078,14 +1081,14 @@ describe("kimi reader after the switch to the upstream copy", () => {
       expect(response.providerId).toBe("kimi-code");
       expect(response.report.windows).toEqual([
         {
-          id: "kimi:7d",
+          id: "kimi-code:0",
+          label: "Weekly limit",
           unit: "unknown",
           resolvedFraction: 0.28,
           severity: "ok",
           used: 28,
           limit: 100,
           remaining: 72,
-          windowSeconds: 604800,
         },
       ]);
     }
@@ -1158,7 +1161,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     }
   });
 
-  test("skips an unreadable limit without showing zero and keeps a healthy sibling", async () => {
+  test("leaves an unreadable limit without a fraction and keeps a healthy sibling", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
         status: 200,
@@ -1176,24 +1179,39 @@ describe("kimi reader after the switch to the upstream copy", () => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
     expect(response.report.windows).toEqual([
       {
-        id: "kimi:5h",
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        severity: "unknown",
+        used: 5,
+        limit: 0,
+      },
+      {
+        id: "kimi-code:1",
+        label: "5h limit",
         unit: "unknown",
         resolvedFraction: 0.5,
         severity: "ok",
         used: 1,
         limit: 2,
         remaining: 1,
-        windowSeconds: 18000,
       },
     ]);
 
     const unreadableFetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { usage: { used: 5, limit: 0 } } },
     });
-    await expectKind(
-      () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: unreadableFetcher, nowMs: NOW_MS }),
-      "noData",
-    );
+    const unreadable = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: unreadableFetcher, nowMs: NOW_MS });
+    expect(unreadable.report.windows).toEqual([
+      {
+        id: "kimi-code:0",
+        label: "Weekly limit",
+        unit: "unknown",
+        severity: "unknown",
+        used: 5,
+        limit: 0,
+      },
+    ]);
   });
 
   test("keeps typed errors when the upstream reader turns failures into null", async () => {

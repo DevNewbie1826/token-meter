@@ -1,16 +1,12 @@
 /**
- * Kimi Code provider module (device-flow auth + usage connector),
- * hand-ported from the pinned oh-my-pi checkout @ 8500092296621a6826b7136e840f8a59ea338958:
+ * Kimi Code provider module: device-flow login and token refresh stay ours
+ * (hand-ported from the pinned oh-my-pi checkout @
+ * 8500092296621a6826b7136e840f8a59ea338958, packages/ai/src/registry/oauth/
+ * kimi.ts), while the quota reader is the unchanged upstream copy at
+ * bridge/upstream/copies/packages/ai/src/usage/kimi.ts, called through the one
+ * shared connection in src/connectors/upstream.ts.
  *
- * - packages/ai/src/registry/oauth/kimi.ts  (device authorization grant, token
- *   refresh, JWT account-id parsing, X-Msh-* install headers)
- * - packages/ai/src/usage/kimi.ts           (usage fetch + normalization)
- * - packages/ai/src/usage/shared.ts         (usageStatus bands, parseIsoTimestamp)
- * - packages/ai/src/usage/minimax-code.ts   (the intervalWindowId convention
- *   kimi's canonicalWindowId mirrors)
- *
- * Kept from the OMP sources (same endpoints, client id, request bodies and
- * normalization boundaries):
+ * Kept from the OMP sources for login and refresh:
  * - Auth: RFC 8628 device flow against https://auth.kimi.com/api/oauth/
  *   device_authorization + /token with client id
  *   17e5f671-d194-4dfb-9706-5516cb48c098 (verbatim), form-urlencoded bodies,
@@ -22,44 +18,15 @@
  * - Refresh: POST /api/oauth/token with grant_type=refresh_token +
  *   refresh_token + client_id, refresh_token falling back to the previous one,
  *   access_token/expires_in required.
- * - Usage: GET https://api.kimi.com/coding/v1/usages with
- *   Authorization: Bearer <access> plus the X-Msh-* headers. The aggregate
- *   `usage` row becomes the canonical "7d" window; each `limits[]` row keeps
- *   its span canonicalized via duration/timeUnit (minute-multiples of whole
- *   hours collapse to Nh, whole days to Nd, else Nm, no duration -> default),
- *   with row-level reset times injected when the span window lacks one. Unit
- *   stays "unknown" (OMP never learns a unit for Kimi quotas); fractions are
- *   only ever exact used/limit, never invented; severity is translated to
- *   TokenMeter's protocol-wide fraction bands so Swift can enforce
- *   fraction/severity consistency.
  *
- * Deviations from the OMP sources (with reasons):
- * - OMP resolves the auth host and usage base URL from
- *   KIMI_CODE_OAUTH_HOST/KIMI_OAUTH_HOST and KIMI_CODE_BASE_URL; the bridge
- *   request carries no base URL and bridge providers own fixed endpoints, so
- *   both are pinned to https://auth.kimi.com / https://api.kimi.com/coding/v1.
- * - A successful rotation is never dropped: when the retried usage work
- *   fails after rotating (pre-flight or mid-flow 401), the failure carries
- *   refreshedCredential on the error envelope so the caller persists the
- *   rotated bundle before surfacing the error.
- * - OMP's null-report outcomes become typed BridgeErrors: HTTP failures map
- *   through callProviderHttp (401 -> authRequired, 429 -> rateLimited, ...),
- *   a non-object body -> malformedPayload, no usable rows -> noData. OMP's
- *   expired-token skip probe is replaced by the bridge rotation contract:
- *   rotate before the first call when expiresAtMs is missing/within 60s (and
- *   refresh material exists), rotate once and retry once on a mid-flow 401.
- * - OMP UsageLimit scope/metadata/raw are dropped. Remaining-only amounts are
- *   preserved without inventing a denominator; window ids keep OMP's
- *   canonical span id ("kimi:7d", "kimi:5h", ...) instead of OMP's
- *   provider:index limit ids, which exist only for OMP's storage layer.
- * - OMP's non-oauth supports() gate becomes invalidRequest (the wire layer
- *   already selected this connector by providerId).
- * - The OMP agent dir resolver (XDG variants, profiles) is reduced to the
- *   PI_CODING_AGENT_DIR override plus the ~/.omp/agent default for the
- *   kimi-device-id install file; persistence stays best-effort with a
- *   per-process ephemeral fallback.
- * - Rotation computes expiresAtMs from the fetch's nowMs (deterministic for
- *   the bridge) instead of Date.now() at parse time.
+ * Usage: the upstream copy owns the request, headers and normalization. The
+ * shared connection pins the usage base URL to https://api.kimi.com/coding/v1
+ * (so KIMI_CODE_BASE_URL cannot redirect the bearer), passes the credential
+ * account id and maps upstream failures to typed BridgeErrors. Rotation stays
+ * ours: rotate before the first call when expiresAtMs is missing/within 60s
+ * (and refresh material exists), rotate once and retry once on a mid-flow
+ * 401, and return the rotated bundle on success or failure so a renewed token
+ * is never dropped.
  */
 
 import type { ProviderDefinition } from "./definition";
@@ -70,43 +37,34 @@ import * as path from "node:path";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, runDeviceAuthorizationFlow } from "../auth/device";
 import type { FetchLike } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
+import { fetchUpstreamUsage } from "../connectors/upstream";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
+import { BridgeError, PROTOCOL_VERSION, isRecord } from "../protocol";
 import type {
   BridgeCredential,
   BridgeRequest,
   BridgeSuccessResponse,
   OAuthCredential,
-  UsageReport,
-  UsageWindow,
 } from "../protocol";
+import { kimiUsageProvider } from "#upstream/usage/kimi";
 
 const PROVIDER_ID = "kimi-code";
 const CONNECTOR_VERSION = "kimi-code-1";
 
 /** Fixed Kimi Code OAuth client id, verbatim from OMP registry/oauth/kimi.ts @ 8500092. */
 const CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098";
-/** OMP packages/ai/package.json version @ 8500092 (KimiCLI UA + X-Msh-Version). */
+/** OMP packages/ai/package.json version @ 8500092 (login/refresh KimiCLI UA + X-Msh-Version). */
 const KIMI_CLI_VERSION = "17.3.7";
 const DEVICE_AUTHORIZATION_URL = "https://auth.kimi.com/api/oauth/device_authorization";
 const TOKEN_URL = "https://auth.kimi.com/api/oauth/token";
+/** Allowed usage base URL (the projection appends "usages"). */
 const DEFAULT_BASE_URL = "https://api.kimi.com/coding/v1";
-/** OMP normalizeBaseUrl + buildUsageUrl for the default base. */
-const USAGE_URL = `${DEFAULT_BASE_URL.replace(/\/+$/, "")}/usages`;
-const KIMI_QUOTA_EXHAUSTED_CODE = "1308";
-const KIMI_FIVE_HOUR_EXHAUSTED_MESSAGE =
-  /^Usage limit reached for 5 hour\. Your limit will reset at (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
-
 /** OMP OAUTH_EXPIRY_SKEW_MS: mint absolute expiries five minutes early. */
 const OAUTH_EXPIRY_SKEW_MS = 5 * 60 * 1000;
 /** Bridge wire contract: pre-rotate when expiry is missing or within 60s. */
 const ROTATION_THRESHOLD_MS = 60 * 1000;
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
 
 // ---------------------------------------------------------------------------
 // Kimi install headers (OMP registry/oauth/kimi.ts getKimiCommonHeaders)
@@ -227,241 +185,8 @@ function parseJwtAccountId(accessToken: string): string | undefined {
   }
 }
 
-/** OMP toNumber (pi-catalog/utils): finite numbers and numeric strings. */
-function toNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
 // ---------------------------------------------------------------------------
-// Usage normalization (OMP usage/kimi.ts + usage/shared.ts)
-// ---------------------------------------------------------------------------
-
-/** OMP usage/shared.ts parseIsoTimestamp. */
-function parseIsoTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "string" || value === "") {
-    return undefined;
-  }
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/** OMP usage/kimi.ts parseResetTime: absolute keys first, then seconds keys. */
-function parseResetTime(data: Record<string, unknown>, nowMs: number): number | undefined {
-  const timeKeys = ["reset_at", "resetAt", "reset_time", "resetTime"] as const;
-  for (const key of timeKeys) {
-    const value = data[key];
-    if (typeof value === "string" && value.trim() !== "") {
-      const parsed = parseIsoTimestamp(value);
-      if (parsed !== undefined) {
-        return parsed;
-      }
-    }
-    if (typeof value === "number" && Number.isFinite(value)) {
-      return value > 1_000_000_000_000 ? value : value * 1000;
-    }
-  }
-
-  const secondsKeys = ["reset_in", "resetIn", "ttl", "window"] as const;
-  for (const key of secondsKeys) {
-    const seconds = toNumber(data[key]);
-    if (seconds !== undefined) {
-      return nowMs + seconds * 1000;
-    }
-  }
-
-  return undefined;
-}
-
-/** OMP formatDurationLabel. */
-function formatDurationLabel(duration: number, timeUnit: string): string | undefined {
-  const upper = timeUnit.toUpperCase();
-  if (upper.includes("MINUTE")) {
-    if (duration >= 60 && duration % 60 === 0) return `${duration / 60}h limit`;
-    return `${duration}m limit`;
-  }
-  if (upper.includes("HOUR")) return `${duration}h limit`;
-  if (upper.includes("DAY")) return `${duration}d limit`;
-  if (upper.includes("SECOND")) return `${duration}s limit`;
-  return undefined;
-}
-
-/** OMP buildWindow durationMs computation (minute/hour/day/week/second). */
-function durationToMs(duration: number | undefined, timeUnit: string): number | undefined {
-  if (duration === undefined) {
-    return undefined;
-  }
-  const upper = timeUnit.toUpperCase();
-  if (upper.includes("MINUTE")) return duration * MINUTE_MS;
-  if (upper.includes("HOUR")) return duration * HOUR_MS;
-  if (upper.includes("DAY")) return duration * DAY_MS;
-  if (upper.includes("WEEK")) return duration * 7 * DAY_MS;
-  if (upper.includes("SECOND")) return duration * 1000;
-  return undefined;
-}
-
-/** OMP canonicalWindowId: whole days -> Nd, whole hours -> Nh, else Nm/default. */
-function canonicalWindowId(durationMs: number): string {
-  if (durationMs > 0 && durationMs % DAY_MS === 0) return `${durationMs / DAY_MS}d`;
-  if (durationMs > 0 && durationMs % HOUR_MS === 0) return `${durationMs / HOUR_MS}h`;
-  const minutes = Math.round(durationMs / MINUTE_MS);
-  return minutes > 0 ? `${minutes}m` : "default";
-}
-
-/** One OMP-normalized usage row (OMP KimiUsageRow minus window durationMs). */
-type KimiUsageRow = {
-  readonly label: string;
-  readonly used?: number;
-  readonly limit?: number;
-  readonly remaining?: number;
-  readonly resetsAtMs?: number;
-};
-
-/** OMP KimiUsageRow.window reduced to the fields the bridge window needs. */
-type KimiUsageWindow = {
-  readonly id: string;
-  readonly resetsAtMs?: number;
-};
-
-/** OMP buildUsageRow: used (or limit - remaining), limit, label, reset time. */
-function buildUsageRow(data: Record<string, unknown>, defaultLabel: string, nowMs: number): KimiUsageRow | undefined {
-  const limit = toNumber(data["limit"]);
-  let used = toNumber(data["used"]);
-  const remaining = toNumber(data["remaining"]);
-  if ((used !== undefined && used < 0) || (limit !== undefined && limit <= 0)
-    || (remaining !== undefined && (remaining < 0 || (limit !== undefined && remaining > limit)))) {
-    throw new BridgeError("malformedPayload", "Kimi usage contains invalid quota amounts");
-  }
-  if (used === undefined && remaining !== undefined && limit !== undefined) {
-    used = limit - remaining;
-  }
-  if (used === undefined && limit === undefined && remaining === undefined) {
-    return undefined;
-  }
-  const resetsAtMs = parseResetTime(data, nowMs);
-  const name = typeof data["name"] === "string" && data["name"] !== "" ? data["name"] : undefined;
-  const title = typeof data["title"] === "string" && data["title"] !== "" ? data["title"] : undefined;
-  return {
-    label: name ?? title ?? defaultLabel,
-    ...(used !== undefined ? { used } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(remaining !== undefined && limit === undefined ? { remaining } : {}),
-    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-  };
-}
-
-/** OMP buildWindow: undefined when the span carries no duration/label/reset. */
-function buildLimitWindow(windowData: Record<string, unknown>, nowMs: number): KimiUsageWindow | undefined {
-  const duration = toNumber(windowData["duration"]);
-  const timeUnit = typeof windowData["timeUnit"] === "string" ? windowData["timeUnit"] : "";
-  const label = duration !== undefined && timeUnit !== "" ? formatDurationLabel(duration, timeUnit) : undefined;
-  const resetsAtMs = parseResetTime(windowData, nowMs);
-  if (duration === undefined && label === undefined && resetsAtMs === undefined) {
-    return undefined;
-  }
-  const durationMs = durationToMs(duration, timeUnit);
-  return {
-    id: durationMs !== undefined ? canonicalWindowId(durationMs) : "default",
-    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-  };
-}
-
-/**
- * OMP limits[] label chain: item.name/title/scope, detail.name/title, the
- * duration-derived label, then `Limit #N`.
- */
-function limitRowLabel(
-  item: Record<string, unknown>,
-  detail: Record<string, unknown>,
-  windowData: Record<string, unknown>,
-  index: number,
-): string {
-  const candidates = [item["name"], item["title"], item["scope"], detail["name"], detail["title"]];
-  for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate !== "") {
-      return candidate;
-    }
-  }
-  const durationLabel = formatDurationLabel(toNumber(windowData["duration"]) ?? 0, String(windowData["timeUnit"] || ""));
-  if (durationLabel !== undefined) {
-    return durationLabel;
-  }
-  return `Limit #${index + 1}`;
-}
-
-/**
- * One bridge UsageWindow per OMP-normalized limit: id keeps OMP's canonical
- * span id, the fraction is exact used/limit (including over-cap usage) and
- * severity follows TokenMeter's protocol-wide fraction bands.
- */
-function toUsageWindow(row: KimiUsageRow, window: KimiUsageWindow | undefined): UsageWindow {
-  const resetsAtMs = window !== undefined ? (window.resetsAtMs ?? row.resetsAtMs) : row.resetsAtMs;
-  let resolvedFraction: number | undefined;
-  if (row.used !== undefined && row.limit !== undefined && row.limit > 0) {
-    resolvedFraction = row.used / row.limit;
-    if (!Number.isFinite(resolvedFraction)) {
-      throw new BridgeError("malformedPayload", "Kimi usage ratio is not finite");
-    }
-  }
-  return {
-    id: `kimi:${window?.id ?? "default"}`,
-    label: row.label,
-    unit: "unknown",
-    ...(resolvedFraction !== undefined ? { resolvedFraction } : {}),
-    severity: severityForFraction(resolvedFraction),
-    ...(row.used !== undefined ? { used: row.used } : {}),
-    ...(row.limit !== undefined ? { limit: row.limit } : {}),
-    ...(row.remaining !== undefined ? { remaining: row.remaining } : {}),
-    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
-  };
-}
-
-/** OMP parseUsagePayload: aggregate `usage` row + canonicalized `limits` spans. */
-function windowsFromPayload(payload: unknown, nowMs: number): UsageWindow[] {
-  if (!isRecord(payload)) {
-    throw new BridgeError("malformedPayload", "Kimi usage endpoint returned a non-object body");
-  }
-  const windows: UsageWindow[] = [];
-
-  const usage = payload["usage"];
-  if (isRecord(usage)) {
-    const row = buildUsageRow(usage, "Total quota", nowMs);
-    if (row !== undefined) {
-      // Kimi Code's aggregate quota resets weekly but the payload carries only
-      // a reset time and no duration, so the canonical weekly window is
-      // attached explicitly (OMP parseUsagePayload).
-      windows.push(toUsageWindow(row, { id: "7d", ...(row.resetsAtMs !== undefined ? { resetsAtMs: row.resetsAtMs } : {}) }));
-    }
-  }
-
-  const limits = payload["limits"];
-  if (Array.isArray(limits)) {
-    limits.forEach((item, index) => {
-      if (!isRecord(item)) {
-        return;
-      }
-      const detail = isRecord(item["detail"]) ? item["detail"] : item;
-      const windowData = isRecord(item["window"]) ? item["window"] : {};
-      const row = buildUsageRow(detail, limitRowLabel(item, detail, windowData, index), nowMs);
-      if (row !== undefined) {
-        windows.push(toUsageWindow(row, buildLimitWindow(windowData, nowMs)));
-      }
-    });
-  }
-
-  return windows;
-}
-
-// ---------------------------------------------------------------------------
-// Usage connector (OMP usage/kimi.ts fetchUsage)
+// Usage connector (unchanged upstream reader through the shared connection)
 // ---------------------------------------------------------------------------
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
@@ -478,110 +203,6 @@ function needsPreRotation(oauth: OAuthCredential["oauth"], nowMs: number): boole
   return (
     (oauth.expiresAtMs === undefined || oauth.expiresAtMs <= nowMs + ROTATION_THRESHOLD_MS) &&
     hasRefreshMaterial(oauth)
-  );
-}
-
-/** GET the usages endpoint with Bearer access (OMP fetchUsage call shape). */
-type KimiUsageFetchResult =
-  | { readonly kind: "payload"; readonly payload: unknown }
-  | { readonly kind: "quotaWindow"; readonly window: UsageWindow };
-
-async function fetchKimiUsageBody(
-  accessToken: string,
-  fetcher: Fetcher,
-  signal: AbortSignal,
-): Promise<KimiUsageFetchResult> {
-  const response = await callProviderHttp({
-    call: {
-      url: USAGE_URL,
-      method: "GET",
-      headers: {
-        ...getKimiCommonHeaders(),
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-    fetcher,
-    signal,
-    endpointLabel: "Kimi usage endpoint",
-    acceptedStatuses: [429],
-    extraSecrets: [accessToken],
-  });
-  if (response.status !== 429) {
-    return { kind: "payload", payload: await response.json() };
-  }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw kimiRateLimited(response.headers);
-  }
-  const exhaustedWindow = kimiExhaustedWindow(payload);
-  if (exhaustedWindow === undefined) {
-    throw kimiRateLimited(response.headers);
-  }
-  return { kind: "quotaWindow", window: exhaustedWindow };
-}
-
-function kimiExhaustedWindow(payload: unknown): UsageWindow | undefined {
-  if (!isRecord(payload) || payload["code"] !== KIMI_QUOTA_EXHAUSTED_CODE) {
-    return undefined;
-  }
-  const message = payload["message"];
-  if (typeof message !== "string") return undefined;
-  const match = KIMI_FIVE_HOUR_EXHAUSTED_MESSAGE.exec(message);
-  if (match === null) return undefined;
-  const resetsAtMs = localDateTimeMs(match.slice(1));
-  if (resetsAtMs === undefined) return undefined;
-  return {
-    id: "kimi:5h",
-    label: "5h limit",
-    unit: "unknown",
-    resolvedFraction: 1,
-    severity: "exhausted",
-    resetsAtMs,
-  };
-}
-
-function localDateTimeMs(parts: readonly string[]): number | undefined {
-  if (parts.length !== 6) return undefined;
-  const values = parts.map(Number);
-  if (values.some(value => !Number.isInteger(value))) return undefined;
-  const [year, month, day, hour, minute, second] = values;
-  if (
-    year === undefined
-    || month === undefined
-    || day === undefined
-    || hour === undefined
-    || minute === undefined
-    || second === undefined
-  ) {
-    return undefined;
-  }
-  const date = new Date(year, month - 1, day, hour, minute, second);
-  if (
-    date.getFullYear() !== year
-    || date.getMonth() !== month - 1
-    || date.getDate() !== day
-    || date.getHours() !== hour
-    || date.getMinutes() !== minute
-    || date.getSeconds() !== second
-  ) {
-    return undefined;
-  }
-  return date.getTime();
-}
-
-function kimiRateLimited(headers: Headers): BridgeError {
-  const rawRetryAfter = headers.get("retry-after");
-  const seconds = rawRetryAfter === null ? Number.NaN : Number(rawRetryAfter);
-  const retryAfterMs = Number.isFinite(seconds) && seconds >= 0
-    ? Math.round(seconds * 1000)
-    : undefined;
-  return new BridgeError(
-    "rateLimited",
-    "Kimi usage endpoint returned HTTP 429",
-    { retryAfterMs },
   );
 }
 
@@ -659,6 +280,28 @@ async function exchangeKimiToken(input: {
 
 const rotateKimiToken = durableRotation(exchangeKimiToken);
 
+async function readKimiUsage(input: {
+  readonly credential: BridgeCredential;
+  readonly request: BridgeRequest;
+  readonly fetcher: Fetcher;
+  readonly nowMs: number;
+}): Promise<BridgeSuccessResponse> {
+  const accountId = input.credential.kind === "oauth"
+    ? input.credential.oauth.identity?.["accountId"]
+    : undefined;
+  return await fetchUpstreamUsage({
+    reader: kimiUsageProvider,
+    request: { ...input.request, credential: input.credential },
+    fetcher: input.fetcher,
+    nowMs: input.nowMs,
+    connectorVersion: CONNECTOR_VERSION,
+    sourceKind: "firstPartyApi",
+    endpointLabel: "Kimi usage endpoint",
+    baseUrl: DEFAULT_BASE_URL,
+    ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
+  });
+}
+
 export const kimiCodeConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
@@ -680,6 +323,8 @@ export const kimiCodeConnector: ConnectorModule = {
     const signal = requestDeadlineSignal(request, nowMs);
     let active: BridgeCredential = credential;
     let refreshedCredential: BridgeCredential | undefined;
+    const withRefreshed = (response: BridgeSuccessResponse): BridgeSuccessResponse =>
+      refreshedCredential === undefined ? response : { ...response, refreshedCredential };
 
     try {
       if (active.kind === "oauth" && needsPreRotation(active.oauth, nowMs)) {
@@ -687,9 +332,8 @@ export const kimiCodeConnector: ConnectorModule = {
         refreshedCredential = active;
       }
 
-      let usageResult: KimiUsageFetchResult;
       try {
-        usageResult = await fetchKimiUsageBody(active.secret, fetcher, signal);
+        return withRefreshed(await readKimiUsage({ credential: active, request, fetcher, nowMs }));
       } catch (error) {
         const retryWithRotation =
           active.kind === "oauth"
@@ -706,34 +350,8 @@ export const kimiCodeConnector: ConnectorModule = {
         // 401 mid-flow: rotate once, retry the usage call once.
         active = await rotateKimiToken({ credential: active, fetcher, signal, nowMs });
         refreshedCredential = active;
-        usageResult = await fetchKimiUsageBody(active.secret, fetcher, signal);
+        return withRefreshed(await readKimiUsage({ credential: active, request, fetcher, nowMs }));
       }
-
-      const windows = usageResult.kind === "quotaWindow"
-        ? [usageResult.window]
-        : windowsFromPayload(usageResult.payload, nowMs);
-      if (windows.length === 0) {
-        throw new BridgeError("noData", "Kimi usage response contained no usable quota rows");
-      }
-
-      const report: UsageReport = {
-        productKind: "quota",
-        sourceKind: "firstPartyApi",
-        fetchedAtMs: nowMs,
-        connectorVersion: CONNECTOR_VERSION,
-        windows,
-      };
-      return {
-        schemaVersion: PROTOCOL_VERSION,
-        requestId: request.requestId,
-        providerId: request.providerId,
-        connectorId: request.connectorId,
-        accountRef: request.accountRef,
-        status: "ok",
-        completedAtMs: nowMs,
-        report,
-        ...(refreshedCredential !== undefined ? { refreshedCredential } : {}),
-      };
     } catch (error) {
       // Rotation durability: Kimi's refresh grant burns the old refresh
       // token, so a rotated bundle must reach the caller even when the
@@ -788,6 +406,44 @@ function withKimiHeaders(fetcher: Fetcher): FetchLike {
   };
 }
 
+/** Validates a pasted API key through the same upstream reader as usage. */
+async function validateKimiApiKey(
+  apiKey: string,
+  fetcher: Fetcher,
+  signal: AbortSignal,
+  nowMs: number,
+): Promise<void> {
+  if (signal.aborted) {
+    throw cancelled();
+  }
+  const abortReason = (): unknown => signal.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" });
+  const guarded: Fetcher = (url, init) => {
+    if (signal.aborted) {
+      return Promise.reject(abortReason());
+    }
+    const abort = Promise.withResolvers<never>();
+    const onAbort = (): void => abort.reject(abortReason());
+    signal.addEventListener("abort", onAbort, { once: true });
+    const combined = init.signal == null ? signal : AbortSignal.any([init.signal, signal]);
+    return Promise.race([
+      fetcher(url, { ...init, signal: combined }),
+      abort.promise,
+    ]).finally(() => signal.removeEventListener("abort", onAbort));
+  };
+  const request: BridgeRequest = {
+    schemaVersion: PROTOCOL_VERSION,
+    requestId: crypto.randomUUID(),
+    operation: "fetchUsage",
+    providerId: PROVIDER_ID,
+    connectorId: PROVIDER_ID,
+    accountRef: "login-validation",
+    requestedAtMs: nowMs,
+    deadlineAtMs: nowMs + 60_000,
+    credential: { kind: "apiKey", secret: apiKey },
+  };
+  await readKimiUsage({ credential: { kind: "apiKey", secret: apiKey }, request, fetcher: guarded, nowMs });
+}
+
 export type KimiCodeLoginDeps = {
   readonly fetcher?: Fetcher;
   /** Injectable clock; forwarded to the device-flow engine for deterministic expiry. */
@@ -832,7 +488,7 @@ export async function loginKimiCode(
     if (apiKey === "") {
       throw new BridgeError("missingCredential", "Kimi Code API key is required");
     }
-    await fetchKimiUsageBody(apiKey, deps.fetcher ?? platformFetch, signal);
+    await validateKimiApiKey(apiKey, deps.fetcher ?? platformFetch, signal, deps.now?.() ?? Date.now());
     return {
       credential: { kind: "apiKey", secret: apiKey },
       accountLabel: "Kimi Code API key",
