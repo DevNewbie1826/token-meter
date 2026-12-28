@@ -37,15 +37,11 @@ APP_NAME="$(basename "$NEW_BUNDLE")"
 swap_init
 assert_installed_app_not_running
 swap_log "installing $NEW_BUNDLE into $APP_FOLDER (data folder: $DATA_DIR)"
-recover_interrupted
-if [[ "$RECOVERED_ANY" -eq 1 ]]; then
-  swap_log "recovered an interrupted earlier operation before installing"
-fi
+stop_after_interrupted_run
 
 DATA_BEFORE="$(fingerprint_data_dir)"
 
 # Stage and verify the new bundle before moving the installed app.
-rm -rf "${STAGE_ROOT:?}"
 mkdir -p "$STAGE_ROOT"
 copy_bundle "$NEW_BUNDLE" "$STAGE_ROOT/$APP_NAME"
 if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
@@ -54,22 +50,16 @@ if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
 fi
 
 if [[ -d "$CURRENT_APP" ]]; then
-  rm -rf "${SWAP_OLD_ROOT:?}"
   mkdir -p "$SWAP_OLD_ROOT"
-  release_info "$CURRENT_APP" > "$SWAP_OLD_ROOT/release.txt"
-  write_state install backing_up_current
   mv "$CURRENT_APP" "$SWAP_OLD_APP"
 fi
 
-write_state install installing_new
 mv "$STAGE_ROOT/$APP_NAME" "$CURRENT_APP"
 rm -rf "${STAGE_ROOT:?}"
 
 if [[ -d "$SWAP_OLD_APP" ]]; then
-  write_state install rotating_backup
-  rotate_swap_old_into_backup
+  keep_displaced_app
 fi
-rm -f "${STATE_FILE:?}"
 
 verify_bundle_integrity "$CURRENT_APP"
 assert_data_unchanged "$DATA_BEFORE"
