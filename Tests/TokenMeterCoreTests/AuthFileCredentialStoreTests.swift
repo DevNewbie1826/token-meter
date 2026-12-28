@@ -1,5 +1,6 @@
 // File-based credential store contracts. Secrets live only in auth.json;
 // tests isolate each case to its own temporary directory.
+import Darwin
 import Foundation
 import XCTest
 @testable import TokenMeterCore
@@ -123,11 +124,134 @@ final class AuthFileCredentialStoreTests: XCTestCase {
         XCTAssertEqual(permissions.intValue, 0o600)
     }
 
+    func testAbsentFileLoadsNilWhileDamagedFileThrowsTypedError() throws {
+        let (store, directory) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        XCTAssertNil(try store.load(for: testAccountRef))
+
+        try Data("{not-json".utf8).write(to: store.fileURL)
+        XCTAssertThrowsError(try store.load(for: testAccountRef)) { error in
+            guard let storeError = error as? AuthFileCredentialStoreError else {
+                return XCTFail("expected AuthFileCredentialStoreError, got \(error)")
+            }
+            XCTAssertTrue(storeError.isDamaged)
+            XCTAssertEqual(storeError.kind, .corrupt)
+        }
+    }
+
+    func testDamagedFileIsBackedUpByteIdenticallyOnceBeforeSave() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tokenMeterDirectory = directory.appendingPathComponent("TokenMeter", isDirectory: true)
+        try FileManager.default.createDirectory(at: tokenMeterDirectory, withIntermediateDirectories: true)
+        let fileURL = tokenMeterDirectory.appendingPathComponent("auth.json")
+        let firstDamagedBytes = Data("{\"schemaVersion\":\"1.0.0\",\"credentials\":{broken".utf8)
+        try firstDamagedBytes.write(to: fileURL)
+        let store = AuthFileCredentialStore(fileURL: fileURL)
+
+        XCTAssertEqual(try store.save(secret: "recovered-secret", for: testAccountRef), 1)
+
+        let backupURL = store.backupFileURL
+        XCTAssertEqual(backupURL.lastPathComponent, "auth.json.backup")
+        XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
+        XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try permissions(at: store.fileURL), 0o600)
+
+        // A normal rewrite keeps the single original backup untouched.
+        XCTAssertEqual(try store.save(secret: "second-secret", for: testAccountRef), 2)
+        XCTAssertEqual(try Data(contentsOf: backupURL), firstDamagedBytes)
+        XCTAssertEqual(try backupFileNames(in: tokenMeterDirectory), ["auth.json.backup"])
+
+        // Damaging auth.json again replaces the one backup with the exact new bytes.
+        let secondDamagedBytes = Data("{second-damage".utf8)
+        try secondDamagedBytes.write(to: store.fileURL)
+        XCTAssertEqual(try store.save(secret: "third-secret", for: testAccountRef), 1)
+        XCTAssertEqual(try Data(contentsOf: backupURL), secondDamagedBytes)
+        XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try backupFileNames(in: tokenMeterDirectory), ["auth.json.backup"])
+    }
+
+    func testUnreadableFileIsNeverOverwrittenWithoutBackup() throws {
+        try XCTSkipIf(geteuid() == 0, "permission-based unreadable file is not enforceable as root")
+        let (store, directory) = makeIsolatedStore()
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o600))],
+                ofItemAtPath: store.fileURL.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let originalBytes = Data("{not-json".utf8)
+        try originalBytes.write(to: store.fileURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o000))],
+            ofItemAtPath: store.fileURL.path
+        )
+
+        XCTAssertThrowsError(try store.save(secret: "must-not-overwrite", for: testAccountRef)) { error in
+            guard let storeError = error as? AuthFileCredentialStoreError else {
+                return XCTFail("expected AuthFileCredentialStoreError, got \(error)")
+            }
+            XCTAssertEqual(storeError.kind, .unreadable)
+            XCTAssertTrue(storeError.isDamaged)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.backupFileURL.path))
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o600))],
+            ofItemAtPath: store.fileURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), originalBytes)
+    }
+
+    func testDirectoryAndFileModesAreOwnerOnlyAcrossRewrites() throws {
+        let root = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tokenMeterDirectory = root.appendingPathComponent("TokenMeter", isDirectory: true)
+        try FileManager.default.createDirectory(at: tokenMeterDirectory, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o755))],
+            ofItemAtPath: tokenMeterDirectory.path
+        )
+        let fileURL = tokenMeterDirectory.appendingPathComponent("auth.json")
+        let store = AuthFileCredentialStore(fileURL: fileURL)
+
+        XCTAssertEqual(try permissions(at: tokenMeterDirectory), 0o700)
+
+        XCTAssertEqual(try store.save(secret: "first-secret", for: testAccountRef), 1)
+        XCTAssertEqual(try permissions(at: tokenMeterDirectory), 0o700)
+        XCTAssertEqual(try permissions(at: fileURL), 0o600)
+
+        XCTAssertEqual(try store.save(secret: "second-secret", for: testAccountRef), 2)
+        XCTAssertEqual(try permissions(at: tokenMeterDirectory), 0o700)
+        XCTAssertEqual(try permissions(at: fileURL), 0o600)
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o644))],
+            ofItemAtPath: fileURL.path
+        )
+        _ = try store.load(for: testAccountRef)
+        XCTAssertEqual(try permissions(at: fileURL), 0o600)
+    }
+
     private func makeIsolatedStore() -> (AuthFileCredentialStore, URL) {
         let directory = makeTempDirectory()
         let store = AuthFileCredentialStore(
             fileURL: directory.appendingPathComponent("auth.json")
         )
         return (store, directory)
+    }
+
+    private func permissions(at url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let permissions = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber)
+        return permissions.intValue
+    }
+
+    private func backupFileNames(in directory: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.contains("backup") }
+            .sorted()
     }
 }
