@@ -407,7 +407,7 @@ describe("upstream connection: one of several calls fails", () => {
     expect(asked).toEqual([`${BILLING}?format=credits`]);
   });
 
-  test("the longest wait counts when several calls were on their way together", async () => {
+  test.each([["a", 0], ["b", 1_100]] as const)("the longest wait counts of calls on their way together, %s answers after %i ms", async (slow, afterMs) => {
     const together: UpstreamReader = {
       id: "synthetic",
       fetchUsage: async (_params, { fetch }) => {
@@ -422,6 +422,7 @@ describe("upstream connection: one of several calls fails", () => {
       limitCall: (url) => ({ limit: url, ends: [429] }),
       fetcher: async (url) => {
         asked.push(url.slice(-1));
+        if (url.endsWith(slow)) await Bun.sleep(afterMs);
         return new Response("", { status: 429, headers: { "retry-after": { a: "10", b: "90", c: "30" }[url.slice(-1)] ?? "" } });
       },
     }));
@@ -456,6 +457,48 @@ describe("upstream connection: one of several calls fails", () => {
     expect((await failure(run(() => { throw new TypeError("fetch failed"); }, good))).kind).toBe("transport");
     expect(await failure(run(good, () => new Response("", { status: 429, headers: { "retry-after": "9" } }))))
       .toMatchObject({ kind: "rateLimited", retryAfterMs: 9_000 });
+  });
+
+  test.each([
+    // main, the other call, what is told
+    [401, 429, "authRequired"], [403, 429, "permissionDenied"], [429, 500, "rateLimited"], [500, 429, "rateLimited"], [401, 500, "authRequired"],
+  ] as const)("main %i beside %i is %s, whichever answers first", async (main, other, kind) => {
+    for (const slow of ["main", "other"]) {
+      const error = await failure(read({
+        reader: {
+          id: "synthetic",
+          fetchUsage: async (_params, { fetch }) => {
+            await Promise.all(["main", "other"].map((name) => fetch(`https://example.com/${name}`)));
+            return null;
+          },
+        },
+        limitCall: (url) => url.endsWith("main") ? { limit: "main", ends: "always" } : { limit: "other", ends: [429, 500] },
+        fetcher: async (url) => {
+          if (url.endsWith(slow)) await Bun.sleep(16);
+          const status = url.endsWith("main") ? main : other;
+          return new Response("", { status, headers: status === 429 ? { "retry-after": "9" } : {} });
+        },
+      }));
+      expect([slow, error.kind, error.retryAfterMs]).toEqual([slow, kind, kind === "rateLimited" ? 9_000 : undefined]);
+    }
+  });
+
+  test("time that is over is told as such, beside another rate limit and before the first call", async () => {
+    const late = (signal: AbortSignal) => failure(read({
+      reader: {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await Promise.all(["slow", "limited"].map((name) => fetch(`https://example.com/${name}`).catch(() => undefined)));
+          return { limits: [{ id: "row", label: "Row", amount: { unit: "percent", usedFraction: 0.5 } }] };
+        },
+      },
+      signal,
+      fetcher: (url, init) => url.endsWith("limited")
+        ? Promise.resolve(new Response("", { status: 429 }))
+        : new Promise((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(init.signal?.reason)); }),
+    }));
+    expect((await late(AbortSignal.timeout(30))).kind).toBe("timeout");
+    expect((await late(AbortSignal.abort())).kind).toBe("timeout");
   });
 
   test("a refresh that runs out of time says so, also beside good limits or an earlier failure", async () => {

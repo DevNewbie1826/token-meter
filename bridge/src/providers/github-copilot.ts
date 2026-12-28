@@ -542,10 +542,6 @@ async function fetchCopilotQuotaUsage(
     fetcher: input.fetcher,
     signal,
     endpointLabel: "GitHub Copilot quota endpoint",
-    extraSecrets: [
-      ...(credential.kind === "none" ? [] : [credential.secret]),
-      ...(oauth === undefined ? [] : [oauth.access, oauth.refresh ?? ""]),
-    ],
   });
   const data = await response.json();
   if (!isRecord(data)) {

@@ -1037,6 +1037,23 @@ describe("xaiOauthAuth", () => {
     expect(error.message).toContain("access_denied");
   });
 
+  test("a failed device call is named without its address", async () => {
+    const login = async (failing: string): Promise<string> => {
+      const error = await loginXaiOauth("device", {}, { onEvent: () => {} }, new AbortController().signal, {
+        fetcher: async (url) => {
+          if (url === failing) throw new TypeError(`cannot reach ${url}?mark=invented`);
+          return Response.json(url === DEVICE_AUTHORIZATION_URL
+            ? { device_code: "dc", user_code: "CODE", verification_uri: "https://auth.x.ai/device", verification_uri_complete: "https://auth.x.ai/device?user_code=CODE", expires_in: 60, interval: 1 }
+            : { token_endpoint: "https://auth.x.ai/oauth2/token" });
+        },
+        sleep: async () => {},
+      }).then(() => undefined, (reason: unknown) => reason);
+      return error instanceof BridgeError ? `${error.kind}: ${error.message}` : String(error);
+    };
+    expect(await login(DEVICE_AUTHORIZATION_URL)).toBe("authRequired: xAI device-code request failed: network failure");
+    expect(await login("https://auth.x.ai/oauth2/token")).toBe("authRequired: xAI device-code token polling failed: network failure");
+  });
+
   test("maps a malformed device authorization response to authRequired", async () => {
     const fetcher = mockFetcher({
       [`GET ${DISCOVERY_URL}`]: { status: 200, body: { token_endpoint: TOKEN_URL } },

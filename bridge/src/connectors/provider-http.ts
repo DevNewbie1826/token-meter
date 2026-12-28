@@ -18,7 +18,6 @@ export async function callProviderHttp(input: {
   endpointLabel: string;
   acceptedStatuses?: readonly number[];
   statusMap?: Partial<Record<number, BridgeErrorKind>>;
-  extraSecrets?: readonly string[];
 }): Promise<{ status: number; headers: Headers; json: () => Promise<unknown> }> {
   let response: Response;
   try {
@@ -55,6 +54,13 @@ export async function callProviderHttp(input: {
       }
     },
   };
+}
+
+/** Why a call failed, without the text of the error, which may quote the address. */
+export function failureText(error: unknown): string {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "AbortError" || name === "TimeoutError") return "the request timed out";
+  return name === "SyntaxError" ? "the answer is not JSON" : "network failure";
 }
 
 /** The error for an answer with a refusing HTTP status. */
