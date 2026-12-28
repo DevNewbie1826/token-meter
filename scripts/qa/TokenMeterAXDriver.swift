@@ -492,7 +492,6 @@ let expectedProviders: [ExpectedProvider] = [
     ExpectedProvider(id: "github-copilot", displayName: "GitHub Copilot", methods: ["apiKey", "device"]),
     ExpectedProvider(id: "kimi-code", displayName: "Kimi Code", methods: ["device", "apiKey"]),
     ExpectedProvider(id: "minimax-code", displayName: "MiniMax Code", methods: ["apiKey"]),
-    ExpectedProvider(id: "nekos", displayName: "Nekos", methods: ["apiKey"]),
     ExpectedProvider(id: "openai-codex", displayName: "OpenAI Codex", methods: ["browser", "device"]),
     ExpectedProvider(id: "opencode-go", displayName: "OpenCode Go", methods: ["apiKey"]),
     ExpectedProvider(id: "synthetic", displayName: "Synthetic", methods: ["apiKey"]),
@@ -1175,12 +1174,8 @@ func run() async throws {
         try await runProviderParity(arguments)
         return
     }
-    if arguments.dropFirst().first == "nekos-cleanup-test" {
-        try await testNekosProcessCleanup()
-        return
-    }
-    if arguments.count > 1, ["nekos-quota", "nekos-baseline"].contains(arguments[1]) {
-        try await runNekosScenario(arguments)
+    if arguments.dropFirst().first == "qa-cleanup-test" {
+        try await testQAProcessCleanup()
         return
     }
     guard arguments.count >= 3, let scenario = Scenario(rawValue: arguments[1]) else {
