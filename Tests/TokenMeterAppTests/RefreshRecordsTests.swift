@@ -120,6 +120,29 @@ final class RefreshRecordsTests: XCTestCase {
         }
     }
 
+    func testAMissingPermissionIsAskedAgainAfterARestart() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credentials = AppTestCredentialStore()
+        for _ in 0..<2 {
+            let bridge = AppTestBridge()
+            stubLogins(bridge)
+            bridge.usageHandler = { _ in .failure(.permissionDenied) }
+            let model = makeModel(
+                credentials: credentials, bridge: bridge,
+                metadata: try ProviderManagementStore(storageDirectory: directory))
+            if !model.isRegistered("opencode-go") {
+                await model.register(
+                    providerId: "opencode-go", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+            }
+            for _ in 0..<200 where model.card(for: "opencode-go")?.error == nil {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(model.card(for: "opencode-go")?.error, .permissionDenied)
+            XCTAssertEqual(bridge.usageRequests.count, 1)
+        }
+    }
+
     func testAWaitingTimeHoldsAfterARestartAlsoWhenTheAccountWasRegisteredAgain() async throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

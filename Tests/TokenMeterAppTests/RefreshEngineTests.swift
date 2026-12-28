@@ -268,12 +268,39 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(model.managementError, "계정 정보를 저장하지 못했습니다. 이전 로그인은 그대로 있습니다.")
     }
 
-    func testQuittingWritesARenewedLoginThatCouldNotBeWrittenBefore() async throws {
+    func testNoLoginStaysWhenThereWasNoneAndTheRecordCannotBeWritten() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let credentials = AppTestCredentialStore()
         let bridge = AppTestBridge()
         stubLogins(bridge)
         let model = makeModel(
-            credentials: credentials, bridge: bridge, clock: MutableAppTestClock(nowMs: t0))
+            credentials: credentials, bridge: bridge,
+            metadata: try ProviderManagementStore(storageDirectory: directory),
+            clock: MutableAppTestClock(nowMs: t0))
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
+        let account = try XCTUnwrap(model.accountRef(for: "synthetic"))
+        try credentials.delete(for: account)
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+
+        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+
+        XCTAssertNil(credentials.stored(for: account))
+        XCTAssertEqual(
+            model.managementError, "계정 정보를 저장하지 못했습니다. 저장된 로그인이 없으니 다시 로그인해 주세요.")
+    }
+
+    func testQuittingWritesARenewedLoginThatCouldNotBeWrittenBefore() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let model = makeModel(
+            credentials: credentials, bridge: bridge, metadata: metadata,
+            clock: MutableAppTestClock(nowMs: t0))
         await model.register(providerId: "anthropic", method: .browser)
         let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
         let renewed = BridgeCredential.oauth(access: "renewed-access")
@@ -289,6 +316,8 @@ final class RefreshEngineTests: XCTestCase {
         delegate.model = model
         XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateNow)
         XCTAssertTrue(credentials.stored(for: account)?.credential == renewed)
+        let record = try ProviderManagementStore(storageDirectory: directory).accounts(forProvider: "anthropic").first
+        XCTAssertEqual(record?.notBeforeMs, t0 + 17_000, "the waiting time stays with the account")
     }
 
     func testAWaitingTimeStaysWhenTheRenewedLoginCannotBeSaved() async throws {

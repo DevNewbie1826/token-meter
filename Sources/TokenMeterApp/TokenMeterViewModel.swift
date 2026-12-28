@@ -730,12 +730,12 @@ final class TokenMeterViewModel: ObservableObject {
             do {
                 try persistAccount(providerID: provider.id, account: account)
             } catch {
-                if existing == nil {
-                    try? credentialStore.delete(for: accountRef)
-                }
                 var message = "계정 정보를 저장하지 못했습니다."
                 if let previous, (try? credentialStore.save(credential: previous, for: accountRef)) != nil {
                     message += " 이전 로그인은 그대로 있습니다."
+                } else {
+                    try? credentialStore.delete(for: accountRef)
+                    if existing != nil { message += " 저장된 로그인이 없으니 다시 로그인해 주세요." }
                 }
                 managementError = message
                 return
@@ -782,10 +782,13 @@ final class TokenMeterViewModel: ObservableObject {
                 credential: refreshedCredential,
                 for: account.accountRef
             )
+            let current = accountsByProvider[provider.id] ?? account
             let updated = RegisteredProviderAccount(
                 accountRef: account.accountRef,
                 accountLabel: account.accountLabel,
                 credentialRevision: revision,
+                notBeforeMs: current.notBeforeMs,
+                refusedRevision: current.refusedRevision == current.credentialRevision ? revision : nil,
                 login: account.login
             )
             unsavedCredentials.removeValue(forKey: key)
@@ -807,7 +810,9 @@ final class TokenMeterViewModel: ObservableObject {
     /// login, and the time a provider named.
     private func rememberHold(_ error: BridgeServiceError, provider: ProviderCapability) {
         guard var account = accountsByProvider[provider.id] else { return }
-        if error.suspendsUntilCredentialChange {
+        // A missing permission may come back without a new login: ask once
+        // more at the next start, so that the card gives the right reason.
+        if error.underlyingError == .authRequired {
             account.refusedRevision = account.credentialRevision
         } else if let wait = error.retryAfterMs, wait > 0 {
             account.notBeforeMs = clock.nowMs() + wait
