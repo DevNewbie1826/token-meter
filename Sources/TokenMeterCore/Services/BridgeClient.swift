@@ -116,7 +116,8 @@ public struct BridgeClient: Sendable {
             return .failure(.dependency("failed to launch bridge helper: \(error.localizedDescription)"))
         }
         // A cancelled fetch ends its helper too, and still returns a token
-        // that the helper has already handed over.
+        // that the helper hands over. A helper that is renewing a login ends
+        // only after that, so it gets longer.
         return await withTaskCancellationHandler {
             await Self.answer(
                 of: process, to: request, encoded: encoded, clock: clock,
@@ -124,7 +125,7 @@ public struct BridgeClient: Sendable {
                 stdoutPipe: stdoutPipe, stderrPipe: stderrPipe, onRotation: onRotation
             )
         } onCancel: {
-            terminateAndEscalate(process)
+            terminateAndEscalate(process, after: .seconds(4))
         }
     }
 
@@ -708,11 +709,11 @@ private final class LoginProcessControl: @unchecked Sendable {
 
 /// Ends exactly the helper this client launched, by force when it ignores the
 /// first request.
-private func terminateAndEscalate(_ process: Process) {
+private func terminateAndEscalate(_ process: Process, after delay: DispatchTimeInterval = .milliseconds(500)) {
     guard process.isRunning else { return }
     let processIdentifier = process.processIdentifier
     process.terminate()
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(500)) {
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
         if process.isRunning {
             _ = Darwin.kill(processIdentifier, SIGKILL)
         }

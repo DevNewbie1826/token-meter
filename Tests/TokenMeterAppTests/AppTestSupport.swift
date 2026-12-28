@@ -18,11 +18,14 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
     private let lock = NSLock()
     private var values: [String: StoredCredential] = [:]
     private var deletedStorage: [String] = []
+    var failsSaving = false
+    var failsDeleting = false
 
     @discardableResult
     func save(credential: BridgeCredential, for accountRef: String) throws -> Int {
         lock.lock()
         defer { lock.unlock() }
+        if failsSaving { throw CocoaError(.fileWriteNoPermission) }
         if credential == .none {
             values.removeValue(forKey: accountRef)
             return 0
@@ -41,6 +44,7 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
     func delete(for accountRef: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        if failsDeleting { throw CocoaError(.fileWriteNoPermission) }
         values.removeValue(forKey: accountRef)
         deletedStorage.append(accountRef)
     }
@@ -49,6 +53,12 @@ final class AppTestCredentialStore: CredentialStoreProtocol, @unchecked Sendable
         lock.lock()
         defer { lock.unlock() }
         return values[accountRef]
+    }
+
+    var storedRefs: Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return Set(values.keys)
     }
 
     var deleted: [String] {
@@ -191,8 +201,14 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         .report(testReport(for: request))
     }
     var onUsage: (@Sendable () -> Void)?
+    var onUsageStarted: (@Sendable () -> Void)?
+    var onUsageStartedByProvider: (@Sendable (String) -> Void)?
+    /// Suspends before the answer so tests can act while a fetch is running.
+    var usageGate: (@Sendable () async -> Void)?
+    var usageGateByProvider: [String: @Sendable () async -> Void] = [:]
     /// Handed to the model before the answer, like a helper that renewed it.
     var rotation: (@Sendable () async -> BridgeCredential)?
+    var rotationByProvider: [String: @Sendable () async -> BridgeCredential] = [:]
     var initialLoginEvents: @Sendable (LoginRequest) -> [AuthEvent] = { _ in [] }
     var loginOutcome: (@Sendable (LoginRequest, any AppTestLoginSession.Control) async -> LoginResult)?
 
@@ -212,8 +228,15 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
         _ request: UsageRequest,
         onRotation: @escaping @Sendable (BridgeCredential) async -> Void
     ) async -> UsageResponse {
-        let (handler, callback) = recordUsage(request)
-        if let rotation { await onRotation(await rotation()) }
+        let (handler, callback, started, startedForProvider, gate) = recordUsage(request)
+        started?()
+        startedForProvider?(request.providerId)
+        if let providerRotation = rotationByProvider[request.providerId] {
+            await onRotation(await providerRotation())
+        } else if let rotation {
+            await onRotation(await rotation())
+        }
+        if let gate { await gate() }
         callback?()
         return handler(request)
     }
@@ -238,11 +261,18 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
 
     private func recordUsage(
         _ request: UsageRequest
-    ) -> (@Sendable (UsageRequest) -> UsageResponse, (@Sendable () -> Void)?) {
+    ) -> (
+        @Sendable (UsageRequest) -> UsageResponse,
+        (@Sendable () -> Void)?,
+        (@Sendable () -> Void)?,
+        (@Sendable (String) -> Void)?,
+        (@Sendable () async -> Void)?
+    ) {
         lock.lock()
         defer { lock.unlock() }
         usageRequestsStorage.append(request)
-        return (usageHandler, onUsage)
+        let gate = usageGateByProvider[request.providerId] ?? usageGate
+        return (usageHandler, onUsage, onUsageStarted, onUsageStartedByProvider, gate)
     }
 
     private func recordLogin(
@@ -271,6 +301,47 @@ struct AppTestClock: WallClock {
     let value: Int64
 
     func nowMs() -> Int64 { value }
+}
+
+final class MutableAppTestClock: WallClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentMs: Int64
+    private var wallChangeMs: Int64 = 0
+
+    init(nowMs: Int64) {
+        self.currentMs = nowMs
+    }
+
+    func nowMs() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentMs + wallChangeMs
+    }
+
+    func monotonicMs() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentMs
+    }
+
+    /// Somebody sets the clock of the Mac.
+    func changeWallClock(byMilliseconds delta: Int64) {
+        lock.lock()
+        wallChangeMs += delta
+        lock.unlock()
+    }
+
+    func advance(byMilliseconds delta: Int64) {
+        lock.lock()
+        currentMs += delta
+        lock.unlock()
+    }
+}
+
+struct FixedAppTestJitter: JitterSource {
+    let value: Double
+
+    func nextUnitInterval() -> Double { value }
 }
 
 func testReport(

@@ -14,11 +14,17 @@ import TokenMeterCore
 /// `UsageRefreshBehaviorTests`. No sleeps, no wall-clock assertions.
 @MainActor
 final class AutomaticRefreshTests: XCTestCase {
-    private func makeModel(bridge: AppTestBridge) -> TokenMeterViewModel {
+    private func makeModel(
+        bridge: AppTestBridge,
+        clock: MutableAppTestClock
+    ) -> TokenMeterViewModel {
         TokenMeterViewModel(
             credentialStore: AppTestCredentialStore(),
             bridge: bridge,
-            providerManagementStore: nil
+            providerManagementStore: nil,
+            clock: clock,
+            jitter: FixedAppTestJitter(value: 0.5),
+            monitorsNetwork: false
         )
     }
 
@@ -58,9 +64,11 @@ final class AutomaticRefreshTests: XCTestCase {
     func testTickRefreshesRegisteredProviderThatAllowsAutomaticRefresh() async throws {
         let bridge = AppTestBridge()
         stubBridgeLogins(bridge)
-        let model = makeModel(bridge: bridge)
+        let clock = MutableAppTestClock(nowMs: 1_787_011_200_000)
+        let model = makeModel(bridge: bridge, clock: clock)
         await registerAutomaticCapableProvider(model)
         let requestsBeforeTick = bridge.usageRequests.count
+        clock.advance(byMilliseconds: RefreshCoordinator.defaultRefreshIntervalMs)
 
         let tickFetch = expectation(description: "automatic tick usage fetch")
         bridge.onUsage = { tickFetch.fulfill() }
@@ -86,10 +94,12 @@ final class AutomaticRefreshTests: XCTestCase {
     func testTickRefreshesEveryRegisteredProviderIncludingNotPolled() async throws {
         let bridge = AppTestBridge()
         stubBridgeLogins(bridge)
-        let model = makeModel(bridge: bridge)
+        let clock = MutableAppTestClock(nowMs: 1_787_011_200_000)
+        let model = makeModel(bridge: bridge, clock: clock)
         await model.register(providerId: "anthropic", method: .browser)
         await registerAutomaticCapableProvider(model)
         let requestsBeforeTick = bridge.usageRequests.count
+        clock.advance(byMilliseconds: RefreshCoordinator.defaultRefreshIntervalMs)
 
         let tickFetches = expectation(description: "tick fetches both providers")
         tickFetches.expectedFulfillmentCount = 2
@@ -104,6 +114,7 @@ final class AutomaticRefreshTests: XCTestCase {
             Set(["anthropic", "github-copilot"]),
             "a tick refreshes every registered provider, including notPolled ones"
         )
+        model.stopAutomaticRefresh()
     }
 
     // MARK: - Start idempotency
@@ -111,9 +122,11 @@ final class AutomaticRefreshTests: XCTestCase {
     func testSecondStartDoesNotDoubleTick() async throws {
         let bridge = AppTestBridge()
         stubBridgeLogins(bridge)
-        let model = makeModel(bridge: bridge)
+        let clock = MutableAppTestClock(nowMs: 1_787_011_200_000)
+        let model = makeModel(bridge: bridge, clock: clock)
         await registerAutomaticCapableProvider(model)
         let requestsBeforeTick = bridge.usageRequests.count
+        clock.advance(byMilliseconds: RefreshCoordinator.defaultRefreshIntervalMs)
 
         model.startAutomaticRefresh()
         let firstDriver = try XCTUnwrap(model.refreshAutomation)
@@ -133,5 +146,6 @@ final class AutomaticRefreshTests: XCTestCase {
             1,
             "one tick produces exactly one fetch even after two starts"
         )
+        model.stopAutomaticRefresh()
     }
 }

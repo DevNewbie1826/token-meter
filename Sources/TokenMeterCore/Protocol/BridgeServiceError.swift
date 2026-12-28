@@ -209,6 +209,18 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
             return false
         }
     }
+
+    /// The waiting time a rate limit names, if any.
+    public var retryAfterMs: Int64? {
+        switch self {
+        case .rateLimited(let retryAfterMs):
+            return retryAfterMs.map(Int64.init)
+        case .credentialUpdated(_, let underlying):
+            return underlying.retryAfterMs
+        default:
+            return nil
+        }
+    }
 }
 
 extension BridgeCredential {

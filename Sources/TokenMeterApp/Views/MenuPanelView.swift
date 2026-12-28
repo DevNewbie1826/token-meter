@@ -75,28 +75,34 @@ struct MenuPanelView: View {
                     Text(card.accountName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let lastSuccess = card.lastSuccessAtMs {
+                        Text(verbatim: "마지막 성공 \(model.clockText(lastSuccess))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
-                if card.provider.pollingPolicy == .notPolled {
-                    Button {
-                        Task { await model.refresh(providerId: card.provider.id) }
-                    } label: {
-                        if model.refreshingProviderIDs.contains(card.provider.id) {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Label("수동 새로고침", systemImage: "arrow.clockwise")
-                        }
+                Button {
+                    Task { await model.refresh(providerId: card.provider.id) }
+                } label: {
+                    if model.refreshingProviderIDs.contains(card.provider.id) {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("수동 새로고침", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(model.refreshingProviderIDs.contains(card.provider.id))
-                    .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
                 }
+                .buttonStyle(.borderless)
+                .disabled(model.refreshingProviderIDs.contains(card.provider.id))
+                .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
                 freshnessLabel(card)
             }
 
             ForEach(card.rows, id: \.limitId) { row in
-                QuotaRowView(row: row)
+                QuotaRowView(
+                    row: row,
+                    elapsedMs: model.elapsedMs(since: card.projectedAtMs)
+                )
             }
 
             if card.skippedLimits > 0 {
@@ -107,7 +113,7 @@ struct MenuPanelView: View {
             }
 
             if let error = card.error {
-                let errorMessage = model.errorText(error)
+                let errorMessage = model.errorText(error, rateLimitUntilMs: card.rateLimitUntilMs)
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
@@ -127,7 +133,7 @@ struct MenuPanelView: View {
 
     @ViewBuilder
     private func freshnessLabel(_ card: ProviderQuotaCard) -> some View {
-        switch card.freshness {
+        switch model.displayedFreshness(for: card) {
         case .fresh:
             // The limit that could not be read may be the one that is used up.
             let isComplete = card.skippedLimits == 0

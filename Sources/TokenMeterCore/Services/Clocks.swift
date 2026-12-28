@@ -9,6 +9,10 @@ public struct SystemWallClock: WallClock {
     public func nowMs() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000).rounded())
     }
+
+    public func monotonicMs() -> Int64 {
+        Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000)
+    }
 }
 
 public struct SystemJitterSource: JitterSource {

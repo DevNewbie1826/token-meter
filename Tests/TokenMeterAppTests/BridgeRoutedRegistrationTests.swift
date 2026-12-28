@@ -524,7 +524,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertFalse(persisted.contains("never-write-this-secret"))
     }
 
-    func testStaleMetadataWithoutCredentialFileEntryIsRemovedInsteadOfRestored() throws {
+    func testStaleMetadataWithoutCredentialFileEntryIsKeptWaitingForLogin() throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let metadata = try ProviderManagementStore(storageDirectory: directory)
@@ -541,9 +541,14 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             metadata: metadata
         )
 
-        XCTAssertFalse(restored.isRegistered("minimax-code"))
-        XCTAssertNil(restored.card(for: "minimax-code"))
-        XCTAssertTrue(try metadata.accounts(forProvider: "minimax-code").isEmpty)
+        XCTAssertTrue(restored.isRegistered("minimax-code"))
+        let card = try XCTUnwrap(restored.card(for: "minimax-code"))
+        XCTAssertEqual(card.error, .missingCredential)
+        XCTAssertEqual(
+            restored.errorText(.missingCredential),
+            "인증이 필요합니다. 다시 로그인해 주세요."
+        )
+        XCTAssertEqual(try metadata.accounts(forProvider: "minimax-code").count, 1)
     }
 
     func testADamagedLoginFileKeepsTheAccountRecordAndIsShown() async throws {
@@ -563,12 +568,12 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
     }
 
-    func testAnAbsentLoginFileStillRemovesTheAccountRecord() async throws {
+    func testAnAbsentLoginFileKeepsTheAccountRecordWaitingForLogin() async throws {
         let result = try await restart { try FileManager.default.removeItem(at: $0) }
 
         XCTAssertEqual(result.before.count, 1)
-        XCTAssertEqual(result.after, [])
-        XCTAssertNil(result.shownError)
+        XCTAssertEqual(result.after, result.before)
+        XCTAssertEqual(result.shownError, "인증이 필요합니다. 다시 로그인해 주세요.")
     }
 
     /// Starts the app with one account whose login file was changed before.
@@ -601,7 +606,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             before,
             try ProviderManagementStore(storageDirectory: records)
                 .accounts(forProvider: "minimax-code"),
-            model.card(for: "minimax-code")?.error.map(model.errorText)
+            model.card(for: "minimax-code")?.error.map { model.errorText($0) }
         )
     }
 
@@ -681,5 +686,206 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         var loginsAfter = try storedLogins()
         XCTAssertNotNil(loginsAfter.removeValue(forKey: newRef), "the new login was saved in the same file")
         XCTAssertEqual(loginsAfter, loginsBefore)
+    }
+
+    // MARK: - Removed providers' stored accounts
+
+    func testAccountsOfRemovedProvidersStayStoredAcrossReloadRenewalAndRemoval() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let seed = try ProviderManagementStore(storageDirectory: records)
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        let googleLogin = BridgeCredential.oauth(
+            access: "invented-access",
+            refresh: "invented-refresh",
+            expiresAtMs: 1_787_011_200_000,
+            identity: ["email": "old@example.com", "projectId": "invented-project"]
+        )
+        let removed: [(providerId: String, login: BridgeCredential?)] = [
+            ("google-antigravity", googleLogin),
+            ("google-gemini-cli", googleLogin),
+            ("ollama", nil),
+            ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-old-key")),
+        ]
+        let removedRefs = removed.map { "\($0.providerId):old" }
+        for (providerId, login) in removed {
+            let accountRef = "\(providerId):old"
+            let revision = try login.map {
+                try credentials.save(credential: $0, for: accountRef)
+            } ?? 0
+            try seed.upsert(account: AccountRecord(
+                providerId: providerId,
+                accountRef: accountRef,
+                displayName: "Old",
+                credentialRevision: revision
+            ))
+        }
+        let keptLogin = BridgeCredential.staticCredential(kind: .apiKey, secret: "invented-kept-key")
+        let kept = AccountRecord(
+            providerId: "minimax-code",
+            accountRef: "minimax-code:kept",
+            displayName: "Kept",
+            credentialRevision: try credentials.save(credential: keptLogin, for: "minimax-code:kept")
+        )
+        try seed.upsert(account: kept)
+        let removedLogin = BridgeCredential.staticCredential(kind: .apiKey, secret: "invented-removed-key")
+        let other = AccountRecord(
+            providerId: "github-copilot",
+            accountRef: "github-copilot:removed",
+            displayName: "Removed",
+            credentialRevision: try credentials.save(
+                credential: removedLogin, for: "github-copilot:removed")
+        )
+        try seed.upsert(account: other)
+
+        func recordBytes() throws -> [Data] {
+            try removed.map {
+                try Data(contentsOf: records.appendingPathComponent("\($0.providerId).json"))
+            }
+        }
+        func storedLogins() throws -> [String: NSDictionary] {
+            let document = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: loginFile)) as? [String: Any]
+            let credentials = try XCTUnwrap(document?["credentials"] as? [String: Any])
+            var result: [String: NSDictionary] = [:]
+            for ref in removedRefs {
+                if let value = credentials[ref] {
+                    result[ref] = try XCTUnwrap(value as? NSDictionary)
+                }
+            }
+            return result
+        }
+        let recordsBefore = try recordBytes()
+        let loginsBefore = try storedLogins()
+        XCTAssertEqual(loginsBefore.count, 3)
+
+        // (a) Records written first, then loaded by a new store from disk.
+        let disk = try ProviderManagementStore(storageDirectory: records)
+        for (providerId, _) in removed {
+            XCTAssertEqual(
+                try disk.accounts(forProvider: providerId).map(\.accountRef),
+                ["\(providerId):old"]
+            )
+        }
+        XCTAssertEqual(try disk.accounts(forProvider: "minimax-code"), [kept])
+        XCTAssertEqual(try disk.accounts(forProvider: "github-copilot"), [other])
+
+        let bridge = AppTestBridge()
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 11,
+                credential: .staticCredential(kind: .apiKey, secret: "invented-new-key")
+            ))
+        }
+        let renewed = BridgeCredential.oauth(
+            access: "invented-renewed-access", refresh: "invented-renewed-refresh")
+        bridge.rotationByProvider = ["minimax-code": { renewed }]
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: disk)
+        XCTAssertEqual(model.accountRef(for: "minimax-code"), kept.accountRef)
+        XCTAssertEqual(model.accountRef(for: "github-copilot"), other.accountRef)
+
+        // (b) Another account's token is renewed via onRotation and saved.
+        await model.refresh(providerId: "minimax-code")
+        let storedKept = try credentials.load(for: kept.accountRef)
+        XCTAssertTrue(storedKept?.credential == renewed, "renewed token saved")
+        XCTAssertEqual(storedKept?.revision, 2)
+        XCTAssertEqual(try recordBytes(), recordsBefore)
+        XCTAssertEqual(try storedLogins(), loginsBefore)
+
+        // (c) Another account is removed; the four records and logins stay.
+        model.remove(providerId: "github-copilot")
+        XCTAssertNil(try credentials.load(for: other.accountRef))
+        XCTAssertEqual(try recordBytes(), recordsBefore)
+        XCTAssertEqual(try storedLogins(), loginsBefore)
+        let reloaded = try ProviderManagementStore(storageDirectory: records)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "github-copilot"), [])
+        for (providerId, _) in removed {
+            XCTAssertEqual(
+                try reloaded.accounts(forProvider: providerId).map(\.accountRef),
+                ["\(providerId):old"]
+            )
+        }
+
+        // The no-card/no-fetch rule for ids outside the catalog can only be
+        // exercised after the catalog drops them (guarded so this holds both).
+        let removedIDs = Set(removed.map(\.providerId))
+        let absentIDs = removedIDs.filter { id in
+            !ProviderCatalog.locked.providers.contains { $0.id == id }
+        }
+        for id in absentIDs {
+            XCTAssertFalse(model.isRegistered(id), id)
+            XCTAssertNil(model.card(for: id), id)
+        }
+        if !absentIDs.isEmpty {
+            XCTAssertFalse(bridge.usageRequests.contains { absentIDs.contains($0.providerId) })
+        }
+    }
+
+    func testDamagedAuthFileWithRemovedProviderEntriesKeepsBackupAndRecords() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let metadata = try ProviderManagementStore(storageDirectory: records)
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        let removed: [(providerId: String, login: BridgeCredential?)] = [
+            ("google-antigravity", .staticCredential(kind: .apiKey, secret: "invented-a")),
+            ("google-gemini-cli", .staticCredential(kind: .apiKey, secret: "invented-b")),
+            ("ollama", nil),
+            ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-c")),
+        ]
+        for (providerId, login) in removed {
+            let accountRef = "\(providerId):old"
+            let revision = try login.map {
+                try credentials.save(credential: $0, for: accountRef)
+            } ?? 0
+            try metadata.upsert(account: AccountRecord(
+                providerId: providerId,
+                accountRef: accountRef,
+                displayName: "Old",
+                credentialRevision: revision
+            ))
+        }
+        func recordBytes() throws -> [Data] {
+            try removed.map {
+                try Data(contentsOf: records.appendingPathComponent("\($0.providerId).json"))
+            }
+        }
+        let recordsBefore = try recordBytes()
+        let damaged = Data(
+            "{\"schemaVersion\":\"1.0.0\",\"credentials\":{\"google-antigravity:old\":{\"schemaVersion\":\"1.1.0\",\"truncated".utf8)
+        try damaged.write(to: loginFile)
+        let disk = try ProviderManagementStore(storageDirectory: records)
+
+        let bridge = AppTestBridge()
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 11,
+                credential: .staticCredential(kind: .apiKey, secret: "invented-new-key")
+            ))
+        }
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: disk)
+        await model.register(
+            providerId: "kimi-code",
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "invented-typed-key")
+        )
+
+        let newRef = try XCTUnwrap(model.accountRef(for: "kimi-code"))
+        XCTAssertNotNil(try credentials.load(for: newRef))
+        XCTAssertEqual(try Data(contentsOf: credentials.backupFileURL), damaged)
+        XCTAssertEqual(try recordBytes(), recordsBefore)
+        let reloaded = try ProviderManagementStore(storageDirectory: records)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "kimi-code").map(\.accountRef), [newRef])
+        for (providerId, _) in removed {
+            XCTAssertEqual(
+                try reloaded.accounts(forProvider: providerId).map(\.accountRef),
+                ["\(providerId):old"]
+            )
+        }
     }
 }

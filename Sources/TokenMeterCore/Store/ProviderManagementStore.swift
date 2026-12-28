@@ -1,7 +1,8 @@
 // Provider/account management persistence (plan criterion 3).
 //
 // One JSON document per provider holds non-secret account metadata only:
-// providerId, accountRef, displayName, credentialRevision. Secrets live
+// providerId, accountRef, displayName, credentialRevision, and what must hold
+// after a restart (notBeforeMs, refusedRevision). Secrets live
 // exclusively in the credential file `auth.json` managed by
 // `AuthFileCredentialStore` under `Application Support/TokenMeter`; nothing in
 // this store is secret or secret-derived. Documents are written atomically
@@ -20,12 +21,21 @@ public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
     public let accountRef: String
     public let displayName: String
     public let credentialRevision: Int
+    /// Wall-clock time before which the provider wants no request.
+    public let notBeforeMs: Int64?
+    /// Revision of the login the provider has refused.
+    public let refusedRevision: Int?
 
-    public init(providerId: String, accountRef: String, displayName: String, credentialRevision: Int) {
+    public init(
+        providerId: String, accountRef: String, displayName: String, credentialRevision: Int,
+        notBeforeMs: Int64? = nil, refusedRevision: Int? = nil
+    ) {
         self.providerId = providerId
         self.accountRef = accountRef
         self.displayName = displayName
         self.credentialRevision = credentialRevision
+        self.notBeforeMs = notBeforeMs
+        self.refusedRevision = refusedRevision
     }
 }
 
@@ -96,10 +106,12 @@ public final class ProviderManagementStore: @unchecked Sendable {
 
     // MARK: - Accounts
 
-    public func upsert(account: AccountRecord) throws {
+    /// Writes the account, in one step with taking out the one it replaces.
+    public func upsert(account: AccountRecord, replacing oldRef: String? = nil) throws {
         lock.lock()
         defer { lock.unlock() }
         var accounts = accountsByProvider[account.providerId] ?? []
+        accounts.removeAll { $0.accountRef == oldRef }
         if let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef }) {
             accounts[index] = account
         } else {
