@@ -86,13 +86,12 @@ describe("callProviderHttp", () => {
     expect(error.kind).toBe("permissionDenied");
   });
 
-  test.each(["AbortError", "TimeoutError"])("maps DOMException %s to timeout and redacts secrets", async (name) => {
+  test.each(["AbortError", "TimeoutError"])("maps DOMException %s to timeout without its text", async (name) => {
     const error = await errorOf(call(async () => {
-      throw new DOMException("token-secret failed", name);
-    }, { extraSecrets: ["token-secret"] }));
+      throw new DOMException("https://example.com/token-secret failed", name);
+    }));
     expect(error.kind).toBe("timeout");
-    expect(error.message).toContain("[redacted]");
-    expect(error.message).not.toContain("token-secret");
+    expect(error.message).toBe("usage endpoint request timed out");
   });
 
   test.each(["AbortError", "TimeoutError"])("classifies real in-flight fetch cancellation with %s", async (name) => {
@@ -155,11 +154,10 @@ describe("callProviderHttp", () => {
     }
   });
 
-  test("maps network failures to transport", async () => {
-    const error = await errorOf(call(async () => { throw new Error("token-secret offline"); }, { extraSecrets: ["token-secret"] }));
+  test("maps network failures to transport without their text", async () => {
+    const error = await errorOf(call(async () => { throw new Error("https://example.com/token-secret offline"); }));
     expect(error.kind).toBe("transport");
-    expect(error.message).toContain("[redacted]");
-    expect(error.message).not.toContain("token-secret");
+    expect(error.message).toBe("network failure contacting usage endpoint");
   });
 
   test("throws malformedPayload only when JSON is read", async () => {
