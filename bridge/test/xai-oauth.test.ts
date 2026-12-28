@@ -51,6 +51,7 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 42,
     limit: 100,
+    remaining: 58,
     resetsAtMs: WEEKLY_RESET_MS,
   },
   {
@@ -61,6 +62,7 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 10,
     limit: 100,
+    remaining: 90,
     resetsAtMs: WEEKLY_RESET_MS,
   },
   {
@@ -71,6 +73,7 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 0,
     limit: 100,
+    remaining: 100,
     resetsAtMs: WEEKLY_RESET_MS,
   },
   {
@@ -81,6 +84,7 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
     severity: "warning",
     used: 87.5,
     limit: 100,
+    remaining: 12.5,
     resetsAtMs: WEEKLY_RESET_MS,
   },
   {
@@ -91,8 +95,12 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 25,
     limit: 100,
+    remaining: 75,
   },
 ];
+
+/** A failed limit call leaves this row; the app counts it in skippedLimits. */
+const UNREAD_WINDOW: UsageWindow = { id: "unread:1", unit: "unknown", severity: "unknown" };
 
 /** Unified-billing credits shape: omitted creditUsagePercent -> inferred weekly. */
 const UNIFIED_CREDITS_PAYLOAD = {
@@ -124,6 +132,7 @@ const MONTHLY_WINDOWS: readonly UsageWindow[] = [
     severity: "ok",
     used: 30,
     limit: 120,
+    remaining: 90,
     resetsAtMs: Date.parse("2026-09-01T00:00:00Z"),
   },
   {
@@ -134,6 +143,7 @@ const MONTHLY_WINDOWS: readonly UsageWindow[] = [
     severity: "exhausted",
     used: 50,
     limit: 50,
+    remaining: 0,
   },
 ];
 
@@ -203,39 +213,70 @@ describe("xAI exact amount ratios", () => {
   // Both source amounts are finite; their ratio is not a valid wire number.
   const monthlyOverflow = { ...monthly, used: { val: Number.MAX_VALUE }, monthlyLimit: { val: Number.MIN_VALUE } };
   const onDemandOverflow = { onDemandUsed: { val: Number.MAX_VALUE }, onDemandCap: { val: Number.MIN_VALUE } };
-  for (const [scenario, creditsStatus, credits, monthlyStatus, included, expected] of [
-    ["monthly-at-cap", 500, {}, 200, { ...monthly, used: { val: 100 } }, [["included:1mo", 100]]],
-    ["monthly-overage", 500, {}, 200, monthly, [["included:1mo", 120]]],
-    ["optional-monthly-overage", 200, weekly, 200, monthly, [["credits:1w", 42], ["included:1mo", 120]]],
-    ["weekly-on-demand-overage", 200, { ...weekly, ...onDemand }, 500, {}, [["credits:1w", 42], ["on-demand", 120]]],
-    ["monthly-on-demand-overage", 500, {}, 200, { ...monthly, used: { val: 42 }, ...onDemand }, [["included:1mo", 42], ["on-demand", 120]]],
-    ["weekly-monthly-overflow", 200, weekly, 200, monthlyOverflow, [["credits:1w", 42]]],
-    ["weekly-on-demand-overflow", 200, { ...weekly, ...onDemandOverflow }, 500, {}, [["credits:1w", 42]]],
-    ["monthly-overflow-valid-on-demand", 500, {}, 200, { ...monthlyOverflow, ...onDemand, onDemandUsed: { val: 42 } }, [["on-demand", 42]]],
-    ["monthly-valid-on-demand-overflow", 500, {}, 200, { ...monthly, used: { val: 42 }, ...onDemandOverflow }, [["included:1mo", 42]]],
-    ["both-ratios-overflow", 200, {}, 200, { ...monthlyOverflow, ...onDemandOverflow }, []],
-  ] as const) {
-    test(`preserves exact finite ratios and valid siblings: ${scenario}`, async () => {
+  // [id, used, limit, resolvedFraction, severity, remaining]
+  const credit = ["xai-oauth:credits:1w", 42, 100, 0.42, "ok", 58];
+  const monthlyOverflowRow = ["xai-oauth:included:1mo", undefined, 5e-324, Infinity, "exhausted", 0];
+  const onDemandOverflowRow = ["xai-oauth:on-demand", undefined, 5e-324, Infinity, "exhausted", 0];
+  const unread = ["unread:1", undefined, undefined, undefined, "unknown", undefined];
+  type RatioRow = (string | number | undefined)[];
+  type RatioScenario = readonly [
+    string,
+    number,
+    Record<string, unknown>,
+    number,
+    Record<string, unknown>,
+    RatioRow[],
+  ];
+  const scenarios: readonly RatioScenario[] = [
+    ["monthly-at-cap", 500, {}, 200, { ...monthly, used: { val: 100 } }, [
+      ["xai-oauth:included:1mo", 100, 100, 1, "exhausted", 0], unread,
+    ]],
+    ["monthly-overage", 500, {}, 200, monthly, [
+      ["xai-oauth:included:1mo", 120, 100, 1.2, "exhausted", 0], unread,
+    ]],
+    ["optional-monthly-overage", 200, weekly, 200, monthly, [
+      credit, ["xai-oauth:included:1mo", 120, 100, 1.2, "exhausted", 0],
+    ]],
+    ["weekly-on-demand-overage", 200, { ...weekly, ...onDemand }, 500, {}, [
+      credit, ["xai-oauth:on-demand", 120, 100, 1.2, "exhausted", 0], unread,
+    ]],
+    ["monthly-on-demand-overage", 500, {}, 200, { ...monthly, used: { val: 42 }, ...onDemand }, [
+      ["xai-oauth:included:1mo", 42, 100, 0.42, "ok", 58],
+      ["xai-oauth:on-demand", 120, 100, 1.2, "exhausted", 0], unread,
+    ]],
+    ["weekly-monthly-overflow", 200, weekly, 200, monthlyOverflow, [credit, monthlyOverflowRow]],
+    ["weekly-on-demand-overflow", 200, { ...weekly, ...onDemandOverflow }, 500, {}, [
+      credit, onDemandOverflowRow, unread,
+    ]],
+    ["monthly-overflow-valid-on-demand", 500, {}, 200, { ...monthlyOverflow, ...onDemand, onDemandUsed: { val: 42 } }, [
+      monthlyOverflowRow, ["xai-oauth:on-demand", 42, 100, 0.42, "ok", 58], unread,
+    ]],
+    ["monthly-valid-on-demand-overflow", 500, {}, 200, { ...monthly, used: { val: 42 }, ...onDemandOverflow }, [
+      ["xai-oauth:included:1mo", 42, 100, 0.42, "ok", 58], onDemandOverflowRow, unread,
+    ]],
+    ["both-ratios-overflow", 200, {}, 200, { ...monthlyOverflow, ...onDemandOverflow }, [
+      monthlyOverflowRow, onDemandOverflowRow,
+    ]],
+  ];
+  for (const [scenario, creditsStatus, credits, monthlyStatus, included, expected] of scenarios) {
+    test(`keeps exact ratios, valid siblings and unread rows: ${scenario}`, async () => {
       const fetcher = mockFetcher({
         [`GET ${CREDITS_URL}`]: { status: creditsStatus, body: { config: credits } },
         [`GET ${MONTHLY_URL}`]: { status: monthlyStatus, body: { config: included } },
       });
-      const action = () => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
-      if (expected.length === 0) {
-        await expectKind(action, "noData");
-      } else {
-        const result = await action();
-        expect(result.report.windows.map(({ id, used, limit, resolvedFraction, severity }) => ({
-          id, used, limit, resolvedFraction, severity,
-        }))).toEqual(expected.map(([suffix, used]) => ({
-          id: `xai-oauth:${suffix}`, used, limit: 100, resolvedFraction: used / 100,
-          severity: used >= 100 ? "exhausted" : "ok",
-        })));
-        for (const row of result.report.windows) {
-          expect(fractionsConsistent(row.resolvedFraction ?? NaN, row.used ?? NaN, row.limit ?? NaN)).toBe(true);
+      const result = await xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+      expect(result.report.windows.map((row) => [
+        row.id, row.used, row.limit, row.resolvedFraction, row.severity, row.remaining,
+      ])).toEqual(expected);
+      for (const row of result.report.windows) {
+        if (
+          row.used !== undefined && row.limit !== undefined && row.limit > 0 &&
+          row.resolvedFraction !== undefined && Number.isFinite(row.resolvedFraction)
+        ) {
+          expect(fractionsConsistent(row.resolvedFraction, row.used, row.limit)).toBe(true);
         }
-        expect(JSON.stringify(result)).not.toContain(ACCESS);
       }
+      expect(JSON.stringify(result)).not.toContain(ACCESS);
       expect(fetcher.calls.map(call => call.url)).toEqual([CREDITS_URL, MONTHLY_URL]);
     });
   }
@@ -274,29 +315,50 @@ describe("xaiOauthConnector", () => {
             ? { config: { ...WEEKLY_PAYLOAD.config, isUnifiedBillingUser: true } } : MONTHLY_PAYLOAD);
         };
         const result = await xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
-        expect(result.report.windows).toEqual(failedEndpoint === "credits" ? MONTHLY_WINDOWS : WEEKLY_WINDOWS);
+        expect(result.report.windows).toEqual([
+          ...(failedEndpoint === "credits" ? MONTHLY_WINDOWS : WEEKLY_WINDOWS),
+          UNREAD_WINDOW,
+        ]);
         expect(calls).toEqual([CREDITS_URL, MONTHLY_URL]);
       });
     }
   }
 
   for (const [status, kind] of [[401, "authRequired"], [403, "permissionDenied"], [429, "rateLimited"]] as const) {
-    for (const failedEndpoint of [CREDITS_URL, MONTHLY_URL]) {
-      test(`does not recover billing ${status} from ${failedEndpoint}`, async () => {
+    test(`reports billing ${status} as an unread limit when the other call answered`, async () => {
+      for (const failedEndpoint of [CREDITS_URL, MONTHLY_URL]) {
         const calls: string[] = [];
         const fetcher: Fetcher = async url => {
           calls.push(url);
-          return url === failedEndpoint ? Response.json({}, { status, headers: { "retry-after": "19" } })
-            : Response.json({ config: { ...WEEKLY_PAYLOAD.config, isUnifiedBillingUser: true } });
+          if (url === failedEndpoint) return Response.json({}, { status, headers: { "retry-after": "19" } });
+          return Response.json(url === CREDITS_URL
+            ? { config: { ...WEEKLY_PAYLOAD.config, isUnifiedBillingUser: true } }
+            : MONTHLY_PAYLOAD);
         };
-        const error = await expectKind(() => xaiOauthConnector.fetchUsage({
+        const response = await xaiOauthConnector.fetchUsage({
           request: usageRequest({ credential: oauthCredential({ refresh: null, identity: { email: "synthetic@example.invalid" } }) }),
           fetcher, nowMs: NOW_MS,
-        }), kind);
-        expect(calls).toEqual(failedEndpoint === CREDITS_URL ? [CREDITS_URL] : [CREDITS_URL, MONTHLY_URL]);
-        if (status === 429) expect(error.retryAfterMs).toBe(19_000);
-      });
-    }
+        });
+        expect(response.report.windows).toEqual(failedEndpoint === CREDITS_URL
+          ? [...MONTHLY_WINDOWS, UNREAD_WINDOW]
+          : [...WEEKLY_WINDOWS, UNREAD_WINDOW]);
+        expect(calls).toEqual([CREDITS_URL, MONTHLY_URL]);
+      }
+    });
+
+    test(`fails with typed ${status} when both billing calls refuse`, async () => {
+      const calls: string[] = [];
+      const fetcher: Fetcher = async url => {
+        calls.push(url);
+        return Response.json({}, { status, headers: { "retry-after": "19" } });
+      };
+      const error = await expectKind(() => xaiOauthConnector.fetchUsage({
+        request: usageRequest({ credential: oauthCredential({ refresh: null, identity: { email: "synthetic@example.invalid" } }) }),
+        fetcher, nowMs: NOW_MS,
+      }), kind);
+      expect(calls).toEqual([CREDITS_URL, MONTHLY_URL]);
+      if (status === 429) expect(error.retryAfterMs).toBe(19_000);
+    });
   }
 
   test("does not invent inferred unified weekly quota after a monthly failure", async () => {
@@ -314,7 +376,7 @@ describe("xaiOauthConnector", () => {
       } } },
       [`GET ${MONTHLY_URL}`]: { status: 200, body: { config: {} } },
     });
-    await expectKind(() => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }), "noData");
+    await expectKind(() => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }), "malformedPayload");
   });
 
   test("rejects redirects on userinfo, refresh and billing in actual RequestInit", async () => {
@@ -385,8 +447,13 @@ describe("xaiOauthConnector", () => {
   });
 
   test("keeps the inferred weekly shape when the monthly config confirms no monthly quota", async () => {
+    const currentPeriod = {
+      start: new Date(Date.now() - 86_400_000).toISOString(),
+      end: new Date(Date.now() + 6 * 86_400_000).toISOString(),
+      type: "WEEK",
+    };
     const fetcher = mockFetcher({
-      [`GET ${CREDITS_URL}`]: { status: 200, body: UNIFIED_CREDITS_PAYLOAD },
+      [`GET ${CREDITS_URL}`]: { status: 200, body: { config: { currentPeriod, isUnifiedBillingUser: true } } },
       [`GET ${MONTHLY_URL}`]: {
         status: 200,
         body: {
@@ -409,7 +476,8 @@ describe("xaiOauthConnector", () => {
         severity: "ok",
         used: 0,
         limit: 100,
-        resetsAtMs: WEEKLY_RESET_MS,
+        remaining: 100,
+        resetsAtMs: Date.parse(currentPeriod.end),
       },
     ]);
   });
@@ -438,7 +506,11 @@ describe("xaiOauthConnector", () => {
   });
 
   test("maps 401 to authRequired when no refresh material exists", async () => {
-    const fetcher = mockFetcher({ [`GET ${CREDITS_URL}`]: { status: 401, body: { error: "unauthorized" } } });
+    const fetcher = mockFetcher({
+      [`GET ${USERINFO_URL}`]: { status: 401, body: { error: "unauthorized" } },
+      [`GET ${CREDITS_URL}`]: { status: 401, body: { error: "unauthorized" } },
+      [`GET ${MONTHLY_URL}`]: { status: 401, body: { error: "unauthorized" } },
+    });
     const error = await expectKind(
       () =>
         xaiOauthConnector.fetchUsage({
@@ -454,6 +526,7 @@ describe("xaiOauthConnector", () => {
   test("maps 429 with Retry-After to rateLimited", async () => {
     const fetcher = mockFetcher({
       [`GET ${CREDITS_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { error: "slow_down" } },
+      [`GET ${MONTHLY_URL}`]: { status: 429, headers: { "retry-after": "30" }, body: { error: "slow_down" } },
     });
     const error = await expectKind(
       () => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
@@ -470,14 +543,14 @@ describe("xaiOauthConnector", () => {
     );
   });
 
-  test("maps a payload with no usable rows to noData", async () => {
+  test("maps a payload with no usable rows to malformedPayload", async () => {
     const fetcher = mockFetcher({
       [`GET ${CREDITS_URL}`]: { status: 200, body: { config: {} } },
       [`GET ${MONTHLY_URL}`]: { status: 200, body: { config: {} } },
     });
     await expectKind(
       () => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "noData",
+      "malformedPayload",
     );
   });
 
@@ -488,7 +561,7 @@ describe("xaiOauthConnector", () => {
     });
     await expectKind(
       () => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "noData",
+      "malformedPayload",
     );
   });
 
@@ -602,6 +675,7 @@ describe("xaiOauthConnector", () => {
         // No refresh_token in the response: OMP keeps the previous one.
         return jsonResponse({ access_token: ACCESS_2, expires_in: 3600 }, 200);
       }
+      if (url === MONTHLY_URL) return jsonResponse({ error: "unauthorized" }, 401);
       creditsCalls += 1;
       return creditsCalls === 1
         ? jsonResponse({ error: "unauthorized" }, 401)
@@ -612,12 +686,13 @@ describe("xaiOauthConnector", () => {
 
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${CREDITS_URL}`,
+      `GET ${MONTHLY_URL}`,
       `GET ${DISCOVERY_URL}`,
       `POST ${TOKEN_URL}`,
       `GET ${CREDITS_URL}`,
     ]);
     expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(new Headers(calls[3]?.init.headers).get("authorization")).toBe(`Bearer ${ACCESS_2}`);
+    expect(new Headers(calls[4]?.init.headers).get("authorization")).toBe(`Bearer ${ACCESS_2}`);
     expect(response.refreshedCredential).toEqual({
       kind: "oauth",
       secret: ACCESS_2,
@@ -647,7 +722,14 @@ describe("xaiOauthConnector", () => {
       "authRequired",
     );
     expect(error.message).not.toContain(ACCESS_2);
-    expect(calls).toHaveLength(4);
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${CREDITS_URL}`,
+      `GET ${MONTHLY_URL}`,
+      `GET ${DISCOVERY_URL}`,
+      `POST ${TOKEN_URL}`,
+      `GET ${CREDITS_URL}`,
+      `GET ${MONTHLY_URL}`,
+    ]);
     // The rotated bundle rides the error envelope so the caller persists it
     // before surfacing the failure — xAI rotation burns the old refresh token.
     expect(error.refreshedCredential).toEqual({
@@ -1241,7 +1323,9 @@ describe("xAI native transport and cancellation controls", () => {
         if (endpoint === TOKEN_URL) await expectKind(action, "transport");
         else {
           const response = await action();
-          expect(response.report.windows).toEqual(endpoint === CREDITS_URL ? MONTHLY_WINDOWS : WEEKLY_WINDOWS);
+          expect(response.report.windows).toEqual(endpoint === CREDITS_URL
+            ? [...MONTHLY_WINDOWS, UNREAD_WINDOW]
+            : WEEKLY_WINDOWS);
         }
         expect(sourceHits).toBe(1);
         expect(targetHits).toBe(0);
@@ -1275,6 +1359,7 @@ describe("xAI native transport and cancellation controls", () => {
           }
           return Response.json(url === CREDITS_URL ? WEEKLY_PAYLOAD : {});
         }
+        if (url === MONTHLY_URL) return Response.json({ config: { monthlyLimit: { val: 0 } } });
         throw new Error("fallback after parent cancellation");
       };
       const request = usageRequest({ credential: oauthCredential({ expiresAtMs: null }) });
@@ -1287,9 +1372,13 @@ describe("xAI native transport and cancellation controls", () => {
       } else {
         const error = await expectKind(action, "timeout");
         expect(error.refreshedCredential).toMatchObject({ oauth: { access: ACCESS_2, refresh: REFRESH_2 } });
-        expect(calls).not.toContain(MONTHLY_URL);
-        if (scenario === "identity-cancel") expect(calls).not.toContain(CREDITS_URL);
       }
+      const expectedCalls = scenario === "identity-cancel"
+        ? [DISCOVERY_URL, TOKEN_URL, USERINFO_URL]
+        : scenario === "identity-timeout"
+          ? [DISCOVERY_URL, TOKEN_URL, USERINFO_URL, CREDITS_URL]
+          : [DISCOVERY_URL, TOKEN_URL, USERINFO_URL, CREDITS_URL, MONTHLY_URL];
+      expect(calls).toEqual(expectedCalls);
       expect(observedAbort).toBe(true);
       expect(durations).toEqual([request.deadlineAtMs - NOW_MS, 15_000]);
     });

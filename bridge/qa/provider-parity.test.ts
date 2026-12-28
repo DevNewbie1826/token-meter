@@ -10,9 +10,12 @@ import type { BridgeRequest, UsageWindow } from "../src/protocol";
 
 function assertWindows(scenario: Scenario, windows: readonly UsageWindow[]) {
   if (scenario === "xai-overage") {
-    expect(windows.map(w => [w.used, w.limit, w.resolvedFraction, w.severity])).toEqual([
+    // The credits call fails; the connection reports it as an unread limit row.
+    expect(windows.map(w => w.id)).toEqual(["xai-oauth:included:1mo", "xai-oauth:on-demand", "unread:1"]);
+    expect(windows.slice(0, 2).map(w => [w.used, w.limit, w.resolvedFraction, w.severity])).toEqual([
       [120, 100, 1.2, "exhausted"], [120, 100, 1.2, "exhausted"],
     ]);
+    expect(windows[2]).toEqual({ id: "unread:1", unit: "unknown", severity: "unknown" });
   } else if (scenario.startsWith("xai-")) {
     const percent = Number(scenario.slice(4));
     expect(windows).toHaveLength(4);

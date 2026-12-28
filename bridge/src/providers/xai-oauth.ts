@@ -488,7 +488,13 @@ export const createXaiOauthConnector = (
       // response, the stored identity or the access-token JWT subject.
       let email = oauth.oauth.identity?.["email"]?.trim().toLowerCase();
       let accountId = oauth.oauth.identity?.["accountId"];
-      if (email === undefined) {
+      // An expired token with no refresh material is skipped by the copy before
+      // any request; do not spend an identity lookup on it either.
+      const expiredWithoutRefresh =
+        oauth.oauth.expiresAtMs !== undefined &&
+        oauth.oauth.expiresAtMs <= nowMs &&
+        !hasRefreshMaterial(oauth.oauth);
+      if (!expiredWithoutRefresh && email === undefined) {
         const identity = await fetchXaiIdentity(oauth.oauth.access, fetcher, signal, timeoutSignal);
         if (identity !== null) {
           accountId = identity.accountId ?? accountId;
