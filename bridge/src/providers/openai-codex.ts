@@ -285,9 +285,10 @@ async function fetchCodexUpstreamUsage(input: {
   readonly request: BridgeRequest;
   readonly fetcher: Fetcher;
   readonly nowMs: number;
+  readonly signal: AbortSignal;
   readonly credential: OAuthCredential;
 }): Promise<{ readonly response: BridgeSuccessResponse; readonly resetCredits: number | undefined }> {
-  const { request, fetcher, nowMs, credential } = input;
+  const { request, fetcher, nowMs, signal, credential } = input;
   const identity = credential.oauth.identity;
   const accountId = identity?.["accountId"];
   const email = identity?.["email"];
@@ -309,6 +310,7 @@ async function fetchCodexUpstreamUsage(input: {
     connectorVersion: CONNECTOR_VERSION,
     sourceKind: "privateApi",
     endpointLabel: "OpenAI Codex usage endpoint",
+    signal,
     credentialFields,
     ...(baseUrl !== undefined ? { baseUrl } : {}),
     limitCall: (url) => (url.endsWith("/wham/usage") ? { limit: "usage" } : undefined),
@@ -364,7 +366,7 @@ export async function fetchOpenAICodexUsage(input: OpenAICodexUsageInput): Promi
   }
 
   try {
-    const first = await fetchCodexUpstreamUsage({ request, fetcher, nowMs, credential: current });
+    const first = await fetchCodexUpstreamUsage({ request, fetcher, nowMs, signal, credential: current });
     return finishCodexResponse(first.response, first.resetCredits, rotated);
   } catch (error) {
     // 401 mid-flow: rotate once and retry once (bridge common rule).
@@ -372,7 +374,7 @@ export async function fetchOpenAICodexUsage(input: OpenAICodexUsageInput): Promi
       current = await rotateCodexToken(credential, fetcher, signal, nowMs);
       rotated = current;
       try {
-        const retry = await fetchCodexUpstreamUsage({ request, fetcher, nowMs, credential: current });
+        const retry = await fetchCodexUpstreamUsage({ request, fetcher, nowMs, signal, credential: current });
         return finishCodexResponse(retry.response, retry.resetCredits, rotated);
       } catch (retryError) {
         throw rethrowWithRefreshedCredential(retryError, rotated);

@@ -12,6 +12,7 @@ import type { AuthEvent, AuthEvents } from "../src/dispatch";
 import { pkceChallengeFromVerifier } from "../src/auth/pkce";
 import { buildUsageRequest, expectNoModelFields, mockFetcher } from "./helpers";
 import type { MockResponse, MockRouteRule } from "./helpers";
+import type { Fetcher } from "../src/dispatch";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -627,6 +628,27 @@ describe("openaiCodexConnector — OAuth rotation", () => {
     expect(new Headers(fetcher.calls[2]?.init.headers).get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
     expect(response.status).toBe("ok");
     expect(response.refreshedCredential?.kind).toBe("oauth");
+  });
+
+  test("renewing the login does not give the usage request new time", async () => {
+    const fetcher: Fetcher = async (url, init) => {
+      if (url === TOKEN_URL) {
+        await Bun.sleep(60);
+        return Response.json(REFRESH_BODY);
+      }
+      const renewed = new Headers(init.headers).get("authorization")?.endsWith(ROTATED_ACCESS) === true;
+      if (renewed) {
+        await new Promise<void>((resolve, reject) => {
+          setTimeout(resolve, 100);
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      return new Response(null, { status: 401 });
+    };
+    const error = await openaiCodexConnector.fetchUsage({
+      request: { ...codexUsageRequest(), deadlineAtMs: NOW_MS + 120 }, fetcher, nowMs: NOW_MS,
+    }).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toMatchObject({ kind: "timeout", refreshedCredential: { kind: "oauth" } });
   });
 
   test("keeps a pre-rotated credential when the usage call is rate limited", async () => {
