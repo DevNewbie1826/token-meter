@@ -37,7 +37,7 @@ const VALIDATION_URL = "https://api.code.umans.ai/v1/messages";
 const VALIDATION_MODEL = "umans-coder";
 /** OMP VALIDATION_TIMEOUT_MS in packages/ai/src/registry/api-key-validation.ts. */
 const VALIDATION_TIMEOUT_MS = 15_000;
-const PASTE_HINT = "Create or copy your Umans API key from Dashboard → API Keys.";
+const PASTE_HINT = "Umans 대시보드의 API Keys에서 API 키를 만들거나 복사해 입력해 주세요.";
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
 

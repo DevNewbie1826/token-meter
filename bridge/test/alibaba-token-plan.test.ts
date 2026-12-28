@@ -580,13 +580,11 @@ describe("alibaba-token-plan auth — apiKey login", () => {
 // --- Duplex prompts (OMP onPrompt flow mapped onto events.requestInput) ---
 
 const REGION_PROMPT =
-  "Select QwenCloud Token Plan region: 1=International (default), 2=China (Beijing), 3=Custom — enter 1, 2, or 3";
-const CUSTOM_URL_PROMPT = "Enter custom Token Plan base URL";
-const API_KEY_PROMPT = "Paste your QwenCloud Token Plan API key";
-const INTL_COOKIE_PROMPT =
-  "Optional quota reporting: open browser DevTools → Network, reload the Token Plan page, filter for api.json, and select the cs-data.qwencloud.com/data/api.json request whose api query ends in /tokenplan/personal/api/v2/usage. Copy Request Headers → Cookie, then paste the complete name=value; ... value here, or press Enter to skip.";
-const CHINA_COOKIE_PROMPT =
-  "Optional quota reporting: open browser DevTools → Network, reload the Token Plan page, filter for api.json, and select the bailian-cs.console.aliyun.com/data/api.json request whose api query ends in /tokenplan/personal/api/v2/usage. Copy Request Headers → Cookie, then paste the complete name=value; ... value here, or press Enter to skip.";
+  "QwenCloud Token Plan 서버를 고르세요: 1=국제(기본), 2=중국(베이징), 3=직접 입력 — 1, 2, 3 중 하나를 입력해 주세요.";
+const CUSTOM_URL_PROMPT = "Token Plan 기준 URL을 입력해 주세요.";
+const API_KEY_PROMPT = "QwenCloud Token Plan API 키를 붙여넣어 주세요.";
+const COOKIE_PROMPT =
+  "선택 사항(사용량 조회): 브라우저에서 Token Plan 페이지를 연 뒤 개발자 도구 → 네트워크에서 api.json 요청을 찾으세요. cs-data.qwencloud.com/data/api.json(중국은 bailian-cs.console.aliyun.com/data/api.json) 가운데 api 쿼리가 /tokenplan/personal/api/v2/usage로 끝나는 요청의 요청 헤더 → Cookie 값을 name=value; ... 전체 그대로 붙여넣으세요. 건너뛰려면 비워 두고 Enter를 누르세요.";
 
 describe("alibaba-token-plan auth — duplex prompts", () => {
   test("requests region, key and cookie over the duplex channel when inputs are missing", async () => {
@@ -613,12 +611,12 @@ describe("alibaba-token-plan auth — duplex prompts", () => {
     expect(prompts).toEqual([
       { prompt: REGION_PROMPT, inputKind: "apiBaseUrl", sensitive: false },
       { prompt: API_KEY_PROMPT, inputKind: "text", sensitive: true },
-      { prompt: INTL_COOKIE_PROMPT, inputKind: "cookieHeader", sensitive: true },
+      { prompt: COOKIE_PROMPT, inputKind: "cookieHeader", sensitive: true },
     ]);
     expect(events).toEqual([
       { type: "openUrl", url: "https://home.qwencloud.com/billing/subscription/token-plan-individual" },
       { type: "waiting", detail: "Validating API key..." },
-      { type: "pasteHint", detail: INTL_COOKIE_PROMPT },
+      { type: "pasteHint", detail: COOKIE_PROMPT },
     ]);
     expect(fetchCalls).toHaveLength(1);
     expect(fetchCalls[0]?.url).toBe(`${INTL_BASE_URL}/models`);
@@ -650,8 +648,8 @@ describe("alibaba-token-plan auth — duplex prompts", () => {
       new AbortController().signal,
     );
 
-    expect(prompts.map((prompt) => prompt.prompt)).toEqual([REGION_PROMPT, API_KEY_PROMPT, CHINA_COOKIE_PROMPT]);
-    expect(prompts[2]).toEqual({ prompt: CHINA_COOKIE_PROMPT, inputKind: "cookieHeader", sensitive: true });
+    expect(prompts.map((prompt) => prompt.prompt)).toEqual([REGION_PROMPT, API_KEY_PROMPT, COOKIE_PROMPT]);
+    expect(prompts[2]).toEqual({ prompt: COOKIE_PROMPT, inputKind: "cookieHeader", sensitive: true });
     expect(events[0]).toEqual({ type: "openUrl", url: "https://www.aliyun.com/benefit/scene/tokenplan" });
     expect(fetchCalls[0]?.url).toBe(`${CN_BASE_URL}/models`);
     expect(result.credential).toEqual({
@@ -685,7 +683,7 @@ describe("alibaba-token-plan auth — duplex prompts", () => {
       REGION_PROMPT,
       CUSTOM_URL_PROMPT,
       API_KEY_PROMPT,
-      INTL_COOKIE_PROMPT,
+      COOKIE_PROMPT,
     ]);
     expect(prompts[1]).toEqual({ prompt: CUSTOM_URL_PROMPT, inputKind: "apiBaseUrl", sensitive: false });
     expect(fetchCalls[0]?.url).toBe(`${customBase}/models`);

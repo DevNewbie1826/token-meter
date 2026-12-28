@@ -163,7 +163,7 @@ export async function loginMiniMaxCode(
   events.onEvent({ type: "openUrl", url: AUTH_URL });
   events.onEvent({
     type: "pasteHint",
-    detail: "Subscribe to Token Plan and copy your API key. Paste your MiniMax Token Plan API key.",
+    detail: "Token Plan을 구독한 뒤 MiniMax Token Plan API 키를 복사해 입력해 주세요.",
   });
   throwIfLoginCancelled(signal);
   const secret = inputs.apiKey?.trim() ?? "";

@@ -202,7 +202,7 @@ describe("syntheticAuth", () => {
     expect(result.accountLabel).toBeUndefined();
     expect(events).toEqual([
       { type: "openUrl", url: DASHBOARD_URL },
-      { type: "pasteHint", detail: "Copy your API key from the Synthetic dashboard" },
+      { type: "pasteHint", detail: "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요." },
       { type: "waiting", detail: "Validating API key..." },
     ]);
     expect(fetcher.calls).toHaveLength(1);

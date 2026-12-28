@@ -141,7 +141,7 @@ describe("opencodeGoAuth", () => {
       expect(calls).toHaveLength(0);
       expect(events).toEqual([
         { type: "openUrl", url: AUTH_URL },
-        { type: "pasteHint", detail: "Log in and copy your API key, then paste your OpenCode Zen API key" },
+        { type: "pasteHint", detail: "로그인한 뒤 OpenCode Zen API 키를 복사해 입력해 주세요." },
       ]);
       expect(result).toEqual({ credential: { kind: "apiKey", secret: API_KEY } });
       expect(result.accountLabel).toBeUndefined();

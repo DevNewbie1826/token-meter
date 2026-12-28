@@ -60,7 +60,7 @@ describe("umansAuth", () => {
 
     expect(events).toEqual([
       { type: "openUrl", url: AUTH_URL },
-      { type: "pasteHint", detail: "Create or copy your Umans API key from Dashboard → API Keys." },
+      { type: "pasteHint", detail: "Umans 대시보드의 API Keys에서 API 키를 만들거나 복사해 입력해 주세요." },
       { type: "waiting", detail: "Validating API key..." },
     ]);
     expect(result).toEqual({ credential: { kind: "apiKey", secret: API_KEY } });

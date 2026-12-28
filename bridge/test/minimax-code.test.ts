@@ -315,7 +315,7 @@ describe("minimaxCodeAuth", () => {
       { type: "openUrl", url: AUTH_URL },
       {
         type: "pasteHint",
-        detail: "Subscribe to Token Plan and copy your API key. Paste your MiniMax Token Plan API key.",
+        detail: "Token Plan을 구독한 뒤 MiniMax Token Plan API 키를 복사해 입력해 주세요.",
       },
       { type: "waiting", detail: "Validating API key..." },
     ]);

@@ -146,16 +146,14 @@ export async function fetchAlibabaTokenPlanUsage(input: {
 const VALIDATION_TIMEOUT_MS = 15_000;
 const VALIDATION_FETCHER: Fetcher = (url, init) => fetch(url, init);
 
-// OMP onPrompt messages, verbatim; the duplex requestInput channel is the
+// OMP's onPrompt messages, in Korean; the duplex requestInput channel is the
 // bridge's stand-in for OMP's interactive prompts.
 const REGION_PROMPT =
-  "Select QwenCloud Token Plan region: 1=International (default), 2=China (Beijing), 3=Custom — enter 1, 2, or 3";
-const CUSTOM_URL_PROMPT = "Enter custom Token Plan base URL";
-const API_KEY_PROMPT = "Paste your QwenCloud Token Plan API key";
-const INTL_COOKIE_PROMPT =
-  "Optional quota reporting: open browser DevTools → Network, reload the Token Plan page, filter for api.json, and select the cs-data.qwencloud.com/data/api.json request whose api query ends in /tokenplan/personal/api/v2/usage. Copy Request Headers → Cookie, then paste the complete name=value; ... value here, or press Enter to skip.";
-const CHINA_COOKIE_PROMPT =
-  "Optional quota reporting: open browser DevTools → Network, reload the Token Plan page, filter for api.json, and select the bailian-cs.console.aliyun.com/data/api.json request whose api query ends in /tokenplan/personal/api/v2/usage. Copy Request Headers → Cookie, then paste the complete name=value; ... value here, or press Enter to skip.";
+  "QwenCloud Token Plan 서버를 고르세요: 1=국제(기본), 2=중국(베이징), 3=직접 입력 — 1, 2, 3 중 하나를 입력해 주세요.";
+const CUSTOM_URL_PROMPT = "Token Plan 기준 URL을 입력해 주세요.";
+const API_KEY_PROMPT = "QwenCloud Token Plan API 키를 붙여넣어 주세요.";
+const COOKIE_PROMPT =
+  "선택 사항(사용량 조회): 브라우저에서 Token Plan 페이지를 연 뒤 개발자 도구 → 네트워크에서 api.json 요청을 찾으세요. cs-data.qwencloud.com/data/api.json(중국은 bailian-cs.console.aliyun.com/data/api.json) 가운데 api 쿼리가 /tokenplan/personal/api/v2/usage로 끝나는 요청의 요청 헤더 → Cookie 값을 name=value; ... 전체 그대로 붙여넣으세요. 건너뛰려면 비워 두고 Enter를 누르세요.";
 
 export const alibabaTokenPlanAuth: AuthModule = {
   providerId: PROVIDER_ID,
@@ -204,9 +202,8 @@ async function runLogin(inputs: LoginInputs, events: AuthEvents, signal: AbortSi
   events.onEvent({ type: "waiting", detail: "Validating API key..." });
   await validateApiKeyAgainstModelsEndpoint(apiKey, baseUrl, signal);
 
-  const cookiePrompt = isChina ? CHINA_COOKIE_PROMPT : INTL_COOKIE_PROMPT;
-  events.onEvent({ type: "pasteHint", detail: cookiePrompt });
-  const rawCookie = await resolveCookieHeader(inputs, events, signal, cookiePrompt);
+  events.onEvent({ type: "pasteHint", detail: COOKIE_PROMPT });
+  const rawCookie = await resolveCookieHeader(inputs, events, signal, COOKIE_PROMPT);
   const cookie = rawCookie.trim().replace(/^Cookie:\s*/i, "").trim();
   const cookieRequestHost = isChina ? "bailian-cs.console.aliyun.com" : "cs-data.qwencloud.com";
   if (

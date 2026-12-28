@@ -22,7 +22,7 @@ const PROVIDER_ID = "synthetic";
 const CONNECTOR_VERSION = "synthetic-1";
 const MODELS_URL = "https://api.synthetic.new/openai/v1/models";
 const DASHBOARD_URL = "https://dev.synthetic.new/docs/api/overview";
-const PASTE_HINT = "Copy your API key from the Synthetic dashboard";
+const PASTE_HINT = "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요.";
 /** OMP `VALIDATION_TIMEOUT_MS` in packages/ai/src/registry/api-key-validation.ts. */
 const VALIDATION_TIMEOUT_MS = 15_000;
 
