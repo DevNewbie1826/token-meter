@@ -236,10 +236,14 @@ function dirtyUnder(targetDir: string): string {
   return result.stdout.trim();
 }
 
+function assertCleanTarget(targetDir: string): void {
+  if (dirtyUnder(targetDir) !== "") throw new Error(`refusing to apply: ${targetDir} has uncommitted changes`);
+}
+
 /** G2: refuse on uncommitted changes, read everything first, then replace copies/answers/links/pin. Git is rollback. */
 export function applyUpstream(options: ApplyOptions): ApplyResult {
   const targetDir = options.targetDir ?? UPSTREAM_DIR;
-  if (dirtyUnder(targetDir) !== "") throw new Error(`refusing to apply: ${targetDir} has uncommitted changes`);
+  assertCleanTarget(targetDir);
   const desired = buildDesiredState(options.upstreamRoot, { tag: options.tag, commit: options.commit, released: options.released });
   rmSync(join(targetDir, "copies"), { recursive: true, force: true });
   rmSync(join(targetDir, "answers"), { recursive: true, force: true });
@@ -290,7 +294,8 @@ if (import.meta.main) {
       const flag = apply ? "--apply" : "--check";
       const tag = flagValue(flag);
       if (!tag) throw new Error(`${flag} needs a release tag`);
-      if (!apply) verifyPinnedCopies();
+      if (apply) assertCleanTarget(UPSTREAM_DIR);
+      else verifyPinnedCopies();
       const clone = cloneUpstreamTag(tag);
       try {
         const meta = resolveGitMeta(clone.root, tag);

@@ -186,6 +186,34 @@ describe("sync-upstream --apply", () => {
     expect(existsSync(join(target, "pin.json"))).toBe(false);
   });
 
+  test("refuses a dirty tree before trying to clone the upstream tag", () => {
+    const base = tempDir("tm-up-dirty-cli-");
+    const { repo, target } = makeGitTarget(base);
+    mkdirSync(join(repo, "bridge/scripts"), { recursive: true });
+    const script = join(repo, "bridge/scripts/sync-upstream.ts");
+    writeFileSync(script, readFileSync(join(BRIDGE, "scripts/sync-upstream.ts")));
+    writeFileSync(join(target, "copies/old.txt"), "dirty edit\n");
+
+    const run = spawnSync(process.execPath, [script, "--apply", "v9.9.9"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        https_proxy: "http://127.0.0.1:9",
+        HTTPS_PROXY: "http://127.0.0.1:9",
+        all_proxy: "http://127.0.0.1:9",
+        ALL_PROXY: "http://127.0.0.1:9",
+        no_proxy: "",
+        NO_PROXY: "",
+      },
+      timeout: 30_000,
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(`refusing to apply: ${target} has uncommitted changes`);
+    expect(run.stderr).not.toContain("clone");
+    expect(readFileSync(join(target, "copies/old.txt"), "utf8")).toBe("dirty edit\n");
+  });
+
   test("applies a small invented upstream into a state that --verify accepts", () => {
     const base = tempDir("tm-up-apply-");
     const root = makeSmallUpstream(base);
