@@ -84,6 +84,7 @@ const reader: UpstreamReader = {
   async fetchUsage(params, context) {
     let answer: unknown;
     const report = await syntheticUsageProvider.fetchUsage(params, {
+      ...context,
       fetch: async (target, init) => {
         const response = await context.fetch(target, init);
         if (response.ok) answer = await response.clone().json().catch(() => undefined);
