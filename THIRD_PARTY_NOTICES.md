@@ -72,7 +72,7 @@ oh-my-pi source code pinned at commits
   helper functions and catalog rules the unchanged copies import, following
   the oh-my-pi helpers at the pinned release (not itself an upstream copy)
 
-`bridge/src/providers/nekos.ts` is app-owned and is not derived from
+`bridge/src/providers/thefarmer.ts` is app-owned and is not derived from
 oh-my-pi. The sync tooling under `bridge/scripts/` reads oh-my-pi source
 facts without importing or executing oh-my-pi code.
 

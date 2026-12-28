@@ -322,11 +322,11 @@ describe("alibaba-token-plan connector — error branches", () => {
     expect(response.report.windows[0]!.resetsAtMs).toBe(1787529600000);
   });
 
-  test("maps a session payload without secToken to malformedPayload", async () => {
+  test("a session answer without a token has nothing to show", async () => {
     const fetcher = mockFetcher([
       { when: `GET ${INTL_SESSION_URL}`, respond: { status: 200, body: { code: "0", data: {} } } },
     ]);
-    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("malformedPayload");
+    expect((await bridgeErrorFrom(() => runUsage(fetcher))).kind).toBe("noData");
   });
 
   test("maps a China session page without SEC_TOKEN to malformedPayload", async () => {

@@ -2,7 +2,7 @@
 
 Token Meter ships the reviewed implementations listed in `src/providers/index.ts`:
 `alibaba-token-plan`, `anthropic`, `cursor`, `github-copilot`, `kimi-code`,
-`minimax-code`, `nekos`, `openai-codex`, `opencode-go`, `synthetic`, `thefarmer`,
+`minimax-code`, `openai-codex`, `opencode-go`, `synthetic`, `thefarmer`,
 `umans`, `xai-oauth`, and `zai`. Source discovery is pinned to OMP
 `d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch; copied upstream
 usage readers keep their own pin in `upstream/pin.json`. The scanner reads
@@ -97,7 +97,7 @@ bun run typecheck
 bun run build
 build/token-meter-bridge providers --format json
 cd ..
-swift test --filter 'ProviderManagementTests|NekosCatalogTests'
+swift test --filter ProviderManagementTests
 ```
 
 The registry tests cover published/pending separation, unknown future discovery,

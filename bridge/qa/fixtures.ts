@@ -1,9 +1,8 @@
 // Test-only upstream responses. Never imported by src/cli.ts or providers/index.
-import nekos from "../fixtures/nekos-usage.json";
 import zai from "../fixtures/zai/mixed.json";
 
 export const scenarios = ["management", "empty", "xai-80", "xai-87.5", "xai-89.9", "xai-95", "xai-99.9",
-  "xai-overage", "zai-mixed", "cursor-used", "opencode-12", "nekos"] as const;
+  "xai-overage", "zai-mixed", "cursor-used", "opencode-12"] as const;
 export type Scenario = typeof scenarios[number];
 export function parseScenario(value: string | undefined): Scenario {
   if (!scenarios.includes(value as Scenario)) throw new Error("Unknown QA scenario");
@@ -11,7 +10,7 @@ export function parseScenario(value: string | undefined): Scenario {
 }
 export function providerFor(scenario: Scenario): string | undefined {
   if (scenario.startsWith("xai-")) return "xai-oauth";
-  return ({ "zai-mixed": "zai", "cursor-used": "cursor", "opencode-12": "opencode-go", nekos: "nekos" } as Record<string, string>)[scenario];
+  return ({ "zai-mixed": "zai", "cursor-used": "cursor", "opencode-12": "opencode-go" } as Record<string, string>)[scenario];
 }
 
 export function upstreamRoutes(scenario: Scenario, now: number): Record<string, unknown> {
@@ -50,6 +49,5 @@ export function upstreamRoutes(scenario: Scenario, now: number): Record<string, 
         monthly: { percent: 30, status: "ok", resetsAt: end },
       } },
     } : {}),
-    ...(scenario === "nekos" ? { "GET https://claude.nekos.me/v1/usage/self": nekos } : {}),
   };
 }
