@@ -868,6 +868,21 @@ describe("openai-codex post-switch wire constraints", () => {
     expect(windowById(response, "openai-codex:primary").resetCredits).toBe(2);
   });
 
+  test("an extra call without limits never decides the failure reason", async () => {
+    const { fetcher, calls } = makeFetcher(makePayload(), (url) =>
+      url.endsWith("/accounts/verified_access")
+        ? new Response("", { status: 429, headers: { "retry-after": "120" } })
+        : new Response("", { status: 503 }),
+    );
+    const error = await bridgeErrorFrom(() =>
+      fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
+    );
+    expect(error.kind).toBe("upstreamError");
+    expect(error.retryAfterMs).toBeUndefined();
+    expect(error.message).not.toContain(ACCESS);
+    expect(calls.map((call) => call.url)).toEqual([VERIFIED_ACCESS_URL, USAGE_URL]);
+  });
+
   test("drops upstream raw payloads and metadata so the response stays small", async () => {
     const payload = { ...makePayload(), blob: "x".repeat(3 * 1024 * 1024), plan_type: "pro" };
     const { response, request, calls } = await runUsage(payload);

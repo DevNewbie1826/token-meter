@@ -298,7 +298,8 @@ describe("openaiCodexConnector — quota mapping", () => {
       fetcher,
       nowMs: NOW_MS,
     });
-    expect(new Headers(fetcher.calls[0]?.init.headers).get("ChatGPT-Account-Id")).toBe("acct-from-jwt");
+    const usageCall = fetcher.calls.find((call) => call.url === USAGE_URL);
+    expect(new Headers(usageCall?.init.headers).get("ChatGPT-Account-Id")).toBe("acct-from-jwt");
   });
 
   test("normalizes an identity base URL override and falls back for foreign hosts", async () => {
@@ -1681,7 +1682,8 @@ describe("Codex decoded profile type boundary", () => {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: MINIMAL_BODY } });
       await fetchOpenAICodexUsage({ request: codexUsageRequest({ credential: codexCredential({ access, identity: undefined }) }),
         fetcher, nowMs: NOW_MS });
-      expect(new Headers(fetcher.calls[0]?.init.headers).get("ChatGPT-Account-Id")).toBe("Workspace-Usage");
+      const usageCall = fetcher.calls.find((call) => call.url === USAGE_URL);
+      expect(new Headers(usageCall?.init.headers).get("ChatGPT-Account-Id")).toBe("Workspace-Usage");
     });
   }
 });

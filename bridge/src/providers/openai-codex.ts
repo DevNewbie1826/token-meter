@@ -1,85 +1,37 @@
 /**
- * OpenAI Codex (ChatGPT subscription OAuth) provider: usage connector +
- * browser/device auth module, hand-ported from the pinned oh-my-pi checkout
- * @ 8500092296621a6826b7136e840f8a59ea338958:
+ * OpenAI Codex (ChatGPT subscription OAuth) provider: login and token renewal
+ * stay ours, hand-ported from the pinned oh-my-pi checkout
+ * @ 8500092296621a6826b7136e840f8a59ea338958 (with identity fallback from
+ * d720e81fb747132f0b6c6c0f44eafc887552ec7f):
  *
  * - packages/ai/src/registry/oauth/openai-codex.ts  (client id, authorize
  *   and token endpoints, PKCE browser flow with the fixed loopback listener
  *   plus the manual paste race, headless device authorization,
  *   authorization-code and refresh grants, JWT identity extraction, manual
  *   paste parsing)
- * - packages/ai/src/registry/oauth/callback-server.ts (the fixed-port
- *   callback bind policy and the callback-vs-manual-input race)
- * - packages/ai/src/usage/openai-codex.ts           (wham/usage fetch +
- *   window normalization + rate-limit-reset credit count)
- * - packages/ai/src/usage/openai-codex-base-url.ts  (ChatGPT base URL
- *   normalization)
- * - packages/ai/src/usage/openai-codex-reset.ts     (saved-reset credit
- *   list endpoint and count sync)
- * - packages/catalog/src/wire/codex.ts              (CODEX_BASE_URL,
- *   ORIGINATOR_CODEX "pi")
- * - packages/utils/src/dirs.ts                      (USER_AGENT "omp/17.3.7")
+ * - packages/ai/src/registry/oauth/callback-server.ts (fixed-port callback
+ *   bind policy and callback-vs-manual-input race)
+ * - packages/catalog/src/wire/codex.ts (originator "pi")
  *
- * Kept from the OMP sources (same endpoints, client id, request bodies and
- * normalization boundaries):
- * - Browser login: authorization URL at auth.openai.com/oauth/authorize with
- *   the embedded client id app_EMoamEEZ73f0CkXaXp7hrann, PKCE S256, the
- *   fixed redirect http://localhost:1455/auth/callback, the exact Codex
- *   scope, id_token_add_organizations=true,
- *   codex_cli_simplified_flow=true and originator=pi; the fixed port is
- *   bound with no random-port fallback (OpenAI validates the redirect
- *   against its registered allowlist, OMP redirectUri +
- *   allowPortFallback:false rationale); the captured redirect races the
- *   manual paste prompt (OMP #waitForCallback + onManualCodeInput): each
- *   paste is parsed with OMP's parseCallbackInput (URL / query-string /
- *   raw code[#state]) and an unusable paste (no code, or a state mismatch
- *   when the paste carries one) re-prompts; the token exchange is a
- *   form-urlencoded authorization_code grant at auth.openai.com/oauth/token;
- *   identity (chatgpt_account_id, email, plan type) is decoded from the
- *   access/id token JWT claims and the login fails without an account id;
- *   expiry = now + expires_in (no skew).
- * - Device login (OMP loginOpenAICodexDevice): POST
- *   auth.openai.com/api/accounts/deviceauth/usercode with the client id,
- *   then poll /api/accounts/deviceauth/token with {device_auth_id,
- *   user_code} where 403/404 mean authorization pending; the user visits
- *   auth.openai.com/codex/device and enters the code; polling waits
- *   interval seconds (number or numeric string, default 5) + 3s safety
- *   margin with a 5s first-wait cap, at most 120 polls; the poll returns
- *   {authorization_code, code_verifier} which the shared token exchange
- *   redeems over the redirect https://auth.openai.com/deviceauth/callback.
- * - Refresh: form-urlencoded refresh_token grant (grant_type, refresh_token,
- *   client_id) at the same token endpoint; every token response must carry
- *   access_token, refresh_token and expires_in (OMP validation boundary).
- * - Usage: GET {base}/wham/usage with Bearer access, User-Agent omp/17.3.7
- *   and ChatGPT-Account-Id when an account id is known (credential identity
- *   first, then the access-token JWT claim). {base} normalizes exactly like
- *   OMP: only chatgpt.com / chat.openai.com origins are honored (any extra
- *   path collapses to the origin's /backend-api); anything else falls back
- *   to https://chatgpt.com/backend-api. When the payload reports
- *   rate_limit_reset_credits.available_count > 0 the live count syncs from
- *   GET {base}/wham/rate-limit-reset-credits (best-effort: every failure
- *   keeps the stale payload count, OMP listCodexResetCredits null handling).
- * - Normalization: primary/secondary windows -> ids openai-codex:primary /
- *   openai-codex:secondary with labels from limit_window_seconds (>= 1 day
- *   -> "N Days"/"1 Day" -> `<n>d`; else rounded hours with a 1h floor ->
- *   "N Hours" -> `<n>h`; without a duration the OMP "Primary window"/
- *   "Secondary window" fallback labels), reset time from reset_at (seconds
- *   -> ms coercion) else now + reset_after_seconds, percent amounts clamped
- *   to [0,100] with used/limit <percent>/100; additional_rate_limits become
- *   openai-codex:<slug>:<key> windows ("spark" when the limit name or
- *   metered feature mentions spark/bengalfox, else the slugified metered
- *   feature or limit name) labeled "<window> (<display name>)"; severity
- *   bands: >=1 exhausted — downgraded to warning only while the meter still
- *   explicitly allows (allowed=true && limit_reached=false) — >=0.9 warning,
- *   else ok, unknown without a percent.
+ * Quota reading is the unchanged upstream copy at bridge/upstream/pin.json
+ * (currently v19.8.15, user agent omp/19.8.15) through the shared
+ * fetchUpstreamUsage connection:
+ * - GET {base}/wham/usage is the only call whose limits the report depends on
+ *   (limitCall limit "usage").
+ * - GET {base}/accounts/verified_access is an extra entitlement call; its
+ *   daybreak metadata has no TokenMeter/1.3.0 surface.
+ * - GET {base}/wham/rate-limit-reset-credits is an extra call made by the copy
+ *   when /wham/usage reports available_count > 0; failures keep the payload
+ *   count.
+ * - Saved reset credits are not passed on by the shared connection (open item
+ *   in p11-adapter.md), so codexReaderWithResetCredits observes the copy's own
+ *   report and finishCodexResponse attaches availableCount to the primary chat
+ *   window.
+ * - The upstream copy's normalizeEmail throws on a truthy non-string email
+ *   claim in the access token; the connection drops metadata, so the wrapper
+ *   passes an explicit email field (empty when unknown) to avoid that lookup.
  *
- * Identity fallback updated from registry/oauth/openai-codex.ts at
- * d720e81fb747132f0b6c6c0f44eafc887552ec7f; no inference/transport migration.
- *
- * Deviations from the OMP sources (with reasons):
- * - Severity uses the shared wire bands (warning >=0.8, critical >=0.95,
- *   exhausted >=1), even when upstream flags explicitly allow further use.
- *   Swift validates severity against the fraction, not those metadata flags.
+ * Deviations kept in our login and bridge protocol (with reasons):
  * - JWT identity is decoded, not signature/issuer/audience verified. It is
  *   workspace/display metadata, not proof of a verified email or identity.
  *   Usable access claims take precedence; unusable claims fall back to the ID token.
@@ -105,14 +57,6 @@
  * - OMP's formatOpenAICodexTokenEndpointError body detail is dropped:
  *   callProviderHttp throws on non-OK before the body is readable, and the
  *   status-only message can never carry secret material.
- * - OMP's UsageReport metadata (planType, allowed/limitReached flags, email,
- *   accountId, meterStates) and the reset-credit objects (granted/expires
- *   timestamps) have no bridge surface; the synced available_count surfaces
- *   as resetCredits on the primary chat window.
- * - OMP null-report outcomes become typed BridgeErrors: HTTP failures map
- *   through callProviderHttp's status map, a payload with no usable windows
- *   -> noData, and the expired-token short-circuit (no refresh material)
- *   -> noData.
  * - Token rotation (pre-flight when expiresAtMs is missing or within 60s of
  *   the fetch, and once after a mid-flow 401) is bridge protocol and returns
  *   refreshedCredential; OMP leaves refresh to AuthStorage. The connector
@@ -120,7 +64,10 @@
  *   login keeps OMP's Date.now().
  * - The base URL override rides credential identity.baseUrl (the bridge
  *   request has no config surface; login stores inputs.apiBaseUrl there);
- *   OMP reads providers.openai-codex.baseUrl.
+ *   the unchanged copy reads providers.openai-codex.baseUrl.
+ * - Wire severity is recomputed by the shared connection from the used
+ *   fraction (TokenMeter/1.3.0 bands); upstream status flags, plan type,
+ *   scope and meter states have no bridge surface.
  */
 
 import type { ProviderDefinition } from "./definition";
