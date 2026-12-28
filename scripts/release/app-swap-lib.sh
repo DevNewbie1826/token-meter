@@ -152,17 +152,15 @@ assert_installed_app_not_running() {
   done
 }
 
+# The journal is replaced in one move, so an interruption never leaves half of it.
 write_state() {
   local operation="$1"
   local phase="$2"
-  local target_version="${3:-}"
-  local target_commit="${4:-}"
   {
     printf 'operation=%s\n' "$operation"
     printf 'phase=%s\n' "$phase"
-    printf 'target_version=%s\n' "$target_version"
-    printf 'target_commit=%s\n' "$target_commit"
-  } > "$STATE_FILE"
+  } > "$STATE_FILE.new"
+  mv "$STATE_FILE.new" "$STATE_FILE"
 }
 
 read_state_value() {
@@ -189,20 +187,33 @@ rotate_swap_old_into_backup() {
 }
 
 # Repair the on-disk state left by an interrupted install or rollback.
-# Sets RECOVERED_ANY, RECOVERED_RESTORED_OLD and the state values read before
-# the journal is cleared; sourcing scripts read these variables.
+# Sets RECOVERED_ANY, RECOVERED_STATE_OP, RECOVERED_RESTORED_OLD (the bundle
+# from before the interrupted operation is installed again) and
+# RECOVERED_ROLLBACK_PLACED (the interrupted rollback had already installed the
+# previous bundle); sourcing scripts read these variables.
 # shellcheck disable=SC2034
 recover_interrupted() {
   RECOVERED_ANY=0
   RECOVERED_RESTORED_OLD=0
   RECOVERED_STATE_OP="$(read_state_value operation)"
-  RECOVERED_STATE_TARGET_VERSION="$(read_state_value target_version)"
-  RECOVERED_STATE_TARGET_COMMIT="$(read_state_value target_commit)"
+  RECOVERED_ROLLBACK_PLACED=0
+  local phase
+  phase="$(read_state_value phase)"
+  if [[ -d "$CURRENT_APP" ]]; then
+    case "$RECOVERED_STATE_OP:$phase" in
+      # The old bundle was moved away before this phase, so an installed bundle
+      # is the previous one. Versions cannot tell: both may be the same build.
+      rollback:placing_previous | rollback:rotating_backup) RECOVERED_ROLLBACK_PLACED=1 ;;
+      # An earlier recovery put the old bundle back and was interrupted itself.
+      *:restoring_old) RECOVERED_RESTORED_OLD=1 ;;
+    esac
+  fi
 
   if [[ -d "$SWAP_OLD_ROOT" ]]; then
     if [[ -d "$SWAP_OLD_APP" ]]; then
       if [[ ! -e "$CURRENT_APP" ]]; then
         swap_log "recovery: restoring displaced bundle after an interrupted swap"
+        write_state "$RECOVERED_STATE_OP" restoring_old
         mv "$SWAP_OLD_APP" "$CURRENT_APP"
         rm -rf "${SWAP_OLD_ROOT:?}"
         RECOVERED_RESTORED_OLD=1
@@ -243,6 +254,7 @@ recover_interrupted() {
     RECOVERED_ANY=1
   fi
 
+  rm -f "${STATE_FILE:?}.new"
   if [[ -f "$STATE_FILE" ]]; then
     rm -f "${STATE_FILE:?}"
     RECOVERED_ANY=1
