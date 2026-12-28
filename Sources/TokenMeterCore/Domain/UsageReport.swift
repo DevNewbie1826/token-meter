@@ -94,6 +94,8 @@ public struct UsageReport: Equatable, Sendable {
     public let accountRef: String
     public let fetchedAtMs: Int64
     public let limits: [QuotaLimit]
+    /// Windows of the answer that could not be read and are missing in `limits`.
+    public let skippedLimits: Int
     /// Set only when the connector rotated a credential during this fetch.
     public let refreshedCredential: BridgeCredential?
 
@@ -105,6 +107,7 @@ public struct UsageReport: Equatable, Sendable {
         accountRef: String,
         fetchedAtMs: Int64,
         limits: [QuotaLimit],
+        skippedLimits: Int = 0,
         refreshedCredential: BridgeCredential? = nil
     ) {
         self.schemaVersion = schemaVersion
@@ -114,6 +117,7 @@ public struct UsageReport: Equatable, Sendable {
         self.accountRef = accountRef
         self.fetchedAtMs = fetchedAtMs
         self.limits = limits
+        self.skippedLimits = skippedLimits
         self.refreshedCredential = refreshedCredential
     }
 }

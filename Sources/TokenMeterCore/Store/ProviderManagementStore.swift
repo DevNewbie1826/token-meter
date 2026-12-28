@@ -10,8 +10,9 @@
 //
 // Loading is per-file: one damaged provider document is recorded as a typed
 // `ProviderManagementStoreError` naming that file while every healthy file is
-// still available; replacing or removing a damaged file first keeps one
-// byte-identical 0600 backup next to it (named `*.json.backup`).
+// still available; replacing or removing a damaged file first keeps
+// byte-identical 0600 backups next to it (`*.json.backup`, then
+// `*.json.backup-2`); the first backup is never overwritten.
 import Foundation
 
 public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
@@ -87,7 +88,8 @@ public final class ProviderManagementStore: @unchecked Sendable {
         return loadErrorsStorage
     }
 
-    /// Fixed single 0600 backup path for a provider file (`<provider>.json.backup`).
+    /// First 0600 backup path for a provider file (`<provider>.json.backup`).
+    /// It is never overwritten; later different damage goes to `.backup-2`.
     public func backupFileURL(forProvider providerId: String) -> URL {
         OwnerOnlyStoreFile.backupURL(for: fileURL(forProvider: providerId))
     }

@@ -4,6 +4,7 @@ import TokenMeterCore
 struct MenuPanelView: View {
     @ObservedObject var model: TokenMeterViewModel
     let openManagement: () -> Void
+    var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,13 +40,33 @@ struct MenuPanelView: View {
                     .padding(16)
                 }
             }
+
+            Spacer(minLength: 0)
+            Divider()
+            footer
         }
         .frame(width: 420, height: 520, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("token-meter-menu-panel")
     }
 
-    private func providerCard(_ card: ProviderQuotaCard) -> some View {
+    var footer: some View {
+        HStack {
+            QuitButton()
+                .buttonStyle(.plain)
+            Spacer()
+            if let version {
+                Text(verbatim: version)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("버전 \(version)")
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    func providerCard(_ card: ProviderQuotaCard) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -71,11 +92,18 @@ struct MenuPanelView: View {
                     .disabled(model.refreshingProviderIDs.contains(card.provider.id))
                     .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
                 }
-                freshnessLabel(card.freshness)
+                freshnessLabel(card)
             }
 
             ForEach(card.rows, id: \.limitId) { row in
                 QuotaRowView(row: row)
+            }
+
+            if card.skippedLimits > 0 {
+                let skipped = "읽지 못한 한도 \(card.skippedLimits)개"
+                Label(skipped, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
             if card.showsNoStandaloneUsageAPI {
@@ -104,11 +132,13 @@ struct MenuPanelView: View {
     }
 
     @ViewBuilder
-    private func freshnessLabel(_ freshness: QuotaFreshness?) -> some View {
-        switch freshness {
+    private func freshnessLabel(_ card: ProviderQuotaCard) -> some View {
+        switch card.freshness {
         case .fresh:
-            Label("최신", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            // The limit that could not be read may be the one that is used up.
+            let isComplete = card.skippedLimits == 0
+            Label("최신", systemImage: isComplete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(isComplete ? Color.green : Color.orange)
                 .font(.caption.weight(.semibold))
         case .stale:
             Label("오래됨", systemImage: "arrow.clockwise.circle.fill")
@@ -123,5 +153,20 @@ struct MenuPanelView: View {
                 .foregroundStyle(.secondary)
                 .font(.caption.weight(.semibold))
         }
+    }
+}
+
+/// In the panel and in the app menu, so that Cmd+Q works in both.
+struct QuitButton: View {
+    var body: some View {
+        Button("종료") {
+            // Not from inside a block of the main queue: there the app would
+            // wait for its helpers while nothing on the main actor can run.
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { NSApp.terminate(nil) }
+            }
+        }
+            .keyboardShortcut("q")
+            .accessibilityIdentifier("quit-button")
     }
 }

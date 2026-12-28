@@ -454,7 +454,7 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try permissions(at: backupURL), 0o600)
         XCTAssertEqual(try backupFileNames(in: directory), ["cursor.json.backup"])
 
-        // A normal rewrite keeps the single backup byte-identical.
+        // A normal rewrite keeps the original backup byte-identical.
         let second = AccountRecord(
             providerId: providerId,
             accountRef: "second-account",
@@ -477,11 +477,15 @@ final class ProviderManagementTests: XCTestCase {
         }
         let store = try ProviderManagementStore(storageDirectory: directory)
         let backup = store.backupFileURL(forProvider: "cursor")
+        let secondBackup = backup.deletingLastPathComponent()
+            .appendingPathComponent("\(backup.lastPathComponent)-2")
         try store.upsert(account: accounts[0])
 
         try Data("{first damage".utf8).write(to: file)
         try store.upsert(account: accounts[1])
         XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondBackup.path))
         XCTAssertEqual(
             try ProviderManagementStore(storageDirectory: directory).accounts(forProvider: "cursor"),
             accounts)
@@ -490,12 +494,34 @@ final class ProviderManagementTests: XCTestCase {
         try store.removeAccount(providerId: "cursor", accountRef: "unknown")
         XCTAssertEqual(try Data(contentsOf: file), Data("{second damage".utf8))
         try store.removeAccount(providerId: "cursor", accountRef: "first")
-        XCTAssertEqual(try Data(contentsOf: backup), Data("{second damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBackup), Data("{second damage".utf8))
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackup), 0o600)
 
         try Data("{third damage".utf8).write(to: file)
         try store.removeAccount(providerId: "cursor", accountRef: "second")
-        XCTAssertEqual(try Data(contentsOf: backup), Data("{third damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBackup), Data("{third damage".utf8))
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackup), 0o600)
+        XCTAssertEqual(
+            try backupFileNames(in: directory),
+            ["cursor.json.backup", "cursor.json.backup-2"]
+        )
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        // Damage identical to either copy writes nothing new.
+        try Data("{first damage".utf8).write(to: file)
+        try store.upsert(account: accounts[0])
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBackup), Data("{third damage".utf8))
+        XCTAssertEqual(
+            try backupFileNames(in: directory),
+            ["cursor.json.backup", "cursor.json.backup-2"]
+        )
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackup), 0o600)
     }
 
     func testUnreadableDamagedFileIsNotReplacedAndThrowsTypedError() throws {
@@ -617,14 +643,38 @@ final class ProviderManagementTests: XCTestCase {
         )
         try reloaded.upsert(account: replacement)
         let backupURL = reloaded.backupFileURL(forProvider: providerId)
+        let secondBackupURL = backupURL.deletingLastPathComponent()
+            .appendingPathComponent("\(backupURL.lastPathComponent)-2")
         XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
         XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+        XCTAssertNotEqual(backupURL.pathExtension, "json")
+
+        let secondDamagedBytes = Data("{second-damage".utf8)
+        try secondDamagedBytes.write(to: directory.appendingPathComponent("\(providerId).json"))
+        let secondReplacement = AccountRecord(
+            providerId: providerId,
+            accountRef: "replacement-2",
+            displayName: "Replacement Two",
+            credentialRevision: 1
+        )
+        try reloaded.upsert(account: secondReplacement)
+        XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+        XCTAssertEqual(try Data(contentsOf: secondBackupURL), secondDamagedBytes)
+        XCTAssertNotEqual(secondBackupURL.pathExtension, "json")
+        XCTAssertEqual(
+            try backupFileNames(in: directory),
+            ["cursor.json.backup", "cursor.json.backup-2"]
+        )
 
         let restarted = try ProviderManagementStore(storageDirectory: directory)
         XCTAssertEqual(restarted.loadErrors, [])
-        XCTAssertEqual(try restarted.accounts(forProvider: providerId), [replacement])
+        XCTAssertEqual(
+            try restarted.accounts(forProvider: providerId),
+            [replacement, secondReplacement]
+        )
         XCTAssertEqual(try restarted.accounts(forProvider: "anthropic"), [healthy])
         XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackupURL), 0o600)
     }
 
     private func permissions(at url: URL) throws -> Int {
@@ -635,7 +685,7 @@ final class ProviderManagementTests: XCTestCase {
 
     private func backupFileNames(in directory: URL) throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            .filter { $0.hasSuffix(".backup") }
+            .filter { $0.contains(".backup") }
             .sorted()
     }
 

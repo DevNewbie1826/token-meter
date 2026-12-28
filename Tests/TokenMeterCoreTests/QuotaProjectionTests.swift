@@ -80,7 +80,39 @@ final class QuotaProjectionTests: XCTestCase {
 
         XCTAssertEqual(rows.map(\.limitId), ["a:short", "a:long"])
         XCTAssertEqual(rows.map(\.fraction), [0.5, 0.8], "fractions must never be summed")
-        XCTAssertEqual(rows.map(\.severity), [.warning, .warning])
+        XCTAssertEqual(rows.map(\.severity), [.ok, .warning], "severity depends on the used share, not the unit")
+    }
+
+    // MARK: - Unit-independent severity
+
+    func testSameUsedShareResolvesSameSeverityForEveryUnit() {
+        let units = UsageUnit.allCases
+        let report = makeReport(limits: units.enumerated().map { index, unit in
+            makeLimit(limitId: "unit:\(index)", unit: unit, fraction: 0.6)
+        })
+        let severities = projector.rows(for: report, nowMs: testNowMs).map(\.severity)
+        XCTAssertEqual(severities.count, units.count)
+        XCTAssertTrue(
+            severities.allSatisfy { $0 == .ok },
+            "60% used must resolve identically for every unit, got \(severities)"
+        )
+    }
+
+    func testDuplicateLimitIdsProjectAsStableDistinctRows() {
+        let report = makeReport(limits: [
+            makeLimit(limitId: "dup", unit: .percent, fraction: 0.2),
+            makeLimit(limitId: "dup", unit: .percent, fraction: 0.3),
+            makeLimit(limitId: "other", unit: .percent, fraction: 0.4),
+        ])
+
+        let rows = projector.rows(for: report, nowMs: testNowMs)
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows.map(\.fraction), [0.2, 0.3, 0.4])
+        XCTAssertEqual(rows.map(\.limitId), ["dup", "dup#2", "other"])
+        XCTAssertEqual(Set(rows.map(\.limitId)).count, 3)
+
+        let repeated = projector.rows(for: report, nowMs: testNowMs)
+        XCTAssertEqual(rows.map(\.limitId), repeated.map(\.limitId), "identities must be stable")
     }
 
     // MARK: - Severity thresholds

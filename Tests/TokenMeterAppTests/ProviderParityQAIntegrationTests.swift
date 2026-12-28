@@ -85,9 +85,8 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
                 XCTAssertTrue(card.rows.allSatisfy { $0.severity == .unknown && !$0.showsProgressBar })
             }
             if scenario == "zai-mixed" {
-                // Wire bands remain 0.8/0.95/1; actual non-percent display rows
-                // intentionally warn from 0.5 under the existing Core policy.
-                XCTAssertEqual(card.rows.map(\.severity), [.warning, .warning, .warning, .critical])
+                // Wire bands 0.8/0.95/1 and C9 unit-independent row severity.
+                XCTAssertEqual(card.rows.map(\.severity), [.warning, .ok, .warning, .critical])
             }
             if scenario == "cursor-used" {
                 XCTAssertEqual(card.rows.first?.used, 42.5)

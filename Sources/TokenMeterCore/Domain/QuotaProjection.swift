@@ -16,24 +16,13 @@ public enum QuotaSeverity: Equatable, Sendable {
     case exhausted
     case unknown
 
+    /// Row severity is unit-independent: the same used share must resolve
+    /// to the same state (and colour) whatever unit carries it.
     public static func resolve(fraction: Double?) -> QuotaSeverity {
         guard let fraction, fraction.isFinite else { return .unknown }
         if fraction >= 1.0 { return .exhausted }
         if fraction >= 0.95 { return .critical }
         if fraction >= 0.80 { return .warning }
-        return .ok
-    }
-
-    /// Unit-aware row severity. Counted quantities (everything except
-    /// provider-curated `percent` figures) warn from half the window
-    /// consumed — a rate-limited window that is already half gone deserves
-    /// visibility — while `percent` figures keep the standard 0.80 boundary.
-    /// Critical/exhausted/unknown boundaries are unit-independent.
-    public static func resolve(fraction: Double?, unit: UsageUnit) -> QuotaSeverity {
-        guard let fraction, fraction.isFinite else { return .unknown }
-        if fraction >= 1.0 { return .exhausted }
-        if fraction >= 0.95 { return .critical }
-        if fraction >= (unit == .percent ? 0.80 : 0.50) { return .warning }
         return .ok
     }
 }
@@ -45,7 +34,11 @@ public enum QuotaFreshness: Equatable, Sendable {
 }
 
 /// One projected, displayable window row.
-public struct QuotaRow: Equatable, Sendable {
+public struct QuotaRow: Equatable, Sendable, Identifiable {
+    /// Unique, deterministic row identity. Equal to `limitId`; when a report
+    /// repeats a provider id, the projector disambiguates later rows with a
+    /// `#2`, `#3`, ... suffix in report order.
+    public var id: String { limitId }
     public let limitId: String
     public let productKind: ProductKind
     public let unit: UsageUnit
@@ -90,6 +83,7 @@ public struct AccountSnapshot: Equatable, Sendable {
     public let providerId: String
     public let accountRef: String
     public let rows: [QuotaRow]
+    public var skippedLimits = 0
     public let freshness: QuotaFreshness?
     public let error: BridgeServiceError?
 }
@@ -104,13 +98,19 @@ public struct QuotaProjector: Sendable {
     public init() {}
 
     /// One independent row per limit. Never merges windows sharing a unit.
+    /// Repeated provider limit ids stay as separate rows with deterministic
+    /// distinct identities (`id#2`, `id#3`, ...).
     public func rows(for report: UsageReport, nowMs: Int64) -> [QuotaRow] {
-        report.limits.map { limit in
-            QuotaRow(
-                limitId: limit.limitId,
+        var usedIdentities = Set<String>()
+        var projected: [QuotaRow] = []
+        projected.reserveCapacity(report.limits.count)
+        for limit in report.limits {
+            let identity = Self.uniqueIdentity(for: limit.limitId, used: &usedIdentities)
+            projected.append(QuotaRow(
+                limitId: identity,
                 productKind: limit.productKind,
                 unit: limit.unit,
-                severity: QuotaSeverity.resolve(fraction: limit.utilization.fraction, unit: limit.unit),
+                severity: QuotaSeverity.resolve(fraction: limit.utilization.fraction),
                 fraction: limit.utilization.fraction,
                 used: limit.utilization.used,
                 limit: limit.utilization.limit,
@@ -119,7 +119,18 @@ public struct QuotaProjector: Sendable {
                 resetsInMs: limit.resetsAtMs.map { $0 - nowMs },
                 windowSeconds: limit.windowSeconds,
                 label: limit.label
-            )
+            ))
+        }
+        return projected
+    }
+
+    private static func uniqueIdentity(for base: String, used: inout Set<String>) -> String {
+        if used.insert(base).inserted { return base }
+        var suffix = 2
+        while true {
+            let candidate = "\(base)#\(suffix)"
+            if used.insert(candidate).inserted { return candidate }
+            suffix += 1
         }
     }
 
@@ -168,6 +179,7 @@ public struct QuotaProjector: Sendable {
             providerId: input.providerId,
             accountRef: input.accountRef,
             rows: rows(for: report, nowMs: nowMs),
+            skippedLimits: report.skippedLimits,
             freshness: freshness,
             error: input.pendingError
         )

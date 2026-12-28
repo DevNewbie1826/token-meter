@@ -118,11 +118,9 @@ source/head and binary hashes. Existing wrapper scripts retain their established
 evidence locations. Screenshot/value/viewport assertions are native acceptance;
 absence of a drawn bar and CJK/layout legibility additionally require independent
 visual inspection. Wire/domain checks use unit-independent bands0.8/0.95/1.
-Actual QuotaRow display intentionally uses warning>=0.8 for percent units and
-warning>=0.5 for every other unit; critical>=0.95/exhausted>=1 are unchanged.
-Thus79.99% is wire ok, but displays warning for tokens/credits/USD/unknown and
-ok for percent units.94.99% is warning and99.99% critical for every unit.
-The compiled registration test and native AX labels assert this existing display
+QuotaRow display uses the same bands for every unit: 79.99% is ok, 94.99% is
+warning and 99.99% is critical.
+The compiled registration test and native AX labels assert this display
 policy; bridge tests independently assert wire severity. Neither channel is a
 production blocker or a reason to alter measurements. AG remaining-only stays42.5/0
 unknown units with no fraction/bar; Nekos uses the normal current fixture, not

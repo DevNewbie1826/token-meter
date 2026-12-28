@@ -12,7 +12,11 @@ struct QuotaRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(severityColor)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
                 Text(windowLabel)
                     .font(.subheadline.weight(.medium))
                 Spacer()
@@ -47,7 +51,7 @@ struct QuotaRowView: View {
         .accessibilityLabel(
             "\(windowLabel), \(amountLabel), \(severityLabel), \(resetLabel ?? "리셋 정보 없음")"
         )
-        .accessibilityIdentifier("quota-row-\(row.limitId)")
+        .accessibilityIdentifier("quota-row-\(row.id)")
     }
 
     private var clampedFraction: Double {
@@ -55,24 +59,41 @@ struct QuotaRowView: View {
     }
 
     private var windowLabel: String {
-        // A nonempty provider-provided label wins over the derived window
-        // text; absent/empty keeps the existing windowSeconds/limitId
-        // fallback untouched.
+        // With a decoded period, the provider label carries only the scope
+        // (for example "Opus") and the row reads "7일 · Opus"; no label
+        // reads just the Korean period. Without a period value the existing
+        // label / limitId fallback stays unchanged.
+        if let periodLabel {
+            if let scope = trimmedLabel {
+                return "\(periodLabel) · \(scope)"
+            }
+            return periodLabel
+        }
         if let label = row.label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return label
         }
-        return switch row.windowSeconds {
-        case 18_000:
-            "5시간"
-        case 604_800:
-            "7일"
-        case 2_592_000:
-            "월간"
-        case let seconds?:
-            "\(seconds / 3_600)시간"
-        case nil:
-            row.limitId
+        return row.limitId
+    }
+
+    private var trimmedLabel: String? {
+        guard let label = row.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !label.isEmpty else { return nil }
+        return label
+    }
+
+    private var periodLabel: String? {
+        guard let seconds = row.windowSeconds, seconds > 0 else { return nil }
+        if seconds == 2_592_000 { return "월간" }
+        if seconds % 86_400 == 0 {
+            return "\(seconds / 86_400)일"
         }
+        if seconds % 3_600 == 0 {
+            return "\(seconds / 3_600)시간"
+        }
+        if seconds % 60 == 0 {
+            return "\(seconds / 60)분"
+        }
+        return "\(seconds)초"
     }
 
     private var amountLabel: String {
@@ -100,8 +121,11 @@ struct QuotaRowView: View {
     }
 
     private var resetLabel: String? {
-        guard let milliseconds = row.resetsInMs, milliseconds > 0 else {
+        guard let milliseconds = row.resetsInMs else {
             return nil
+        }
+        if milliseconds <= 0 {
+            return "리셋됨"
         }
         let hours = milliseconds / 3_600_000
         if hours >= 48 {

@@ -865,9 +865,6 @@ export async function loginAnthropic(
     const message = error instanceof Error ? error.message : String(error);
     throw new BridgeError("transport", `unable to start the local Anthropic OAuth callback server: ${message}`);
   }
-  // The 300s loopback deadline can reject this promise on paths that never
-  // await it; keep that rejection observed.
-  void handle.wait.catch(() => undefined);
 
   try {
     // OMP generateAuthUrl: PKCE pair, then the exact authorize parameter set.
