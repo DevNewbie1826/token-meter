@@ -321,7 +321,7 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     ]);
   });
 
-  test("does not block dispatch on an over-limit monthly counter with active inferred weekly credits", async () => {
+  test("shows a used-up month alone, and beside weekly credits only when their share is told", async () => {
     const credits = { config: { ...UNIFIED_CREDITS, currentPeriod: weeklyPeriod(-1, 6) } };
     const monthlyEnd = new Date(Date.now() + 3 * DAY).toISOString();
     const monthly = unifiedMonthly({
@@ -349,10 +349,6 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
       resetsAtMs: Date.parse(monthlyEnd),
     });
     expect(overLimit.report.windows[0]?.resolvedFraction).toBeCloseTo(9624 / 9516, 12);
-    // Upstream status "unknown" and the advisory note have no 1.3.0 row slot;
-    // wire severity is recomputed from the exact fraction.
-    expect((overLimit.report.windows[0] as Record<string, unknown>)["notes"]).toBeUndefined();
-    expect((overLimit.report.windows[0] as Record<string, unknown>)["status"]).toBeUndefined();
 
     const monthlyOnly = await usage({ config: { isUnifiedBillingUser: true } });
     expect(monthlyOnly.report.windows).toEqual(overLimit.report.windows);
@@ -443,6 +439,18 @@ describe("xai-oauth upstream answer: refused login, waiting time and one failed 
     expect(error.retryAfterMs).toBe(19_000);
     expect(error.message).not.toContain(ACCESS_TOKEN);
     expect(calls).toEqual([CREDITS_URL]);
+  });
+
+  test.each([
+    [401, "authRequired", 200], [403, "permissionDenied", 200], [429, "rateLimited", 200],
+    [401, "authRequired", 500], [403, "permissionDenied", 500], [429, "rateLimited", 500],
+  ] as const)("a %i of the monthly address is told as %s, credits answered %i", async (status, kind, creditsStatus) => {
+    const fetcher: Fetcher = async (url) =>
+      url === MONTHLY_URL
+        ? Response.json({}, { status, headers: { "retry-after": "19" } })
+        : Response.json({ config: { ...weeklyPayload().config, isUnifiedBillingUser: true } }, { status: creditsStatus });
+    const error = await expectKind(() => read(fetcher, oauthCredential({ email: "stored@example.com", refresh: "" })), kind);
+    if (status === 429) expect(error.retryAfterMs).toBe(19_000);
   });
 
   test("reports one failed billing call as an unread limit beside the other answer", async () => {

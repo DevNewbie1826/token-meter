@@ -33,7 +33,8 @@
  *   permissionDenied, 429 rateLimited with Retry-After, deadline timeout,
  *   malformed/invalid answer malformedPayload, upstreamError and transport.
  *   A credential the copy skips (expired token, no request) is authRequired.
- * - When one of the two billing calls fails and the other yields limits, the
+ * - A refusal (401, 403, 429) at either billing address fails the refresh. When
+ *   one of the two fails otherwise and the other yields limits, the
  *   connection appends an unread row instead of dropping or zeroing it; both
  *   /v1/billing addresses carry limits, userinfo does not.
  * - Identity enrichment runs here once (15s bound inside the bridge deadline;
