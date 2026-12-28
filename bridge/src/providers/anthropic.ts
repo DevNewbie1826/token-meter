@@ -65,6 +65,7 @@ import { generatePKCE } from "../auth/pkce";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, PROTOCOL_VERSION, isRecord } from "../protocol";
 import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
@@ -239,9 +240,9 @@ export type AnthropicUsageInput = {
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
-/** Limits come from the plain usage answer; reset/profile/fast-mode probes carry none. */
-function carriesLimits(url: string): boolean {
-  return url === USAGE_URL;
+/** Limits come from the plain usage answer; reset/profile/fast-mode probes are extra calls. */
+function limitCall(url: string): LimitCall | undefined {
+  return url === USAGE_URL ? { limit: "usage" } : undefined;
 }
 
 /** Identity labels the reader uses for metadata and reset-org lookup, never wire fields. */
@@ -275,7 +276,7 @@ async function fetchUsageOnce(
     sourceKind: "privateApi",
     endpointLabel: "Anthropic usage",
     ...(effective === undefined ? {} : { credentialFields: credentialFields(effective) }),
-    carriesLimits,
+    limitCall,
   });
 }
 

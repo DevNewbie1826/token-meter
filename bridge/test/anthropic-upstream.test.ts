@@ -62,17 +62,6 @@ function json(body: unknown, status = 200, headers?: Record<string, string>): Re
   return Response.json(body, { status, ...(headers !== undefined ? { headers } : {}) });
 }
 
-/** Default answers for the upstream reader's side requests (reset probes, profile, fast mode). */
-function withSideAnswers(usage: (call: RecordedCall) => Response | Promise<Response>) {
-  return async (call: RecordedCall): Promise<Response> => {
-    if (call.url === USAGE_URL) return await usage(call);
-    if (call.url === CEDAR_URL || call.url === JUNIPER_URL) return json({ five_hour: null });
-    if (call.url === PROFILE_URL) return json({}, 404);
-    if (call.url === FAST_MODE_URL) return json({}, 404);
-    throw new Error(`unexpected Anthropic URL: ${call.url}`);
-  };
-}
-
 function oauthCredential(): OAuthCredential {
   return {
     kind: "oauth",
@@ -100,7 +89,7 @@ async function fetchUsage(
   handler: (call: RecordedCall) => Response | Promise<Response>,
   request: BridgeRequest = usageRequest(),
 ): Promise<{ response: Awaited<ReturnType<typeof anthropicConnector.fetchUsage>>; calls: RecordedCall[] }> {
-  const { fetcher, calls } = recordingFetch(withSideAnswers(handler));
+  const { fetcher, calls } = recordingFetch(handler);
   const response = await anthropicConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
   return { response, calls };
 }
@@ -109,7 +98,7 @@ async function errorFrom(
   handler: (call: RecordedCall) => Response | Promise<Response>,
   request: BridgeRequest = usageRequest(),
 ): Promise<{ error: BridgeError; calls: RecordedCall[] }> {
-  const { fetcher, calls } = recordingFetch(withSideAnswers(handler));
+  const { fetcher, calls } = recordingFetch(handler);
   try {
     await anthropicConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
   } catch (error) {
@@ -121,41 +110,36 @@ async function errorFrom(
 
 type PercentRow = {
   readonly id: string;
-  readonly label?: string;
+  readonly label: string;
   readonly unit: "percent";
   readonly resolvedFraction: number;
   readonly severity: Severity;
   readonly used: number;
   readonly limit: number;
   readonly remaining: number;
-  readonly remainingFraction: number;
   readonly resetsAtMs?: number;
-  readonly windowSeconds: number;
 };
 
 /** Expected post-switch wire row for an upstream percentUsageAmount. */
 function percentRow(args: {
   readonly id: string;
-  readonly label?: string;
+  readonly label: string;
   readonly used: number;
   readonly severity: Severity;
   readonly resetsAt?: string;
-  readonly windowSeconds: number;
 }): PercentRow {
   const used = Math.min(Math.max(args.used, 0), 100);
   const fraction = used / 100;
   return {
     id: args.id,
-    ...(args.label !== undefined ? { label: args.label } : {}),
+    label: args.label,
     unit: "percent",
     resolvedFraction: fraction,
     severity: args.severity,
     used,
     limit: 100,
     remaining: Math.max(0, 100 - used),
-    remainingFraction: Math.max(0, 1 - fraction),
     ...(args.resetsAt !== undefined ? { resetsAtMs: Date.parse(args.resetsAt) } : {}),
-    windowSeconds: args.windowSeconds,
   };
 }
 
@@ -168,7 +152,6 @@ type ExtraRow = {
   readonly used: number;
   readonly limit?: number;
   readonly remaining?: number;
-  readonly remainingFraction?: number;
 };
 
 function extraRow(args: { readonly used: number; readonly limit?: number; readonly severity: Severity }): ExtraRow {
@@ -186,11 +169,10 @@ function extraRow(args: { readonly used: number; readonly limit?: number; readon
     used: args.used,
     limit: args.limit,
     remaining,
-    remainingFraction: remaining / args.limit,
   };
 }
 
-const FIVE_HOUR_42 = percentRow({ id: "anthropic:5h", used: 42, severity: "ok", windowSeconds: 18_000 });
+const FIVE_HOUR_42 = percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 42, severity: "ok" });
 
 function money(amount_minor: number, currency = "USD", exponent: number | null = 2) {
   return exponent === null ? { amount_minor, currency } : { amount_minor, currency, exponent };
@@ -253,9 +235,9 @@ describe("anthropic upstream reader parity — requests and wire envelope", () =
     expect(response.report.fetchedAtMs).toBe(NOW_MS);
     expect(response.report.connectorVersion).toBe("anthropic-1");
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 17, severity: "ok", resetsAt: USAGE_PAYLOAD.five_hour.resets_at, windowSeconds: 18_000 }),
-      percentRow({ id: "anthropic:7d", used: 75, severity: "ok", resetsAt: USAGE_PAYLOAD.seven_day.resets_at, windowSeconds: 604_800 }),
-      percentRow({ id: "anthropic:7d:fable", label: "Fable", used: 100, severity: "exhausted", resetsAt: USAGE_PAYLOAD.limits[0]!.resets_at, windowSeconds: 604_800 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 17, severity: "ok", resetsAt: USAGE_PAYLOAD.five_hour.resets_at }),
+      percentRow({ id: "anthropic:7d", label: "Claude 7 Day", used: 75, severity: "ok", resetsAt: USAGE_PAYLOAD.seven_day.resets_at }),
+      percentRow({ id: "anthropic:7d:fable", label: "Claude 7 Day (Fable)", used: 100, severity: "exhausted", resetsAt: USAGE_PAYLOAD.limits[0]!.resets_at }),
     ]);
     const serialized = JSON.stringify(response);
     expect(serialized).not.toContain(ACCESS);
@@ -294,9 +276,15 @@ describe("anthropic upstream reader parity — requests and wire envelope", () =
       return json(USAGE_PAYLOAD);
     });
 
-    // The cedar probe failed, so the upstream reader stops reset discovery there;
-    // profile and fast mode run in parallel and fail without failing the report.
-    expect(calls.map((call) => call.url)).toEqual([USAGE_URL, CEDAR_URL, PROFILE_URL, FAST_MODE_URL]);
+    // Extra calls (reset probes, profile, fast mode) carry no limits: their
+    // failures stay silent and never add an unread row.
+    expect(calls.map((call) => call.url)).toEqual([
+      USAGE_URL,
+      CEDAR_URL,
+      JUNIPER_URL,
+      PROFILE_URL,
+      FAST_MODE_URL,
+    ]);
     expect(response.status).toBe("ok");
     expect(response.report.windows.map((window) => window.id)).toEqual([
       "anthropic:5h",
@@ -355,16 +343,16 @@ describe("anthropic upstream reader parity — usage endpoint and headers answer
       "anthropic:7d:fable",
     ]);
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 16, severity: "ok", resetsAt: fiveHourReset, windowSeconds: 18_000 }),
-      percentRow({ id: "anthropic:7d", used: 18, severity: "ok", resetsAt: sevenDayReset, windowSeconds: 604_800 }),
-      percentRow({ id: "anthropic:7d:fable", label: "Fable", used: 28, severity: "ok", resetsAt: fableReset, windowSeconds: 604_800 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 16, severity: "ok", resetsAt: fiveHourReset }),
+      percentRow({ id: "anthropic:7d", label: "Claude 7 Day", used: 18, severity: "ok", resetsAt: sevenDayReset }),
+      percentRow({ id: "anthropic:7d:fable", label: "Claude 7 Day (Fable)", used: 28, severity: "ok", resetsAt: fableReset }),
     ]);
   });
 
   test("does not invent reset timestamps when Claude omits them", async () => {
     const { response } = await fetchUsage(() => json({ five_hour: { utilization: 42 } }));
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 42, severity: "ok", windowSeconds: 18_000 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 42, severity: "ok" }),
     ]);
   });
 
@@ -390,8 +378,8 @@ describe("anthropic upstream reader parity — usage endpoint and headers answer
     const { response } = await fetchUsage(() => json(payload));
     expect(response.report.windows.map((window) => window.id)).toEqual(["anthropic:5h", "anthropic:7d:fable"]);
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 16, severity: "ok", resetsAt: fiveHourReset, windowSeconds: 18_000 }),
-      percentRow({ id: "anthropic:7d:fable", label: "Fable", used: 5, severity: "ok", resetsAt: reset, windowSeconds: 604_800 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 16, severity: "ok", resetsAt: fiveHourReset }),
+      percentRow({ id: "anthropic:7d:fable", label: "Claude 7 Day (Fable)", used: 5, severity: "ok", resetsAt: reset }),
     ]);
   });
 
@@ -405,8 +393,8 @@ describe("anthropic upstream reader parity — usage endpoint and headers answer
     };
     const { response } = await fetchUsage(() => json(payload));
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 16, severity: "ok", resetsAt: fiveHourReset, windowSeconds: 18_000 }),
-      percentRow({ id: "anthropic:7d", used: 18, severity: "ok", resetsAt: sevenDayReset, windowSeconds: 604_800 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 16, severity: "ok", resetsAt: fiveHourReset }),
+      percentRow({ id: "anthropic:7d", label: "Claude 7 Day", used: 18, severity: "ok", resetsAt: sevenDayReset }),
     ]);
   });
 
@@ -436,11 +424,11 @@ describe("anthropic upstream reader parity — usage endpoint and headers answer
       "anthropic:7d:opus",
     ]);
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 10, severity: "ok", resetsAt: reset, windowSeconds: 18_000 }),
-      percentRow({ id: "anthropic:7d", used: 20, severity: "ok", resetsAt: reset, windowSeconds: 604_800 }),
-      percentRow({ id: "anthropic:7d:opus", label: "Opus", used: 40, severity: "ok", resetsAt: reset, windowSeconds: 604_800 }),
-      percentRow({ id: "anthropic:7d:sonnet", label: "Sonnet", used: 30, severity: "ok", resetsAt: reset, windowSeconds: 604_800 }),
-      percentRow({ id: "anthropic:7d:opus", label: "Opus", used: 60, severity: "ok", resetsAt: reset, windowSeconds: 604_800 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 10, severity: "ok", resetsAt: reset }),
+      percentRow({ id: "anthropic:7d", label: "Claude 7 Day", used: 20, severity: "ok", resetsAt: reset }),
+      percentRow({ id: "anthropic:7d:opus", label: "Claude 7 Day (Opus)", used: 40, severity: "ok", resetsAt: reset }),
+      percentRow({ id: "anthropic:7d:sonnet", label: "Claude 7 Day (Sonnet)", used: 30, severity: "ok", resetsAt: reset }),
+      percentRow({ id: "anthropic:7d:opus", label: "Claude 7 Day (Opus)", used: 60, severity: "ok", resetsAt: reset }),
     ]);
   });
 
@@ -455,7 +443,7 @@ describe("anthropic upstream reader parity — usage endpoint and headers answer
     };
     const { response } = await fetchUsage(() => json(payload));
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 30, severity: "ok", resetsAt: reset, windowSeconds: 18_000 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 30, severity: "ok", resetsAt: reset }),
     ]);
   });
 
@@ -467,8 +455,8 @@ describe("anthropic upstream reader parity — usage endpoint and headers answer
     };
     const { response } = await fetchUsage(() => json(payload));
     expect(response.report.windows).toEqual([
-      percentRow({ id: "anthropic:5h", used: 85, severity: "warning", resetsAt: reset, windowSeconds: 18_000 }),
-      percentRow({ id: "anthropic:7d", used: 96, severity: "critical", resetsAt: reset, windowSeconds: 604_800 }),
+      percentRow({ id: "anthropic:5h", label: "Claude 5 Hour", used: 85, severity: "warning", resetsAt: reset }),
+      percentRow({ id: "anthropic:7d", label: "Claude 7 Day", used: 96, severity: "critical", resetsAt: reset }),
     ]);
   });
 });
@@ -637,7 +625,7 @@ describe("anthropic upstream reader parity — retries and typed errors", () => 
     ]);
   });
 
-  test("aborts the retry wait at the request deadline and reports timeout", async () => {
+  test("stops the retry wait at the request deadline without waiting for Retry-After", async () => {
     let usageCalls = 0;
     const startedAt = Date.now();
     const { error } = await errorFrom((call) => {
@@ -645,9 +633,24 @@ describe("anthropic upstream reader parity — retries and typed errors", () => 
       usageCalls += 1;
       return json({}, 503, { "retry-after": "60" });
     }, usageRequest({ deadlineAtMs: NOW_MS + 50 }));
-    expect(error.kind).toBe("timeout");
+    // The connection reports the earlier 503 once no limits came back; the wait
+    // itself was cut at the 50 ms deadline instead of sleeping 60 seconds.
+    expect(error.kind).toBe("upstreamError");
     expect(usageCalls).toBe(1);
     expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  test("refuses a stored login the reader does not accept without a request", async () => {
+    const request = buildUsageRequest({
+      providerId: "anthropic",
+      connectorId: "anthropic",
+      requestedAtMs: 1787011200000,
+      deadlineAtMs: 1787011210000,
+      credential: { kind: "apiKey", secret: "invented-api-key" },
+    });
+    const { error, calls } = await errorFrom(() => json(USAGE_PAYLOAD), request);
+    expect(error.kind).toBe("authRequired");
+    expect(calls).toEqual([]);
   });
 
   test.each([
