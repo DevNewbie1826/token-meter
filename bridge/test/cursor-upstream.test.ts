@@ -212,10 +212,10 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
     ["an array", []],
     ["no recognized quota", { someOtherField: "hello", startOfMonth: "2026-07-01" }],
     ["an empty object", {}],
-  ])("returns noData for %s", async (_name, payload) => {
+  ])("returns malformedPayload for %s", async (_name, payload) => {
     const client = recorder({ [`GET ${AUTH_USAGE_URL}`]: jsonResponse(payload) });
     const error = await errorFrom(client.fetch, bearerCredential("invented-token"));
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe("malformedPayload");
   });
 
   test("emits an uncapped used-only gpt-4 bucket when maxRequestUsage is null", async () => {
@@ -238,7 +238,7 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
     ]);
   });
 
-  test("parses capped and uncapped request buckets with remaining fractions and wire severity", async () => {
+  test("parses capped and uncapped request buckets with remaining amounts and wire severity", async () => {
     const client = recorder({
       [`GET ${AUTH_USAGE_URL}`]: jsonResponse({
         "gpt-4": { numRequests: 150, maxRequestUsage: 500 },
@@ -257,7 +257,6 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
         limit: 500,
         remaining: 350,
         resolvedFraction: 150 / 500,
-        remainingFraction: 350 / 500,
         severity: "ok",
         resetsAtMs: AUG_1_MS,
       },
@@ -269,7 +268,6 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
         limit: 100,
         remaining: 20,
         resolvedFraction: 0.8,
-        remainingFraction: 0.2,
         severity: "warning",
         resetsAtMs: AUG_1_MS,
       },
@@ -284,7 +282,7 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
     ]);
   });
 
-  test("parses USD/billing buckets with stable ids, labels and remaining fractions", async () => {
+  test("parses USD/billing buckets with stable ids, labels and remaining amounts", async () => {
     const client = recorder({
       [`GET ${AUTH_USAGE_URL}`]: jsonResponse({
         planUsage: { used: 15.5, limit: 20.0 },
@@ -301,7 +299,6 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
         limit: 20,
         remaining: 4.5,
         resolvedFraction: 15.5 / 20,
-        remainingFraction: 4.5 / 20,
         severity: "ok",
       },
       {
@@ -312,7 +309,6 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
         limit: 50,
         remaining: 5,
         resolvedFraction: 45 / 50,
-        remainingFraction: 5 / 50,
         severity: "warning",
       },
     ]);
@@ -335,7 +331,6 @@ describe("cursorConnector after the switch — legacy /auth/usage answers", () =
         limit: 10,
         remaining: 0,
         resolvedFraction: 1,
-        remainingFraction: 0,
         severity: "exhausted",
         resetsAtMs: Date.parse("2026-07-20T00:00:00.000Z"),
       },
@@ -367,7 +362,6 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
         limit: 100,
         remaining: 10,
         resolvedFraction: 0.9,
-        remainingFraction: 0.1,
         severity: "warning",
         resetsAtMs: AUG_20_MS,
       },
@@ -425,7 +419,6 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
         limit: 20,
         remaining: 20,
         resolvedFraction: 0,
-        remainingFraction: 1,
         severity: "ok",
         resetsAtMs: SEP_8_MS,
       },
@@ -499,10 +492,10 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
     const client = recorder(oauthRoutes({ summary: { individualUsage } }));
     if (ids === null) {
       const error = await errorFrom(client.fetch, oauthCredential(OAUTH_TOKEN));
-      expect(error.kind).toBe("noData");
+      expect(error.kind).toBe("malformedPayload");
     } else {
       const response = await runCursor(client.fetch, oauthCredential(OAUTH_TOKEN));
-      expect(response.report.windows.map((window) => window.id)).toEqual(ids);
+      expect(response.report.windows.map((window) => window.id)).toEqual([...ids]);
     }
   });
 
@@ -525,11 +518,11 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
   test.each([
     [
       { used: 0, limit: 5000, remaining: 1500 },
-      { used: 35, limit: 50, remaining: 15, resolvedFraction: 0.7, remainingFraction: 0.3 },
+      { used: 35, limit: 50, remaining: 15, resolvedFraction: 0.7 },
     ],
     [
       { used: 100, limit: 1000, remaining: 0 },
-      { used: 1, limit: 10, remaining: 9, resolvedFraction: 0.1, remainingFraction: 0.9 },
+      { used: 1, limit: 10, remaining: 9, resolvedFraction: 0.1 },
     ],
   ])("reconciles overall %p", async (overall, amount) => {
     const client = recorder(oauthRoutes({ summary: { individualUsage: { overall } } }));
@@ -563,7 +556,6 @@ const UNIFIED_POOL: Readonly<
       readonly limit: number;
       readonly remaining: number;
       readonly resolvedFraction: number;
-      readonly remainingFraction: number;
       readonly severity: "ok" | "warning" | "exhausted";
     }
   >
@@ -574,7 +566,6 @@ const UNIFIED_POOL: Readonly<
     limit: 553.95,
     remaining: 498.55000000000007,
     resolvedFraction: 0.10000902608538677,
-    remainingFraction: 0.8999909739146132,
     severity: "ok",
   },
   40: {
@@ -582,7 +573,6 @@ const UNIFIED_POOL: Readonly<
     limit: 553.95,
     remaining: 332.37,
     resolvedFraction: 0.4,
-    remainingFraction: 0.6,
     severity: "ok",
   },
   90: {
@@ -590,7 +580,6 @@ const UNIFIED_POOL: Readonly<
     limit: 553.95,
     remaining: 55.389999999999986,
     resolvedFraction: 0.9000090260853868,
-    remainingFraction: 0.0999909739146132,
     severity: "warning",
   },
   100: { used: 553.95, limit: 553.95, remaining: 0, resolvedFraction: 1, remainingFraction: 0, severity: "exhausted" },
@@ -603,7 +592,6 @@ const PREPAID_OFF = {
   used: 0,
   remaining: 0,
   resolvedFraction: 1,
-  remainingFraction: 0,
   severity: "exhausted",
 } as const;
 
@@ -615,7 +603,6 @@ const PREPAID_CREDIT = {
   limit: 50,
   remaining: 45,
   resolvedFraction: 0.1,
-  remainingFraction: 0.9,
   severity: "ok",
 } as const;
 
@@ -650,10 +637,9 @@ function unifiedPoolWindow(pct: UnifiedPercent) {
   return {
     id: "cursor:usd:individual-auto",
     label: "Cursor Models",
-    unit: "usd",
+    unit: "usd" as const,
     ...UNIFIED_POOL[pct],
     resetsAtMs: WEEK_END_MS,
-    windowSeconds: WEEK_SECONDS,
   };
 }
 
@@ -699,7 +685,6 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
         resolvedFraction: 0.4,
         severity: "ok",
         resetsAtMs: WEEK_END_MS,
-        windowSeconds: WEEK_SECONDS,
       },
       {
         id: "cursor:usd:individual-ondemand",
@@ -709,7 +694,6 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
         limit: 50,
         remaining: 35,
         resolvedFraction: 1500 / 5000,
-        remainingFraction: 3500 / 5000,
         severity: "ok",
         resetsAtMs: SUMMARY_END_MS,
       },
@@ -755,7 +739,6 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
         resolvedFraction: 26.28 / 100,
         severity: "ok",
         resetsAtMs: WEEK_END_MS,
-        windowSeconds: WEEK_SECONDS,
       },
     ]);
     expect(client.calls.map((call) => `${call.method} ${call.url}`)).toContain(
@@ -790,6 +773,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
         severity: "ok",
         resetsAtMs: SUMMARY_END_MS,
       },
+      { id: "unread:1", unit: "unknown", severity: "unknown" },
     ]);
     expect(client.calls.map((call) => `${call.method} ${call.url}`)).toContain(
       `POST ${GET_CURRENT_PERIOD_USAGE_URL}`,
@@ -859,7 +843,6 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
         limit: 100,
         remaining: 80,
         resolvedFraction: 0.2,
-        remainingFraction: 0.8,
         severity: "ok",
       },
     ]);
@@ -894,9 +877,9 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
         limit: 100,
         remaining: 90,
         resolvedFraction: 0.1,
-        remainingFraction: 0.9,
         severity: "ok",
       },
+      { id: "unread:1", unit: "unknown", severity: "unknown" },
     ]);
     expect(client.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${AUTH_USAGE_URL}`,
@@ -923,7 +906,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       }),
     );
     const response = await runCursor(client.fetch, oauthCredential(OAUTH_TOKEN));
-    expect(response.report.windows.map((window) => window.id)).toEqual(["cursor:usd:individual-overall"]);
+    expect(response.report.windows.map((window) => window.id)).toEqual(["cursor:usd:individual-overall", "unread:1"]);
     expect(client.calls).toHaveLength(4);
   });
 });
@@ -980,7 +963,6 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
         limit: 20,
         remaining: 0,
         resolvedFraction: 1,
-        remainingFraction: 0,
         severity: "exhausted",
       },
     ]);
@@ -1058,7 +1040,6 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
           limit: 100,
           remaining: 90,
           resolvedFraction: 0.1,
-          remainingFraction: 0.9,
           severity: "ok",
         },
       ]);
@@ -1144,7 +1125,6 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
         limit: 500,
         remaining: 420,
         resolvedFraction: 80 / 500,
-        remainingFraction: 420 / 500,
         severity: "ok",
       },
       {
@@ -1162,7 +1142,6 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
         limit: 100,
         remaining: 80,
         resolvedFraction: 0.2,
-        remainingFraction: 0.8,
         severity: "ok",
       },
     ]);
@@ -1241,7 +1220,7 @@ describe("cursorConnector after the switch — typed failures that must survive"
     const error = await errorFrom(fetch, bearerCredential(token));
     expect(error.kind).toBe("transport");
     expect(error.message).not.toContain(token);
-    expect(error.message).toContain("[redacted]");
+    expect(error.message).toBe("network failure contacting Cursor quota");
   });
 
   test("enforces the request deadline as a timeout", async () => {

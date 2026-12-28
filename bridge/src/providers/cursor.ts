@@ -69,6 +69,7 @@ import { generatePKCE } from "../auth/pkce";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
 import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
@@ -154,16 +155,22 @@ export type CursorUsageInput = {
   readonly nowMs: number;
 };
 
-/** Addresses whose answer carries limits; a failed call becomes an unread row. */
-const LIMIT_CARRYING_URLS: ReadonlySet<string> = new Set([
-  AUTH_USAGE_URL,
-  "https://cursor.com/api/usage-summary",
-  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo",
-  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
-]);
+/**
+ * Calls that serve limits, each with its own name: the legacy bucket, the
+ * dashboard summary, GetPlanInfo (which decides a weekly merged plan's pool
+ * and the weekly reset) and GetCurrentPeriodUsage. GetMe only supplies the
+ * profile name and is extra.
+ */
+const LIMIT_CALLS: Readonly<Record<string, string>> = {
+  [AUTH_USAGE_URL]: "legacy",
+  "https://cursor.com/api/usage-summary": "summary",
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo": "plan-info",
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": "current-period",
+};
 
-function cursorCarriesLimits(url: string): boolean {
-  return LIMIT_CARRYING_URLS.has(url);
+function cursorLimitCall(url: string): LimitCall | undefined {
+  const limit = LIMIT_CALLS[url];
+  return limit === undefined ? undefined : { limit };
 }
 
 type UsableCredential = Exclude<BridgeCredential, { kind: "none" }>;
@@ -203,7 +210,7 @@ export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeS
         return response;
       };
       let response: BridgeSuccessResponse | undefined;
-      let authError: BridgeError | undefined;
+      let failed: unknown;
       try {
         response = await fetchUpstreamUsage({
           reader: cursorUsageProvider,
@@ -213,23 +220,20 @@ export async function fetchCursorUsage(input: CursorUsageInput): Promise<BridgeS
           connectorVersion: CONNECTOR_VERSION,
           sourceKind: "privateApi",
           endpointLabel: "Cursor quota",
-          carriesLimits: cursorCarriesLimits,
+          limitCall: cursorLimitCall,
         });
       } catch (error) {
-        if (error instanceof BridgeError && error.kind === "authRequired") {
-          authError = error;
-        } else {
-          throw error;
-        }
+        failed = error;
       }
       if (!primaryUnauthorized) {
-        if (authError !== undefined) throw authError;
+        if (failed !== undefined) throw failed;
         if (response === undefined) throw new BridgeError("internalError", "Cursor quota produced no response");
         return response;
       }
       // Bridge rotation contract: one rotate + retry on a 401 from /auth/usage.
       if (active.kind !== "oauth" || refreshed !== undefined || !canRotate(active)) {
-        throw authError ?? new BridgeError("authRequired", "Cursor quota returned HTTP 401");
+        if (failed instanceof BridgeError && failed.kind === "authRequired") throw failed;
+        throw new BridgeError("authRequired", "Cursor quota returned HTTP 401");
       }
       const rotated = await rotateCursorToken(active, boundedFetcher, deadlineSignal, nowMs);
       refreshed = rotated;
