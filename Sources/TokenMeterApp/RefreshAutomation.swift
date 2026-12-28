@@ -8,6 +8,7 @@ import Network
 @MainActor
 final class RefreshAutomation {
     private let clock: WallClock
+    private let monitorsNetwork: Bool
     private let onTick: @MainActor () -> Void
     private let onWake: @MainActor () -> Void
     private let onNetworkAvailable: @MainActor () -> Void
@@ -28,11 +29,13 @@ final class RefreshAutomation {
 
     init(
         clock: WallClock = SystemWallClock(),
+        monitorsNetwork: Bool = true,
         onTick: @escaping @MainActor () -> Void,
         onWake: @escaping @MainActor () -> Void,
         onNetworkAvailable: @escaping @MainActor () -> Void
     ) {
         self.clock = clock
+        self.monitorsNetwork = monitorsNetwork
         self.onTick = onTick
         self.onWake = onWake
         self.onNetworkAvailable = onNetworkAvailable
@@ -72,13 +75,15 @@ final class RefreshAutomation {
         ) { [weak self] _ in
             Task { @MainActor in self?.handleDidWake() }
         }
-        let monitor = NWPathMonitor()
-        pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
-            let satisfied = path.status == .satisfied
-            Task { @MainActor in self?.handlePath(satisfied: satisfied) }
+        if monitorsNetwork {
+            let monitor = NWPathMonitor()
+            pathMonitor = monitor
+            monitor.pathUpdateHandler = { [weak self] path in
+                let satisfied = path.status == .satisfied
+                Task { @MainActor in self?.handlePath(satisfied: satisfied) }
+            }
+            monitor.start(queue: DispatchQueue(label: "TokenMeter.RefreshAutomation.path"))
         }
-        monitor.start(queue: DispatchQueue(label: "TokenMeter.RefreshAutomation.path"))
     }
 
     /// Removes the timer and every observer. Idempotent.

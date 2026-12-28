@@ -14,6 +14,7 @@ final class RefreshAutomationTests: XCTestCase {
     ) -> RefreshAutomation {
         RefreshAutomation(
             clock: clock,
+            monitorsNetwork: false,
             onTick: onTick,
             onWake: onWake,
             onNetworkAvailable: onNetworkAvailable

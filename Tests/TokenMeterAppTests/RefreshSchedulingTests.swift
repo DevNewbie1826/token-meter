@@ -22,6 +22,7 @@ final class RefreshSchedulingTests: XCTestCase {
             providerManagementStore: nil,
             clock: clock,
             jitter: FixedAppTestJitter(value: 0.5),
+            monitorsNetwork: false,
             openURL: { _ in }
         )
     }

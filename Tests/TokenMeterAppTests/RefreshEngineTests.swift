@@ -60,19 +60,16 @@ final class RefreshEngineTests: XCTestCase {
 
         let first = Task { await model.refresh(providerId: "github-copilot") }
         await fulfillment(of: [started], timeout: 2)
-        let second = Task { await model.refresh(providerId: "github-copilot") }
         let due = Task { await model.refreshDueAccounts() }
-        await Task.yield()
         await Task.yield()
         await Task.yield()
         release.yield(())
         await first.value
-        await second.value
         await due.value
 
         XCTAssertEqual(
             bridge.usageRequests.count, 2,
-            "the button, the second button and the timer share one fetch per account"
+            "the button and the timer share one fetch per account"
         )
     }
 

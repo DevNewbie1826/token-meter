@@ -563,7 +563,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertFalse(persisted.contains("never-write-this-secret"))
     }
 
-    func testStaleMetadataWithoutCredentialFileEntryIsRemovedInsteadOfRestored() throws {
+    func testStaleMetadataWithoutCredentialFileEntryIsKeptWaitingForLogin() throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let metadata = try ProviderManagementStore(storageDirectory: directory)
@@ -580,9 +580,14 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             metadata: metadata
         )
 
-        XCTAssertFalse(restored.isRegistered("minimax-code"))
-        XCTAssertNil(restored.card(for: "minimax-code"))
-        XCTAssertTrue(try metadata.accounts(forProvider: "minimax-code").isEmpty)
+        XCTAssertTrue(restored.isRegistered("minimax-code"))
+        let card = try XCTUnwrap(restored.card(for: "minimax-code"))
+        XCTAssertEqual(card.error, .missingCredential)
+        XCTAssertEqual(
+            restored.errorText(.missingCredential),
+            "인증이 필요합니다. 다시 로그인해 주세요."
+        )
+        XCTAssertEqual(try metadata.accounts(forProvider: "minimax-code").count, 1)
     }
 
     func testADamagedLoginFileKeepsTheAccountRecordAndIsShown() async throws {
@@ -602,12 +607,12 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
     }
 
-    func testAnAbsentLoginFileStillRemovesTheAccountRecord() async throws {
+    func testAnAbsentLoginFileKeepsTheAccountRecordWaitingForLogin() async throws {
         let result = try await restart { try FileManager.default.removeItem(at: $0) }
 
         XCTAssertEqual(result.before.count, 1)
-        XCTAssertEqual(result.after, [])
-        XCTAssertNil(result.shownError)
+        XCTAssertEqual(result.after, result.before)
+        XCTAssertEqual(result.shownError, "인증이 필요합니다. 다시 로그인해 주세요.")
     }
 
     /// Starts the app with one account whose login file was changed before.

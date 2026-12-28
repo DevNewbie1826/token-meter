@@ -1,0 +1,222 @@
+import Foundation
+import SwiftUI
+import XCTest
+import TokenMeterCore
+@testable import TokenMeterApp
+
+/// P09 rule 7 and the card presentation rules: records are never removed at
+/// startup, a damaged account file is visible once, and each card shows the
+/// last success time and a refresh button.
+@MainActor
+final class RefreshRecordsTests: XCTestCase {
+    private let t0: Int64 = 1_787_011_200_000
+
+    private func makeModel(
+        credentials: CredentialStoreProtocol = AppTestCredentialStore(),
+        bridge: AppTestBridge = AppTestBridge(),
+        metadata: ProviderManagementStore? = nil,
+        clock: MutableAppTestClock? = nil
+    ) -> TokenMeterViewModel {
+        TokenMeterViewModel(
+            credentialStore: credentials,
+            bridge: bridge,
+            providerManagementStore: metadata,
+            clock: clock ?? MutableAppTestClock(nowMs: t0),
+            jitter: FixedAppTestJitter(value: 0.5),
+            openURL: { _ in }
+        )
+    }
+
+    private func stubLogins(_ bridge: AppTestBridge) {
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 1,
+                credential: .staticCredential(kind: .apiKey, secret: "minted-\(request.providerId)")
+            ))
+        }
+    }
+
+    // MARK: - D1: last success time on the card
+
+    func testCardShowsLastSuccessTimeAndKeepsItAcrossFailures() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(recordsReport(request)) }
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(bridge: bridge, clock: clock)
+        await model.register(
+            providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+
+        let card = try XCTUnwrap(model.card(for: "github-copilot"))
+        XCTAssertEqual(card.lastSuccessAtMs, t0)
+        let stamp = "마지막 성공 \(model.clockText(t0))"
+        let rendered = MenuPanelView(model: model, openManagement: {}, version: "1.0")
+            .providerCard(card)
+        XCTAssertTrue(renderedParts(of: rendered, as: String.self).contains(stamp))
+
+        bridge.usageHandler = { _ in .failure(.upstream("HTTP 500")) }
+        clock.advance(byMilliseconds: 900_000)
+        await model.refreshDueAccounts()
+        let failed = try XCTUnwrap(model.card(for: "github-copilot"))
+        XCTAssertEqual(failed.error, .upstream("HTTP 500"))
+        XCTAssertEqual(failed.lastSuccessAtMs, t0)
+        let failedView = MenuPanelView(model: model, openManagement: {}, version: "1.0")
+            .providerCard(failed)
+        XCTAssertTrue(renderedParts(of: failedView, as: String.self).contains(stamp))
+
+        bridge.usageHandler = { _ in .failure(.authRequired) }
+        clock.advance(byMilliseconds: 10_000)
+        await model.refreshDueAccounts()
+        XCTAssertNil(
+            model.card(for: "github-copilot")?.lastSuccessAtMs,
+            "old values and their time are not shown as current after 401"
+        )
+    }
+
+    // MARK: - D3: every card has a refresh button, Copilot included
+
+    func testEveryCardHasARefreshButtonIncludingCopilot() {
+        let model = makeModel()
+        for provider in ProviderCatalog.locked.providers {
+            let card = ProviderQuotaCard(
+                provider: provider,
+                accountRef: "account",
+                accountName: provider.displayName,
+                rows: [],
+                freshness: nil,
+                error: nil
+            )
+            let view = MenuPanelView(model: model, openManagement: {}).providerCard(card)
+            XCTAssertTrue(
+                renderedParts(of: view, as: String.self).contains("수동 새로고침"),
+                "\(provider.id) card needs a refresh button"
+            )
+        }
+    }
+
+    // MARK: - Rule 7 + E7 (app side): damaged auth.json keeps other records
+
+    func testDamagedAuthFileKeepsRecordsAndReregistrationBacksUpOriginal() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recordsDirectory = directory.appendingPathComponent("ProviderAccounts")
+        let authURL = directory.appendingPathComponent("auth.json")
+        let metadata = try ProviderManagementStore(storageDirectory: recordsDirectory)
+        let minimaxRef = "minimax-code:team"
+        let syntheticRef = "synthetic:other"
+        try metadata.upsert(account: AccountRecord(
+            providerId: "minimax-code",
+            accountRef: minimaxRef,
+            displayName: "Team",
+            credentialRevision: 1
+        ))
+        try metadata.upsert(account: AccountRecord(
+            providerId: "synthetic",
+            accountRef: syntheticRef,
+            displayName: "Other",
+            credentialRevision: 1
+        ))
+        let seeded = AuthFileCredentialStore(fileURL: authURL)
+        _ = try seeded.save(
+            credential: .staticCredential(kind: .apiKey, secret: "invented-minimax"),
+            for: minimaxRef
+        )
+        _ = try seeded.save(
+            credential: .staticCredential(kind: .apiKey, secret: "invented-synthetic"),
+            for: syntheticRef
+        )
+        let damaged = Data("{not-json".utf8)
+        try damaged.write(to: authURL)
+
+        let credentials = AuthFileCredentialStore(fileURL: authURL)
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        bridge.usageHandler = { request in .report(recordsReport(request)) }
+        let model = makeModel(
+            credentials: credentials,
+            bridge: bridge,
+            metadata: try ProviderManagementStore(storageDirectory: recordsDirectory)
+        )
+
+        XCTAssertTrue(model.isRegistered("minimax-code"))
+        XCTAssertTrue(model.isRegistered("synthetic"))
+        XCTAssertEqual(model.card(for: "minimax-code")?.error, .dependency("로그인 파일을 못 읽었어요"))
+        XCTAssertEqual(model.card(for: "synthetic")?.error, .dependency("로그인 파일을 못 읽었어요"))
+
+        await model.register(
+            providerId: "minimax-code",
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "new-minimax-key")
+        )
+
+        let reloaded = try ProviderManagementStore(storageDirectory: recordsDirectory)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "minimax-code").count, 1)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "synthetic").count, 1)
+        XCTAssertEqual(try Data(contentsOf: credentials.backupFileURL), damaged)
+        XCTAssertNotNil(try credentials.load(for: minimaxRef))
+        XCTAssertNil(try credentials.load(for: syntheticRef))
+        XCTAssertEqual(model.card(for: "minimax-code")?.error, nil)
+        XCTAssertEqual(model.card(for: "minimax-code")?.rows.count, 1)
+        XCTAssertTrue(model.isRegistered("synthetic"))
+        XCTAssertEqual(model.card(for: "synthetic")?.error, .dependency("로그인 파일을 못 읽었어요"))
+
+        // The next start still keeps the record whose login is missing.
+        let restarted = makeModel(
+            credentials: credentials,
+            bridge: bridge,
+            metadata: try ProviderManagementStore(storageDirectory: recordsDirectory)
+        )
+        XCTAssertTrue(restarted.isRegistered("synthetic"))
+        XCTAssertEqual(restarted.card(for: "synthetic")?.error, .missingCredential)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "synthetic").count, 1)
+    }
+
+    // MARK: - E8 (app side): one damaged account file, healthy accounts shown
+
+    func testOneDamagedAccountFileLeavesHealthyAccountsAndOneError() throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = try ProviderManagementStore(storageDirectory: directory)
+        let credentials = AppTestCredentialStore()
+        let providerIDs = [
+            "anthropic", "cursor", "github-copilot", "kimi-code",
+            "minimax-code", "synthetic", "zai",
+        ]
+        for providerID in providerIDs {
+            let ref = "\(providerID):account"
+            try seed.upsert(account: AccountRecord(
+                providerId: providerID,
+                accountRef: ref,
+                displayName: providerID,
+                credentialRevision: 1
+            ))
+            try credentials.save(
+                credential: .oauth(access: "invented-\(providerID)"),
+                for: ref
+            )
+        }
+        try Data("{broken".utf8).write(to: directory.appendingPathComponent("cursor.json"))
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(reloaded.loadErrors.count, 1)
+        let model = makeModel(credentials: credentials, metadata: reloaded)
+
+        XCTAssertEqual(model.managementError, "계정 정보 파일 1개를 읽지 못했습니다.")
+        XCTAssertEqual(model.cards.count, 6)
+        XCTAssertTrue(model.isRegistered("anthropic"))
+        XCTAssertFalse(model.isRegistered("cursor"))
+    }
+}
+
+private func recordsReport(_ request: UsageRequest) -> UsageReport {
+    testReport(for: request, limits: [
+        QuotaLimit(
+            limitId: "\(request.providerId):5h",
+            productKind: .quota,
+            unit: .percent,
+            utilization: Utilization(fraction: 0.25),
+            windowSeconds: 18_000
+        ),
+    ])
+}

@@ -38,6 +38,7 @@ final class TokenMeterViewModel: ObservableObject {
     private let providerManagementStore: ProviderManagementStore?
     private let clock: WallClock
     private let jitter: JitterSource
+    private let monitorsNetwork: Bool
     private let openURL: (URL) -> Void
     private var accountsByProvider: [String: RegisteredProviderAccount] = [:]
     private var credentialOverrides: [AccountKey: BridgeCredential] = [:]
@@ -62,6 +63,7 @@ final class TokenMeterViewModel: ObservableObject {
         providerManagementStore: ProviderManagementStore? = nil,
         clock: WallClock = SystemWallClock(),
         jitter: JitterSource = SystemJitterSource(),
+        monitorsNetwork: Bool = true,
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
     ) {
         self.credentialStore = credentialStore
@@ -70,6 +72,7 @@ final class TokenMeterViewModel: ObservableObject {
         self.providerManagementStore = providerManagementStore
         self.clock = clock
         self.jitter = jitter
+        self.monitorsNetwork = monitorsNetwork
         self.openURL = openURL
         if let bridge {
             self.bridge = bridge
@@ -395,6 +398,7 @@ final class TokenMeterViewModel: ObservableObject {
         if refreshAutomation == nil {
             refreshAutomation = RefreshAutomation(
                 clock: clock,
+                monitorsNetwork: monitorsNetwork,
                 onTick: { [weak self] in self?.refreshDueProviders() },
                 onWake: { [weak self] in self?.handleWake() },
                 onNetworkAvailable: { [weak self] in self?.handleNetworkAvailable() }
@@ -544,16 +548,12 @@ final class TokenMeterViewModel: ObservableObject {
 
     /// Short local clock text for a moment, such as a 429 retry time.
     func clockText(_ milliseconds: Int64) -> String {
-        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
-        return Self.clockFormatter.string(from: date)
-    }
-
-    private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ko_KR")
         formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
+        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
+        return formatter.string(from: date)
+    }
 
     // MARK: - Bridge login
 
@@ -714,6 +714,9 @@ final class TokenMeterViewModel: ObservableObject {
             registeredProviderIDs.insert(provider.id)
             managementError = nil
             authenticationErrors.removeValue(forKey: provider.id)
+            await refreshCoordinator.clearAuthSuspension(
+                key: AccountKey(providerId: provider.id, accountRef: accountRef)
+            )
             await refresh(
                 providerId: provider.id,
                 credentialOverride: credential
@@ -774,27 +777,13 @@ final class TokenMeterViewModel: ObservableObject {
     }
 
     private func restoreRegisteredAccounts(from store: ProviderManagementStore) {
+        let loadErrors = store.loadErrors
+        if !loadErrors.isEmpty {
+            managementError = "계정 정보 파일 \(loadErrors.count)개를 읽지 못했습니다."
+        }
         var automaticProviders: [String] = []
         for provider in catalog.providers {
             guard let record = (try? store.accounts(forProvider: provider.id))?.first else {
-                continue
-            }
-            // A login file that cannot be read does not say that this account
-            // has no login: the account stays and its card shows the error.
-            let hasNoLogin: Bool
-            do {
-                hasNoLogin = try credentialStore.load(for: record.accountRef) == nil
-            } catch {
-                hasNoLogin = false
-            }
-            let canRestoreWithoutCredentialFile =
-                record.credentialRevision == 0
-                && provider.credentialKinds.contains(.none)
-            guard !hasNoLogin || canRestoreWithoutCredentialFile else {
-                try? store.removeAccount(
-                    providerId: provider.id,
-                    accountRef: record.accountRef
-                )
                 continue
             }
             let account = RegisteredProviderAccount(
@@ -804,15 +793,33 @@ final class TokenMeterViewModel: ObservableObject {
             )
             accountsByProvider[provider.id] = account
             registeredProviderIDs.insert(provider.id)
+
+            // A missing or unreadable login never removes the account: it
+            // stays and asks for a new login until one arrives.
+            let canRestoreWithoutCredentialFile =
+                record.credentialRevision == 0
+                && provider.credentialKinds.contains(.none)
+            var loginError: BridgeServiceError?
+            if !canRestoreWithoutCredentialFile {
+                do {
+                    if try credentialStore.load(for: record.accountRef) == nil {
+                        loginError = .missingCredential
+                    }
+                } catch {
+                    loginError = .dependency("로그인 파일을 못 읽었어요")
+                }
+            }
             cards.append(ProviderQuotaCard(
                 provider: provider,
                 accountRef: account.accountRef,
                 accountName: account.accountLabel,
                 rows: [],
                 freshness: nil,
-                error: nil
+                error: loginError
             ))
-            automaticProviders.append(provider.id)
+            if loginError == nil {
+                automaticProviders.append(provider.id)
+            }
         }
         for providerId in automaticProviders {
             Task { [weak self] in await self?.refresh(providerId: providerId) }

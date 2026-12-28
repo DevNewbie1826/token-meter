@@ -23,7 +23,8 @@ final class AutomaticRefreshTests: XCTestCase {
             bridge: bridge,
             providerManagementStore: nil,
             clock: clock,
-            jitter: FixedAppTestJitter(value: 0.5)
+            jitter: FixedAppTestJitter(value: 0.5),
+            monitorsNetwork: false
         )
     }
 
@@ -113,6 +114,7 @@ final class AutomaticRefreshTests: XCTestCase {
             Set(["anthropic", "github-copilot"]),
             "a tick refreshes every registered provider, including notPolled ones"
         )
+        model.stopAutomaticRefresh()
     }
 
     // MARK: - Start idempotency

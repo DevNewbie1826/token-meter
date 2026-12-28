@@ -231,6 +231,16 @@ public actor RefreshCoordinator {
         states.removeValue(forKey: key)
     }
 
+    /// A completed new login lifts an auth suspension even when the stored
+    /// revision happens to carry the same number (for example after a
+    /// damaged login file was replaced).
+    public func clearAuthSuspension(key: AccountKey) {
+        guard var state = states[key], state.suspendedCredentialRevision != nil else { return }
+        state.suspendedCredentialRevision = nil
+        state.pendingError = nil
+        states[key] = state
+    }
+
     /// Cancels every in-flight fetch, for app termination.
     public func cancelAllFlights() {
         flights.values.forEach { $0.cancel() }

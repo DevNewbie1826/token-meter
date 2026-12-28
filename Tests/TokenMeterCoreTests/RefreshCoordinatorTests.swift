@@ -420,7 +420,6 @@ final class RefreshCoordinatorTests: XCTestCase {
     }
 
     // MARK: - Reset deadlines and wake/network events
-
     func testSuccessSchedulesAtAnUpcomingResetAndAPassedResetChecksSoon() async {
         let clock = ManualClock(nowMs: testNowMs)
         let script = FetchScript()
@@ -532,6 +531,47 @@ final class RefreshCoordinatorTests: XCTestCase {
         let callsWhileSuspended = await script3.callCount()
         XCTAssertEqual(callsWhileSuspended, 1)
         XCTAssertEqual(blockedAuth?.error, .authRequired)
+    }
+
+    func testUnreadableLoginErrorSuspendsUntilANewLoginArrives() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script
+        )
+        await script.enqueue(.failed(.dependency("로그인 파일을 못 읽었어요")))
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        let due = await coordinator.nextDueMs(for: key)
+        XCTAssertNil(due, "an unreadable login asks for a new login, not a retry")
+        let before = await script.callCount()
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        let suspended = await script.callCount()
+        XCTAssertEqual(suspended, before)
+
+        await script.enqueue(.report(makeReport(limits: [])))
+        await coordinator.clearAuthSuspension(key: key)
+        let recovered = await coordinator.refreshNow(
+            key: key, connectorId: "fixture", credentialRevision: 1
+        )
+        XCTAssertNil(recovered.error)
+        let afterLogin = await script.callCount()
+        XCTAssertEqual(afterLogin, before + 1)
+    }
+
+    func testOtherDependencyFailuresStayTransient() async {
+        let clock = ManualClock(nowMs: testNowMs)
+        let script = FetchScript()
+        let coordinator = makeCoordinator(
+            clock: clock,
+            jitter: ManualJitter(fallback: 0.5),
+            script: script
+        )
+        await script.enqueue(.failed(.dependency("failed to launch bridge helper")))
+        _ = await coordinator.refreshNow(key: key, connectorId: "fixture", credentialRevision: 1)
+        let due = await coordinator.nextDueMs(for: key)
+        XCTAssertEqual(due, testNowMs + 10_000)
     }
 
     // MARK: - Unknown accounts

@@ -75,23 +75,26 @@ struct MenuPanelView: View {
                     Text(card.accountName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let lastSuccess = card.lastSuccessAtMs {
+                        Text(verbatim: "마지막 성공 \(model.clockText(lastSuccess))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
-                if card.provider.pollingPolicy == .notPolled {
-                    Button {
-                        Task { await model.refresh(providerId: card.provider.id) }
-                    } label: {
-                        if model.refreshingProviderIDs.contains(card.provider.id) {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Label("수동 새로고침", systemImage: "arrow.clockwise")
-                        }
+                Button {
+                    Task { await model.refresh(providerId: card.provider.id) }
+                } label: {
+                    if model.refreshingProviderIDs.contains(card.provider.id) {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("수동 새로고침", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(model.refreshingProviderIDs.contains(card.provider.id))
-                    .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
                 }
+                .buttonStyle(.borderless)
+                .disabled(model.refreshingProviderIDs.contains(card.provider.id))
+                .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
                 freshnessLabel(card)
             }
 
