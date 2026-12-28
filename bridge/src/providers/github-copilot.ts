@@ -19,11 +19,11 @@ import { scheduler } from "node:timers/promises";
 import { githubCopilotUsageProvider } from "#upstream/usage/github-copilot";
 import { verificationUriWithUserCode } from "../auth/device";
 import { fetchUpstreamUsage } from "../connectors/upstream";
-import { callProviderHttp, networkError, statusError } from "../connectors/provider-http";
+import { callProviderHttp, statusError } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
-import { BridgeError, credentialSecrets, isRecord } from "../protocol";
-import type { BridgeCredential, OAuthDetails } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeRequest, OAuthCredential } from "../protocol";
 
 const PROVIDER_ID = "github-copilot";
 const CONNECTOR_VERSION = "github-copilot-1";
@@ -63,58 +63,75 @@ export type GitHubCopilotLoginDeps = {
 
 const ENDPOINT_LABEL = "GitHub Copilot usage";
 
-/** GitHub Copilot quota answers live only on `/copilot_internal/user`; billing is its fallback. */
-function copilotCarriesLimits(url: string): boolean {
-  return url.endsWith("/copilot_internal/user");
+function isLoginLookup(url: string): boolean {
+  return url.endsWith("/user") && !url.endsWith("/copilot_internal/user");
 }
 
-function oauthCredentialFields(oauth: OAuthDetails): { readonly accessToken: string; readonly enterpriseUrl?: string } {
-  const token = oauth.refresh ?? oauth.access;
-  if (token === "") {
-    throw new BridgeError("missingCredential", "github-copilot oauth credential carries no GitHub token");
-  }
-  const enterpriseUrl = oauth.identity?.["enterpriseUrl"]?.trim();
-  return { accessToken: token, ...(enterpriseUrl ? { enterpriseUrl } : {}) };
+/** Billing serves the limit; the internal quota endpoint stands in when billing fails; `/user` is extra. */
+function copilotLimitCall(url: string): { readonly limit: string; readonly insteadOf?: string } | undefined {
+  if (isLoginLookup(url)) return undefined;
+  if (url.endsWith("/copilot_internal/user")) return { limit: "internal", insteadOf: "billing" };
+  return { limit: "billing" };
 }
 
 /**
- * Upstream throws an auth error only when every attempted endpoint rejected the
- * token; any other failure stays transient. Keep that consensus when the shared
- * connection picks its reason from the last failed call.
+ * The connection treats `/user` as an extra call that never decides. The reader
+ * still refuses a login only when every attempted call was refused, so a
+ * non-auth `/user` failure keeps an internal 401 transient. Record only that.
  */
-function consensusFetcher(
-  fetcher: Fetcher,
-  credential: BridgeCredential,
-): { readonly fetcher: Fetcher; readonly nonAuthFailure: () => BridgeError | undefined } {
-  const secrets = credentialSecrets(credential);
-  let nonAuth: BridgeError | undefined;
+function loginLookupGuard(fetcher: Fetcher): {
+  readonly fetcher: Fetcher;
+  readonly nonAuthFailure: () => BridgeError | undefined;
+} {
+  let failure: BridgeError | undefined;
   const wrapped: Fetcher = async (url, init) => {
+    if (!isLoginLookup(url)) return await fetcher(url, init);
     let response: Response;
     try {
       response = await fetcher(url, init);
     } catch (error) {
-      nonAuth = networkError(error, ENDPOINT_LABEL, secrets);
+      const name = error instanceof Error ? error.name : "";
+      failure = name === "AbortError" || name === "TimeoutError"
+        ? new BridgeError("timeout", `${ENDPOINT_LABEL} request timed out`)
+        : new BridgeError("transport", `network failure contacting ${ENDPOINT_LABEL}`);
       throw error;
     }
     if (!response.ok) {
       if (response.status !== 401 && response.status !== 403) {
-        nonAuth = statusError(response, ENDPOINT_LABEL);
+        failure = statusError(response, ENDPOINT_LABEL);
       }
       return response;
     }
-    if (url.endsWith("/user")) {
-      try {
-        const body: unknown = await response.clone().json();
-        if (!isRecord(body) || typeof body["login"] !== "string") {
-          nonAuth = new BridgeError("malformedPayload", `${ENDPOINT_LABEL} returned an invalid login answer`);
-        }
-      } catch {
-        nonAuth = new BridgeError("malformedPayload", `${ENDPOINT_LABEL} returned a non-JSON body`);
+    try {
+      const body: unknown = await response.clone().json();
+      if (!isRecord(body) || typeof body["login"] !== "string") {
+        failure = new BridgeError("malformedPayload", `${ENDPOINT_LABEL} returned an invalid login answer`);
       }
+    } catch {
+      failure = new BridgeError("malformedPayload", `${ENDPOINT_LABEL} returned a non-JSON body`);
     }
     return response;
   };
-  return { fetcher: wrapped, nonAuthFailure: () => nonAuth };
+  return { fetcher: wrapped, nonAuthFailure: () => failure };
+}
+
+function oauthRequest(request: BridgeRequest, credential: OAuthCredential): {
+  readonly request: BridgeRequest;
+  readonly credentialFields?: { readonly enterpriseUrl: string };
+} {
+  const token = credential.oauth.refresh ?? credential.oauth.access;
+  if (token === "") {
+    throw new BridgeError("missingCredential", "github-copilot oauth credential carries no GitHub token");
+  }
+  const enterpriseUrl = credential.oauth.identity?.["enterpriseUrl"]?.trim();
+  const nextCredential: OAuthCredential = {
+    ...credential,
+    oauth: { ...credential.oauth, access: token },
+  };
+  return {
+    request: { ...request, credential: nextCredential },
+    ...(enterpriseUrl ? { credentialFields: { enterpriseUrl } } : {}),
+  };
 }
 
 export const githubCopilotConnector: ConnectorModule = {
@@ -128,28 +145,28 @@ export const githubCopilotConnector: ConnectorModule = {
     if (credential === undefined) {
       throw new BridgeError("missingCredential", "github-copilot usage requires a credential");
     }
-    const credentialFields = credential.kind === "oauth" ? oauthCredentialFields(credential.oauth) : undefined;
-    const consensus = consensusFetcher(input.fetcher, credential);
+    const oauth = credential.kind === "oauth" ? oauthRequest(input.request, credential) : undefined;
+    const guard = loginLookupGuard(input.fetcher);
     try {
       return await fetchUpstreamUsage({
         reader: githubCopilotUsageProvider,
-        request: input.request,
-        fetcher: consensus.fetcher,
+        request: oauth?.request ?? input.request,
+        fetcher: guard.fetcher,
         nowMs: input.nowMs,
         connectorVersion: CONNECTOR_VERSION,
         sourceKind: "privateApi",
         endpointLabel: ENDPOINT_LABEL,
-        ...(credentialFields === undefined ? {} : { credentialFields }),
-        carriesLimits: copilotCarriesLimits,
+        ...(oauth?.credentialFields === undefined ? {} : { credentialFields: oauth.credentialFields }),
+        limitCall: copilotLimitCall,
       });
     } catch (error) {
-      const failure = consensus.nonAuthFailure();
+      const extra = guard.nonAuthFailure();
       if (
-        failure !== undefined &&
+        extra !== undefined &&
         error instanceof BridgeError &&
         (error.kind === "authRequired" || error.kind === "permissionDenied")
       ) {
-        throw failure;
+        throw extra;
       }
       throw error;
     }
