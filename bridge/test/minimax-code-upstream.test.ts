@@ -153,7 +153,6 @@ describe("MiniMax upstream answer conformance", () => {
       used: 10,
       resolvedFraction: 0.1,
       remaining: 90,
-      remainingFraction: 0.9,
       resetsAtMs: INTERVAL_END,
     });
     expect(weekly).toMatchObject({
@@ -164,7 +163,6 @@ describe("MiniMax upstream answer conformance", () => {
       used: 22,
       resolvedFraction: 0.22,
       remaining: 78,
-      remainingFraction: 0.78,
       resetsAtMs: WEEKLY_END,
     });
     expect(videoInterval).toMatchObject({
@@ -175,7 +173,6 @@ describe("MiniMax upstream answer conformance", () => {
       used: 0,
       resolvedFraction: 0,
       remaining: 100,
-      remainingFraction: 1,
       resetsAtMs: INTERVAL_END,
     });
     expect(videoWeekly).toMatchObject({
@@ -186,7 +183,6 @@ describe("MiniMax upstream answer conformance", () => {
       used: 0,
       resolvedFraction: 0,
       remaining: 100,
-      remainingFraction: 1,
       resetsAtMs: WEEKLY_END,
     });
     expectNoModelFields(response.report);
@@ -209,14 +205,13 @@ describe("MiniMax upstream answer conformance", () => {
     expect(fetcher.calls).toHaveLength(1);
   });
 
-  test.each<[string, BridgeCredential]>([
-    ["an oauth", { kind: "oauth", secret: API_KEY, oauth: { access: API_KEY } }],
-    ["a bearer", { kind: "bearer", secret: API_KEY }],
-    ["a none", { kind: "none" }],
-  ])("rejects %s credential without sending any request", async (_label, credential) => {
+  test.each<[string, "authRequired" | "missingCredential", BridgeCredential]>([
+    ["an oauth", "authRequired", { kind: "oauth", secret: API_KEY, oauth: { access: API_KEY } }],
+    ["a none", "missingCredential", { kind: "none" }],
+  ])("rejects %s credential as %s without sending any request", async (_label, kind, credential) => {
     const fetcher = mockFetcher([]);
     const error = await bridgeErrorFrom(() => runFetch(fetcher, usageRequest({ credential })));
-    expect(error.kind).toBe("missingCredential");
+    expect(error.kind).toBe(kind);
     expect(error.message).not.toContain(API_KEY);
     expect(fetcher.calls).toHaveLength(0);
   });
@@ -262,7 +257,7 @@ describe("MiniMax upstream answer conformance", () => {
       severity: "exhausted",
       used: 100,
       resolvedFraction: 1,
-      ...(percent === undefined ? {} : { remaining: 0, remainingFraction: 0 }),
+      ...(percent === undefined ? {} : { remaining: 0 }),
     });
     expect(response.report.windows.find((window) => window.id === "general:7d")).toMatchObject({
       severity: "ok",

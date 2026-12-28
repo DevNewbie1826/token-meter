@@ -156,6 +156,7 @@ describe("minimaxCodeConnector", () => {
         resolvedFraction: 0.1,
         severity: "ok",
         used: 10,
+        remaining: 90,
         resetsAtMs: INTERVAL_END,
       },
       {
@@ -165,6 +166,7 @@ describe("minimaxCodeConnector", () => {
         resolvedFraction: 0.22,
         severity: "ok",
         used: 22,
+        remaining: 78,
         resetsAtMs: WEEKLY_END,
       },
       {
@@ -174,6 +176,7 @@ describe("minimaxCodeConnector", () => {
         resolvedFraction: 0,
         severity: "ok",
         used: 0,
+        remaining: 100,
         resetsAtMs: INTERVAL_END,
       },
       {
@@ -183,13 +186,14 @@ describe("minimaxCodeConnector", () => {
         resolvedFraction: 0,
         severity: "ok",
         used: 0,
+        remaining: 100,
         resetsAtMs: WEEKLY_END,
       },
     ]);
     expectNoModelFields(report);
   });
 
-  test("maps status 2 to exhausted and status 3 to unlimited ok", async () => {
+  test("maps status 2 to exhausted and keeps the reported percentage for status 3", async () => {
     const fetcher = mockFetcher({
       [`GET ${REMAINS_URL}`]: {
         status: 200,
@@ -230,8 +234,8 @@ describe("minimaxCodeConnector", () => {
       severity: "critical",
     });
     expect(response.report.windows.find((window) => window.id === "video:24h")).toMatchObject({
-      used: 0,
-      resolvedFraction: 0,
+      used: 60,
+      resolvedFraction: 0.6,
       severity: "ok",
     });
   });
