@@ -133,10 +133,12 @@ describe("syntheticConnector", () => {
     expect(onlyWeekly.report.windows.map((window) => window.id)).toEqual(["synthetic:usd:7d"]);
   });
 
-  test("never shows a part of an amount it cannot read", async () => {
-    await expect(fetchUsage(quotasFetcher({
-      weeklyTokenLimit: { maxCredits: "$2,400.00", remainingCredits: "$1,800.00", percentRemaining: 75 },
-    }))).rejects.toBeInstanceOf(BridgeError);
+  test("reads dollars with thousands separators, and never a part of an amount", async () => {
+    const credits = async (maxCredits: string) => (await fetchUsage(quotasFetcher({
+      weeklyTokenLimit: { maxCredits, remainingCredits: "$1,800.00", percentRemaining: 75 },
+    }))).report.windows[0];
+    expect(await credits("$2,400.00")).toMatchObject({ used: 600, limit: 2400, resolvedFraction: 0.25 });
+    expect((await credits("$24abc"))?.limit).toBeUndefined();
   });
 
   test("rejects the wrong provider and a missing credential", async () => {
