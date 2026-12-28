@@ -39,9 +39,7 @@ export async function callProviderHttp(input: {
   }
 
   if (!response.ok && !input.acceptedStatuses?.includes(response.status)) {
-    const kind = input.statusMap?.[response.status] ?? defaultStatusKind(response.status);
-    const retryAfterMs = kind === "rateLimited" ? retryAfterMsFrom(response) : undefined;
-    throw new BridgeError(kind, `${input.endpointLabel} returned HTTP ${response.status}`, { retryAfterMs });
+    throw statusError(response, input.endpointLabel, input.statusMap?.[response.status]);
   }
 
   return {
@@ -58,6 +56,16 @@ export async function callProviderHttp(input: {
       }
     },
   };
+}
+
+/** The error for an answer with a refusing HTTP status. */
+export function statusError(
+  response: Response,
+  endpointLabel: string,
+  kind: BridgeErrorKind = defaultStatusKind(response.status),
+): BridgeError {
+  const retryAfterMs = kind === "rateLimited" ? retryAfterMsFrom(response) : undefined;
+  return new BridgeError(kind, `${endpointLabel} returned HTTP ${response.status}`, { retryAfterMs });
 }
 
 function defaultStatusKind(status: number): BridgeErrorKind {
