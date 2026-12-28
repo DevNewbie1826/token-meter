@@ -310,16 +310,14 @@ function withUsedUpLimit(fetcher: Fetcher): Fetcher {
   };
 }
 
-const QUOTA_FIELDS = ["usage", "totalQuota", "limits", "usages"] as const;
-
-function isEmpty(value: unknown): boolean {
-  return value === undefined || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
+function isAmount(value: unknown): boolean {
+  return (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) && Number.isFinite(Number(value));
 }
 
 function withLimit(quota: unknown): unknown {
   if (!isRecord(quota)) return quota;
   if (isRecord(quota["detail"])) return { ...quota, detail: withLimit(quota["detail"]) };
-  const onlyLeft = quota["remaining"] !== undefined && quota["limit"] === undefined && quota["used"] === undefined;
+  const onlyLeft = isAmount(quota["remaining"]) && !isAmount(quota["limit"]) && !isAmount(quota["used"]);
   return onlyLeft ? { ...quota, limit: NO_LIMIT } : quota;
 }
 
@@ -374,7 +372,6 @@ async function readKimiUsage(input: {
     baseUrl: DEFAULT_BASE_URL,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
-    limitCall: () => ({ limit: "usage", problem: (answer) => (isRecord(answer) && QUOTA_FIELDS.every((field) => isEmpty(answer[field])) ? "noData" : undefined) }),
   });
 }
 

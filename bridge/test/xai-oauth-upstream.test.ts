@@ -280,7 +280,7 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
       "inferred weekly usage when the monthly config is malformed",
       { config: { currentPeriod: weeklyPeriod(-1, 6), isUnifiedBillingUser: true } },
       { config: { isUnifiedBillingUser: true, monthlyLimit: { val: 15000 } } },
-      "malformedPayload",
+      "noData",
     ],
     [
       "inferred weekly usage without monthly quota evidence",

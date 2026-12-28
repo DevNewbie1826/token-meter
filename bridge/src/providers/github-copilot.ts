@@ -97,7 +97,7 @@ function measuredItems(answer: unknown): Readonly<Record<string, unknown>>[] {
   return answer["usageItems"].flatMap((item: unknown) => {
     if (!isRecord(item)) return [];
     const grossQuantity = [item["grossQuantity"], item["netQuantity"]].find((value) => typeof value === "number" && Number.isFinite(value));
-    return grossQuantity === undefined ? [] : [{ sku: "Copilot Premium Request", ...item, grossQuantity }];
+    return grossQuantity === undefined ? [] : [{ ...item, sku: typeof item["sku"] === "string" ? item["sku"] : "Copilot Premium Request", grossQuantity }];
   });
 }
 

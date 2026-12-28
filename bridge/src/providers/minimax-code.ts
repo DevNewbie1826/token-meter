@@ -87,13 +87,6 @@ function isUnavailableBucket(value: unknown): boolean {
     && finiteNumber(value["current_weekly_status"]) === 3;
 }
 
-/** A named model of which nothing can be shown: the service gives counts, but no percentage and no state. */
-function saysNothing(value: unknown): boolean {
-  return isRecord(value) && typeof value["model_name"] === "string" && WINDOWS.every((name) =>
-    finiteNumber(value[`current_${name}_remaining_percent`]) === undefined
-      && ![2, 3].includes(finiteNumber(value[`current_${name}_status`]) ?? 0));
-}
-
 /** Upstream leaves out a window without a limit when it has no percentage. Nothing of it is used. */
 function withUnlimited(value: unknown): unknown {
   if (!isRecord(value) || isUnavailableBucket(value)) return value;
@@ -122,10 +115,8 @@ function statusOf(answer: unknown): number | undefined {
 function quotaProblem(answer: unknown): BridgeErrorKind | undefined {
   if (!isRecord(answer)) return undefined;
   const status = statusOf(answer);
-  if (status === undefined) return undefined;
-  if (status !== 0) return STATUS_PROBLEMS.get(status) ?? "upstreamError";
-  const remains = answer["model_remains"];
-  return Array.isArray(remains) && remains.every((value) => isUnavailableBucket(value) || saysNothing(value)) ? "noData" : undefined;
+  if (status !== undefined && status !== 0) return STATUS_PROBLEMS.get(status) ?? "upstreamError";
+  return status === undefined || !Array.isArray(answer["model_remains"]) ? "malformedPayload" : undefined;
 }
 
 function throwIfLoginCancelled(signal: AbortSignal): void {
