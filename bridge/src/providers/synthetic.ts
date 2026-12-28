@@ -10,11 +10,12 @@
  * window from planWeeklyLimit.
  */
 import { fetchUpstreamUsage } from "../connectors/upstream";
+import type { UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { syntheticUsageProvider } from "#upstream/usage/synthetic";
 import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
-import { BridgeError } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
 
 const PROVIDER_ID = "synthetic";
 const CONNECTOR_VERSION = "synthetic-1";
@@ -30,18 +31,89 @@ export type SyntheticLoginDeps = {
   readonly fetcher?: Fetcher;
 };
 
+/**
+ * An answer recorded before the plan's weekly limit has the requests of five
+ * hours and the credits of a week in dollars. The copy no longer reads them.
+ */
+function earlierLimits(answer: unknown): UpstreamLimit[] {
+  if (!isRecord(answer)) return [];
+  const { rollingFiveHourLimit: requests, weeklyTokenLimit: credits } = answer;
+  const limits: UpstreamLimit[] = [];
+  if (isRecord(requests)) {
+    const remaining = finiteNumber(requests["remaining"]), limit = finiteNumber(requests["max"]);
+    const used = limit === undefined || remaining === undefined ? undefined : limit - remaining;
+    limits.push(limitOf("synthetic:requests:5h", "Synthetic Requests", { unit: "requests", used, limit, remaining }));
+  }
+  if (isRecord(credits)) {
+    const remaining = dollars(credits["remainingCredits"]), limit = dollars(credits["maxCredits"]);
+    const percent = finiteNumber(credits["percentRemaining"]);
+    const share = percent === undefined ? undefined : Math.min(Math.max(1 - percent / 100, 0), 1);
+    // The percentage is exact, the dollars are rounded.
+    const used = limit === undefined ? undefined
+      : share !== undefined ? share * limit : remaining === undefined ? undefined : limit - remaining;
+    limits.push(limitOf("synthetic:usd:7d", "Synthetic Credits", {
+      unit: "usd", used, limit, remaining: share === undefined || limit === undefined ? remaining : undefined,
+    }));
+  }
+  return limits.filter(({ amount }) => Object.keys(amount).length > 1);
+}
+
+function limitOf(id: string, label: string, amount: Record<"used" | "limit" | "remaining", number | undefined> & {
+  readonly unit: "requests" | "usd";
+}): UpstreamLimit {
+  const { unit, used, limit, remaining } = amount;
+  return { id, label, amount: {
+    unit,
+    ...(used === undefined ? {} : { used }),
+    ...(limit === undefined ? {} : { limit }),
+    ...(remaining === undefined ? {} : { remaining }),
+  } };
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function dollars(value: unknown): number | undefined {
+  return typeof value === "string" ? finiteNumber(Number.parseFloat(value.replace(/^\$/, ""))) : undefined;
+}
+
+const reader: UpstreamReader = {
+  id: syntheticUsageProvider.id,
+  async fetchUsage(params, context) {
+    let answer: unknown;
+    const report = await syntheticUsageProvider.fetchUsage(params, {
+      fetch: async (target, init) => {
+        const response = await context.fetch(target, init);
+        if (response.ok) answer = await response.clone().json().catch(() => undefined);
+        return response;
+      },
+    });
+    const plan = report?.limits ?? [];
+    const limits = [...earlierLimits(answer).filter(({ id }) => plan.every((limit) => limit.id !== id)), ...plan];
+    return limits.length === 0 ? null : { limits };
+  },
+};
+
+const LIMIT_FIELDS = ["planWeeklyLimit", "rollingFiveHourLimit", "weeklyTokenLimit"] as const;
+
 export const syntheticConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
   connectorVersion: CONNECTOR_VERSION,
   async fetchUsage({ request, fetcher, nowMs }) {
     return await fetchUpstreamUsage({
-      reader: syntheticUsageProvider,
+      reader,
       request,
       fetcher,
       nowMs,
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "Synthetic quotas",
+      // A subscription without any limit is a good answer.
+      limitCall: () => ({
+        limit: "quota",
+        problem: (answer) => (isRecord(answer) && LIMIT_FIELDS.every((field) => answer[field] === undefined) ? "noData" : undefined),
+      }),
     });
   },
 };
