@@ -140,9 +140,12 @@ final class ManagementWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     static func makeAppKitWindow(content: AnyView) -> ManagementWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
+        let controller = NSHostingController(rootView: content)
+        let window = NSWindow(contentViewController: controller)
         window.title = "Token Meter 설정"
         window.styleMask = [.titled, .closable, .miniaturizable]
+        // SwiftUI sizes the window only when it is shown; it is placed before.
+        window.setContentSize(controller.view.fittingSize)
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
         window.isRestorable = false
