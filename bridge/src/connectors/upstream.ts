@@ -22,8 +22,16 @@ export type LimitCall = {
   /**
    * Calls with the same name serve the same limits, and the last one counts:
    * a second try, another address for the same answer, a session lookup.
+   * Without a name the call only adds to other limits, and its failure is not
+   * counted.
    */
-  readonly limit: string;
+  readonly limit?: string;
+  /**
+   * The failures of this call that decide the whole refresh, also beside good
+   * limits: every one of the main call, or HTTP statuses that hold for all
+   * calls. Nothing more is asked then. The other calls only add.
+   */
+  readonly ends?: "always" | readonly number[];
   /**
    * The limit this call stands in for. Its failure counts beside that of this
    * call, until limits have come.
@@ -45,6 +53,8 @@ export async function fetchUpstreamUsage(input: {
   /** What the reader needs beyond the token. */
   readonly credentialFields?: Pick<UpstreamCredential, "accountId" | "email" | "orgId" | "enterpriseUrl" | "apiEndpoint">;
   readonly baseUrl?: string;
+  /** Ends with the whole refresh, for a provider that has already spent time on renewing the login. */
+  readonly signal?: AbortSignal;
   /**
    * Describes each address the reader calls; undefined for an extra one, such
    * as a name or a plan. Nothing of its answer is passed on, so it is not
@@ -61,28 +71,48 @@ export async function fetchUpstreamUsage(input: {
     throw new BridgeError("missingCredential", `${endpointLabel} requires a credential`);
   }
 
-  const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
+  const deadline = input.signal ?? AbortSignal.timeout(Math.max(1, request.deadlineAtMs - input.nowMs));
+  if (deadline.aborted) throw new BridgeError("timeout", `${endpointLabel} request timed out`);
+  const over = new AbortController();
+  const signal = AbortSignal.any([deadline, over.signal]);
   // By limit. Only what its own calls have seen decides the outcome.
   const failures = new Map<string, BridgeError>();
   const replaced = new Set<string>();
   let calls = 0;
+  // What decides the refresh: a failed main call at once. A refusal of another
+  // call lets those on their way answer: the main call may fail, or one of them
+  // name a longer wait.
+  const ends: BridgeError[] = [];
+  const mainFailed = Promise.withResolvers<null>();
+  let decided: BridgeError | undefined;
+  let late: BridgeError | undefined;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = target instanceof Request ? target.url : String(target);
     const call = limitCall(url);
     if (call === undefined) return new Response(null, { status: 404 });
-    const fail = (error: BridgeError): void => {
-      failures.set(call.limit, error);
+    if (ends.length > 0) throw new DOMException("the refresh is over", "AbortError");
+    const fail = (error: BridgeError, status?: number): void => {
+      if (call.limit !== undefined) {
+        failures.set(call.limit, error);
+        if (error.kind === "timeout" && deadline.aborted) late ??= error;
+      }
+      if (call.ends !== "always" && (status === undefined || !call.ends?.includes(status))) return;
+      ends.push(error);
+      if (call.ends === "always") {
+        decided ??= error;
+        mainFailed.resolve(null);
+      }
     };
     calls += 1;
     let response: Response;
     try {
-      response = await input.fetcher(url, { ...init, signal: init.signal ?? signal });
+      response = await input.fetcher(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
     } catch (error) {
       fail(callError(error, endpointLabel));
       throw error;
     }
     if (!response.ok) {
-      fail(statusError(response, endpointLabel));
+      fail(statusError(response, endpointLabel), response.status);
       // The status says it all; the rest of the answer may never come.
       void response.body?.cancel().catch(() => undefined);
       return new Response(null, { status: response.status, headers: response.headers });
@@ -100,14 +130,14 @@ export async function fetchUpstreamUsage(input: {
       fail(new BridgeError(problem, `${endpointLabel} answered without usable limits`));
       return response;
     }
-    failures.delete(call.limit);
+    if (call.limit !== undefined) failures.delete(call.limit);
     if (call.insteadOf !== undefined) replaced.add(call.insteadOf);
     return response;
   };
 
   // A reader throws only for a refused login or an answer it cannot read. Both
   // are named below, without its text: that may quote the server's answer.
-  const report = await reader
+  const read = reader
     .fetchUsage(
       {
         provider: request.providerId,
@@ -115,18 +145,30 @@ export async function fetchUpstreamUsage(input: {
         ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
         signal,
       },
-      { fetch },
+      // The app decides when to ask again. An aborted wait ends a reader's own
+      // second try, and the failure it has seen stays the reason.
+      { fetch, retryWait: () => Promise.reject(new DOMException("asked once per refresh", "AbortError")) },
     )
     .catch(() => null);
+  const report = await Promise.race([read, mainFailed.promise]);
+  over.abort();
 
+  // Beside a rate limit of the main call another one may name a longer wait.
+  const end = decided?.kind === "rateLimited" ? [...ends].sort(first)[0] : decided ?? ends.find(isRefusal) ?? [...ends].sort(first)[0];
+  if (end !== undefined) throw end;
+  // Of two that count the same the later one: it was asked because of the first.
+  const [failure] = [...failures.values()].reverse().sort(first);
   if (report === null || report.limits.length === 0) {
-    const [failure] = [...failures.values()]
-      .sort((a, b) => precedence(a) - precedence(b) || (b.retryAfterMs ?? -1) - (a.retryAfterMs ?? -1));
+    if (failure?.kind === "rateLimited") throw failure;
+    if (late !== undefined) throw late;
     if (failure !== undefined) throw failure;
     if (report !== null) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
+    if (deadline.aborted) throw new BridgeError("timeout", `${endpointLabel} request timed out`);
     if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
     throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);
   }
+  // Time ran out before all limits were there: half a report would hide that.
+  if (late !== undefined) throw late;
   // An account without such a limit has lost nothing.
   const lost = [...failures].filter(([limit, { kind }]) => kind !== "noData" && !replaced.has(limit));
 
@@ -161,10 +203,18 @@ function callError(error: unknown, endpointLabel: string): BridgeError {
  * must be kept, the longest one, and a login is refused only when nothing
  * else went wrong.
  */
-function precedence({ kind }: BridgeError): number {
+function first(a: BridgeError, b: BridgeError): number {
+  return precedence(a) - precedence(b) || (b.retryAfterMs ?? -1) - (a.retryAfterMs ?? -1);
+}
+
+function isRefusal({ kind }: BridgeError): boolean {
+  return kind === "authRequired" || kind === "permissionDenied";
+}
+
+function precedence(error: BridgeError): number {
+  const { kind } = error;
   if (kind === "rateLimited") return 0;
-  if (kind === "authRequired" || kind === "permissionDenied") return 2;
-  return kind === "noData" ? 3 : 1;
+  return kind === "noData" ? 3 : isRefusal(error) ? 2 : 1;
 }
 
 /** Field by field, so that nothing else, such as a refresh token, reaches a reader. */

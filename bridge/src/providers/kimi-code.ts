@@ -504,7 +504,6 @@ async function fetchKimiUsageBody(
     signal,
     endpointLabel: "Kimi usage endpoint",
     acceptedStatuses: [429],
-    extraSecrets: [accessToken],
   });
   if (response.status !== 429) {
     return { kind: "payload", payload: await response.json() };
@@ -621,7 +620,6 @@ async function exchangeKimiToken(input: {
     fetcher: input.fetcher,
     signal: input.signal,
     endpointLabel: "Kimi token refresh",
-    extraSecrets: [oauth.access, refreshToken],
   });
 
   const payload = await response.json();

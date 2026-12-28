@@ -408,9 +408,8 @@ describe("zaiConnector — quota mapping", () => {
       status: 200, body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT", ...amounts }] } },
     } });
     const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
-    // Each sole row fails UsageResponseDecoder.swift:314-443 (negative amount,
-    // zero limit, non-finite fraction or inconsistent severity), so the app
-    // throws rather than counting it skipped; a valid sibling produces a skip.
+    // The app's decoder refuses each of these rows. As the only row that is an
+    // error of the whole answer; beside a good one it would count as unread.
     expect(response.report.windows).toEqual([expected]);
   });
 

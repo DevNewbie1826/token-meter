@@ -224,7 +224,6 @@ async function loginZaiApiKey(
     fetcher: deps.fetcher,
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "zai API key validation endpoint",
-    extraSecrets: [apiKey],
   });
 
   return { credential: { kind: "apiKey", secret: apiKey } };
@@ -314,14 +313,12 @@ async function getZaiJson(
   fetcher: Fetcher,
   signal: AbortSignal,
   endpointLabel: string,
-  extraSecrets: readonly string[],
 ): Promise<unknown> {
   const response = await callProviderHttp({
     call: { url, method: "GET", headers: { ...headers } },
     fetcher,
     signal: zaiRequestSignal(signal),
     endpointLabel,
-    extraSecrets,
   });
   return await response.json();
 }
@@ -333,14 +330,12 @@ async function postZaiJson(
   fetcher: Fetcher,
   signal: AbortSignal,
   endpointLabel: string,
-  extraSecrets: readonly string[],
 ): Promise<unknown> {
   const response = await callProviderHttp({
     call: { url, method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) },
     fetcher,
     signal: zaiRequestSignal(signal),
     endpointLabel,
-    extraSecrets,
   });
   return await response.json();
 }
@@ -389,7 +384,6 @@ async function exchangeZaiToken(
     fetcher,
     signal,
     "zai token exchange endpoint",
-    [],
   );
   const data = unwrapZaiEnvelope(body, "token exchange");
   const access = trimmedString(recordField(recordField(data, "zai"), "access_token"));
@@ -418,7 +412,6 @@ async function zaiBusinessLogin(oauthAccessToken: string, fetcher: Fetcher, sign
     fetcher,
     signal,
     "zai business login endpoint",
-    [oauthAccessToken],
   );
   const data = unwrapZaiEnvelope(body, "business login");
   const bizToken = trimmedString(recordField(data, "access_token")) ?? trimmedString(recordField(data, "accessToken"));
@@ -437,7 +430,6 @@ async function zaiBusinessLogin(oauthAccessToken: string, fetcher: Fetcher, sign
 async function mintZaiApiKey(oauthAccessToken: string, fetcher: Fetcher, signal: AbortSignal): Promise<string> {
   const bizToken = await zaiBusinessLogin(oauthAccessToken, fetcher, signal);
   const auth: Readonly<Record<string, string>> = { Authorization: `Bearer ${bizToken}` };
-  const secrets = [oauthAccessToken, bizToken];
 
   const customerBody = await getZaiJson(
     `${BIZ_BASE}/api/biz/customer/getCustomerInfo`,
@@ -445,7 +437,6 @@ async function mintZaiApiKey(oauthAccessToken: string, fetcher: Fetcher, signal:
     fetcher,
     signal,
     "zai customer lookup endpoint",
-    secrets,
   );
   const customer = unwrapZaiEnvelope(customerBody, "customer lookup");
   const organizations =
@@ -463,7 +454,7 @@ async function mintZaiApiKey(oauthAccessToken: string, fetcher: Fetcher, signal:
   const keysUrl = `${BIZ_BASE}/api/biz/v1/organization/${organizationId}/projects/${projectId}/api_keys`;
   const listedKeys = asZaiKeyArray(
     unwrapZaiEnvelope(
-      await getZaiJson(keysUrl, auth, fetcher, signal, "zai api key list endpoint", secrets),
+      await getZaiJson(keysUrl, auth, fetcher, signal, "zai api key list endpoint"),
       "api key list",
     ),
   );
@@ -477,7 +468,6 @@ async function mintZaiApiKey(oauthAccessToken: string, fetcher: Fetcher, signal:
       fetcher,
       signal,
       "zai api key create endpoint",
-      secrets,
     );
     const created = unwrapZaiEnvelope(createdBody, "api key create");
     if (isRecord(created)) {
@@ -496,7 +486,6 @@ async function mintZaiApiKey(oauthAccessToken: string, fetcher: Fetcher, signal:
     fetcher,
     signal,
     "zai api key copy endpoint",
-    [...secrets, apiKey],
   );
   const copied = unwrapZaiEnvelope(copiedBody, "api key copy");
   const secretKey = trimmedString(recordField(copied, "secretKey"));

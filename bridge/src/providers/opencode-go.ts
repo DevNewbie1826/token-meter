@@ -137,7 +137,6 @@ export const opencodeGoConnector = {
       fetcher,
       signal,
       endpointLabel: "OpenCode Go usage",
-      extraSecrets: [secret],
     });
     const payload = await response.json();
     if (!isRecord(payload) || !isRecord(payload["usage"])) {

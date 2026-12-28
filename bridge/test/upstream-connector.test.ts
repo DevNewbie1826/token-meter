@@ -24,6 +24,7 @@ function read(options: {
   credential?: BridgeCredential;
   providerId?: string;
   deadlineAtMs?: number;
+  signal?: AbortSignal;
   limitCall?: (url: string) => LimitCall | undefined;
   baseUrl?: string;
   credentialFields?: { accountId?: string };
@@ -42,6 +43,7 @@ function read(options: {
     connectorVersion: "synthetic-2",
     sourceKind: "firstPartyApi",
     endpointLabel: "Synthetic quotas",
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.limitCall === undefined ? {} : { limitCall: options.limitCall }),
     ...(options.credentialFields === undefined ? {} : { credentialFields: options.credentialFields }),
     ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
@@ -365,6 +367,176 @@ describe("upstream connection: one of several calls fails", () => {
     expect((await copilot({ billing: 404, copilot_internal: 401 })).kind).toBe("upstreamError");
     expect((await copilot({ billing: 401, copilot_internal: 404 })).kind).toBe("upstreamError");
     expect((await copilot({ billing: 401, copilot_internal: 401 })).kind).toBe("authRequired");
+  });
+
+  test("of two failures that count the same the later address names the reason", async () => {
+    const copilot = (billing: number, internal: number) => failure(read({
+      providerId: "github-copilot",
+      reader: githubCopilotUsageProvider,
+      limitCall: (url) => url.endsWith("/copilot_internal/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
+      fetcher: async (url) => url.endsWith("/user") && !url.includes("internal")
+        ? Response.json({ login: "invented" }) : new Response("", { status: url.includes("billing") ? billing : internal }),
+    }));
+    expect((await copilot(403, 401)).kind).toBe("authRequired");
+    expect((await copilot(401, 403)).kind).toBe("permissionDenied");
+  });
+
+  test("a status that ends the refresh wins over every other failure and over good limits", async () => {
+    const asked: string[] = [];
+    const xai = (credits: () => Response, monthly: () => Response) => {
+      asked.length = 0;
+      return failure(read({
+        providerId: "xai-oauth",
+        reader: xaiOauthUsageProvider,
+        credential: { kind: "oauth", secret: token, oauth: { access: token } },
+        limitCall: (url) => url.startsWith(BILLING) ? { limit: url, ends: [401, 403, 429] } : undefined,
+        fetcher: async (url) => {
+          asked.push(url);
+          return url === BILLING ? monthly() : credits();
+        },
+      }));
+    };
+    const status = (code: number, wait = "7") => () => new Response("", { status: code, headers: code === 429 ? { "retry-after": wait } : {} });
+    const good = () => Response.json(answers[`${BILLING}?format=credits`]);
+    for (const credits of [good, status(500), () => new Response("<html>")]) {
+      expect((await xai(credits, status(401))).kind).toBe("authRequired");
+      expect((await xai(credits, status(403))).kind).toBe("permissionDenied");
+      expect(await xai(credits, status(429))).toMatchObject({ kind: "rateLimited", retryAfterMs: 7_000 });
+    }
+    expect((await xai(status(401), status(500))).kind).toBe("authRequired");
+    expect(asked).toEqual([`${BILLING}?format=credits`]);
+  });
+
+  test.each([["a", 0], ["b", 1_100]] as const)("the longest wait counts of calls on their way together, %s answers after %i ms", async (slow, afterMs) => {
+    const together: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        await Promise.all(["a", "b", "c"].map((name) => fetch(`https://example.com/${name}`)));
+        await fetch("https://example.com/later");
+        return null;
+      },
+    };
+    const asked: string[] = [];
+    const error = await failure(read({
+      reader: together,
+      limitCall: (url) => ({ limit: url, ends: [429] }),
+      fetcher: async (url) => {
+        asked.push(url.slice(-1));
+        if (url.endsWith(slow)) await Bun.sleep(afterMs);
+        return new Response("", { status: 429, headers: { "retry-after": { a: "10", b: "90", c: "30" }[url.slice(-1)] ?? "" } });
+      },
+    }));
+    expect(error).toMatchObject({ kind: "rateLimited", retryAfterMs: 90_000 });
+    expect(asked).toEqual(["a", "b", "c"]);
+  });
+
+  test("the main call decides at once, the others only add", async () => {
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        const answers = await Promise.all(["main", "more", "extra"].map((name) => fetch(`https://example.com/${name}`).catch(() => undefined)));
+        return { limits: answers[1]?.ok ? [{ id: "more", label: "More", amount: { unit: "percent", usedFraction: 0.5 } }] : [] };
+      },
+    };
+    const run = (main: () => Response | Promise<Response>, more: (signal: AbortSignal | null | undefined) => Response | Promise<Response>) => read({
+      reader,
+      limitCall: (url) => url.endsWith("main") ? { limit: "main", ends: "always" } : url.endsWith("more") ? { limit: "more", ends: [429] } : {},
+      fetcher: async (url, init) => url.endsWith("main") ? main() : url.endsWith("more") ? more(init.signal) : new Response("", { status: 500 }),
+    });
+    const good = () => Response.json({});
+    let stopped = false;
+    const never = (signal: AbortSignal | null | undefined) => new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => { stopped = true; reject(signal.reason); });
+    });
+    // A longer wait that is already known is kept beside a rate limit of the main call.
+    const limited = (seconds: string) => new Response("", { status: 429, headers: { "retry-after": seconds } });
+    expect(await failure(run(async () => { await Bun.sleep(16); return limited("9"); }, () => limited("90"))))
+      .toMatchObject({ kind: "rateLimited", retryAfterMs: 90_000 });
+    // The failure of the extra call is not counted.
+    expect((await run(good, good)).report.windows.map((window) => window.id)).toEqual(["more"]);
+    for (const [status, kind] of [[401, "authRequired"], [500, "upstreamError"], [429, "rateLimited"]] as const) {
+      stopped = false;
+      expect((await failure(run(() => new Response("", { status }), never))).kind).toBe(kind);
+      expect(stopped).toBe(true);
+    }
+    expect((await failure(run(() => new Response("", { status: 500 }), good))).kind).toBe("upstreamError");
+    expect((await failure(run(() => new Response("<html>"), good))).kind).toBe("malformedPayload");
+    expect((await failure(run(() => { throw new TypeError("fetch failed"); }, good))).kind).toBe("transport");
+    expect(await failure(run(good, () => new Response("", { status: 429, headers: { "retry-after": "9" } }))))
+      .toMatchObject({ kind: "rateLimited", retryAfterMs: 9_000 });
+  });
+
+  test.each([
+    // main, the other call, what is told
+    [401, 429, "authRequired"], [403, 429, "permissionDenied"], [429, 500, "rateLimited"], [500, 429, "upstreamError"], [401, 500, "authRequired"],
+  ] as const)("main %i beside %i is %s, whichever answers first", async (main, other, kind) => {
+    for (const slow of ["main", "other"]) {
+      const error = await failure(read({
+        reader: {
+          id: "synthetic",
+          fetchUsage: async (_params, { fetch }) => {
+            await Promise.all(["main", "other"].map((name) => fetch(`https://example.com/${name}`)));
+            return null;
+          },
+        },
+        limitCall: (url) => url.endsWith("main") ? { limit: "main", ends: "always" } : { limit: "other", ends: [429, 500] },
+        fetcher: async (url) => {
+          if (url.endsWith(slow)) await Bun.sleep(16);
+          const status = url.endsWith("main") ? main : other;
+          return new Response("", { status, headers: status === 429 ? { "retry-after": "9" } : {} });
+        },
+      }));
+      expect([slow, error.kind, error.retryAfterMs]).toEqual([slow, kind, kind === "rateLimited" ? 9_000 : undefined]);
+    }
+  });
+
+  test("time that is over is told as such, beside another rate limit and before the first call", async () => {
+    const late = (signal: AbortSignal) => failure(read({
+      reader: {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await Promise.all(["slow", "limited"].map((name) => fetch(`https://example.com/${name}`).catch(() => undefined)));
+          return { limits: [{ id: "row", label: "Row", amount: { unit: "percent", usedFraction: 0.5 } }] };
+        },
+      },
+      signal,
+      fetcher: (url, init) => url.endsWith("limited")
+        ? Promise.resolve(new Response("", { status: 429 }))
+        : new Promise((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(init.signal?.reason)); }),
+    }));
+    expect((await late(AbortSignal.timeout(30))).kind).toBe("timeout");
+    expect((await late(AbortSignal.abort())).kind).toBe("timeout");
+  });
+
+  test("a refresh that runs out of time says so, also beside good limits or an earlier failure", async () => {
+    for (const credits of [() => Response.json(answers[`${BILLING}?format=credits`]), () => new Response("", { status: 500 })]) {
+      const error = await failure(read({
+        providerId: "xai-oauth",
+        reader: xaiOauthUsageProvider,
+        credential: { kind: "oauth", secret: token, oauth: { access: token } },
+        limitCall: billing,
+        signal: AbortSignal.timeout(30),
+        fetcher: (url, init) => url === BILLING
+          ? new Promise((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(init.signal?.reason)); })
+          : Promise.resolve(credits()),
+      }));
+      expect(error.kind).toBe("timeout");
+    }
+  });
+
+  test("a reader asks once per refresh, and the failure it saw is the reason", async () => {
+    let asked = 0;
+    const error = await failure(read({
+      providerId: "anthropic",
+      reader: claudeUsageProvider,
+      credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
+      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      fetcher: async () => {
+        asked += 1;
+        return new Response("", { status: 503, headers: { "retry-after": "60" } });
+      },
+    }));
+    expect([error.kind, asked]).toEqual(["upstreamError", 1]);
   });
 
   test("an extra call is not made, and the limits come without it", async () => {
