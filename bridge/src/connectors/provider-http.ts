@@ -72,127 +72,30 @@ function retryAfterMsFrom(response: Response): number | undefined {
   const raw = response.headers.get("retry-after");
   if (raw === null) return undefined;
   const value = raw.trim();
-  if (DELAY_SECONDS.test(value)) {
-    return boundedRetryAfterMs(Number(value) * 1000);
-  }
+  if (/^\d+(?:\.\d+)?$/.test(value)) return boundedWait(Number(value) * 1000);
   const nowMs = Date.now();
   const retryAtMs = parseHttpDate(value, nowMs);
-  if (retryAtMs === undefined) return undefined;
-  return boundedRetryAfterMs(retryAtMs - nowMs);
+  return retryAtMs === undefined ? undefined : boundedWait(retryAtMs - nowMs);
 }
-
 const MAX_RETRY_AFTER_MS = Number.MAX_SAFE_INTEGER;
-const DELAY_SECONDS = /^\d+(?:\.\d+)?$/;
-const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
-const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
-const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:(\d{2})| (\d)) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
-const MONTH_INDEX: ReadonlyMap<string, number> = new Map([
-  ["Jan", 0],
-  ["Feb", 1],
-  ["Mar", 2],
-  ["Apr", 3],
-  ["May", 4],
-  ["Jun", 5],
-  ["Jul", 6],
-  ["Aug", 7],
-  ["Sep", 8],
-  ["Oct", 9],
-  ["Nov", 10],
-  ["Dec", 11],
-]);
-
-type RawDateParts = {
-  readonly year: number | undefined;
-  readonly month: number | undefined;
-  readonly day: number | undefined;
-  readonly hour: number | undefined;
-  readonly minute: number | undefined;
-  readonly second: number | undefined;
-};
-
-function boundedRetryAfterMs(ms: number): number {
-  if (!Number.isFinite(ms)) return MAX_RETRY_AFTER_MS;
-  if (ms <= 0) return 0;
-  return Math.min(Math.round(ms), MAX_RETRY_AFTER_MS);
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:(\d{2})| (\d)) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
+const boundedWait = (ms: number): number => Math.max(0, Math.min(Math.round(ms), MAX_RETRY_AFTER_MS));
+function checkedUtcMs(expected: string): number | undefined {
+  const ms = Date.parse(expected);
+  return new Date(ms).toUTCString().slice(5) === expected ? ms : undefined;
 }
-
 function parseHttpDate(value: string, nowMs: number): number | undefined {
-  const imf = IMF_FIXDATE.exec(value);
-  if (imf !== null) {
-    return utcMs({
-      year: toInt(imf[3]),
-      month: monthIndex(imf[2]),
-      day: toInt(imf[1]),
-      hour: toInt(imf[4]),
-      minute: toInt(imf[5]),
-      second: toInt(imf[6]),
-    });
-  }
-  const rfc850 = RFC850_DATE.exec(value);
-  if (rfc850 !== null) {
-    const twoDigitYear = toInt(rfc850[3]);
-    const month = monthIndex(rfc850[2]);
-    if (twoDigitYear === undefined || month === undefined) return undefined;
-    const currentYear = new Date(nowMs).getUTCFullYear();
-    const year = Math.floor(currentYear / 100) * 100 + twoDigitYear;
-    const parts = {
-      year,
-      month,
-      day: toInt(rfc850[1]),
-      hour: toInt(rfc850[4]),
-      minute: toInt(rfc850[5]),
-      second: toInt(rfc850[6]),
-    };
-    const candidate = utcMs(parts);
-    if (candidate === undefined) return undefined;
-    if (candidate > addUtcYears(nowMs, 50)) {
-      return utcMs({ ...parts, year: year - 100 });
-    }
-    return candidate;
-  }
+  if (IMF_FIXDATE.test(value)) return checkedUtcMs(value.slice(5));
   const asctime = ASCTIME_DATE.exec(value);
-  if (asctime !== null) {
-    return utcMs({
-      year: toInt(asctime[7]),
-      month: monthIndex(asctime[1]),
-      day: toInt(asctime[2] ?? asctime[3]),
-      hour: toInt(asctime[4]),
-      minute: toInt(asctime[5]),
-      second: toInt(asctime[6]),
-    });
+  if (asctime !== null) return checkedUtcMs(`${String(asctime[2] ?? asctime[3]).padStart(2, "0")} ${asctime[1]} ${asctime[5]} ${asctime[4]} GMT`);
+  const rfc850 = RFC850_DATE.exec(value);
+  if (rfc850 === null) return undefined;
+  const year = Math.floor(new Date(nowMs).getUTCFullYear() / 100) * 100 + Number(rfc850[3]);
+  const expected = `${rfc850[1]} ${rfc850[2]} ${year} ${rfc850[4]} GMT`;
+  if (Date.parse(expected) > new Date(nowMs).setUTCFullYear(new Date(nowMs).getUTCFullYear() + 50)) {
+    return checkedUtcMs(`${rfc850[1]} ${rfc850[2]} ${year - 100} ${rfc850[4]} GMT`);
   }
-  return undefined;
-}
-
-function utcMs(parts: RawDateParts): number | undefined {
-  const { year, month, day, hour, minute, second } = parts;
-  if (year === undefined || month === undefined || day === undefined || hour === undefined || minute === undefined || second === undefined) {
-    return undefined;
-  }
-  if (year < 0 || year > 9999 || month < 0 || month > 11 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
-    return undefined;
-  }
-  const base = new Date(0);
-  base.setUTCFullYear(year, month, day);
-  base.setUTCHours(hour, minute, 0, 0);
-  if (base.getUTCFullYear() !== year || base.getUTCMonth() !== month || base.getUTCDate() !== day || base.getUTCHours() !== hour || base.getUTCMinutes() !== minute) {
-    return undefined;
-  }
-  return base.getTime() + second * 1000;
-}
-
-function addUtcYears(ms: number, years: number): number {
-  const current = new Date(ms);
-  const shifted = new Date(0);
-  shifted.setUTCFullYear(current.getUTCFullYear() + years, current.getUTCMonth(), current.getUTCDate());
-  shifted.setUTCHours(current.getUTCHours(), current.getUTCMinutes(), current.getUTCSeconds(), current.getUTCMilliseconds());
-  return shifted.getTime();
-}
-
-function toInt(value: string | undefined): number | undefined {
-  return value === undefined ? undefined : Number(value);
-}
-
-function monthIndex(name: string | undefined): number | undefined {
-  return name === undefined ? undefined : MONTH_INDEX.get(name);
+  return checkedUtcMs(expected);
 }
