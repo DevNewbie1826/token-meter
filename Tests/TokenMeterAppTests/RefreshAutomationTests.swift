@@ -32,13 +32,13 @@ final class RefreshAutomationTests: XCTestCase {
         XCTAssertTrue(automation.hasScheduledTimer)
         XCTAssertEqual(automation.scheduledFireAtMs, t0 + 900_000)
         XCTAssertEqual(automation.scheduledDelayMs, 900_000)
-        XCTAssertGreaterThanOrEqual(automation.scheduledToleranceMs, 90_000)
+        XCTAssertGreaterThanOrEqual(automation.scheduledToleranceMs ?? 0, 90_000)
 
         // A second schedule keeps exactly one timer, for the next due time.
         automation.schedule(nextDueAtMs: t0 + 10_000)
         XCTAssertTrue(automation.hasScheduledTimer)
         XCTAssertEqual(automation.scheduledDelayMs, 10_000)
-        XCTAssertGreaterThanOrEqual(automation.scheduledToleranceMs, 1_000)
+        XCTAssertGreaterThanOrEqual(automation.scheduledToleranceMs ?? 0, 1_000)
     }
 
     func testScheduleNilRemovesTheTimerAndFireCallsOnTickOnce() {
