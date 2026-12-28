@@ -259,6 +259,7 @@ final class QuotaLabelTests: XCTestCase {
             window(id: "monthly", label: "Sonnet", fraction: 0.5, windowSeconds: 2_592_000),
         ])
         let expected = ["7일", "7일 · Opus", "7일 · Sonnet", "5시간 · Kimi", "월간 · Sonnet"]
+        XCTAssertEqual(rows.count, expected.count)
         for (row, name) in zip(rows, expected) {
             let strings = try renderedStrings(of: row)
             XCTAssertTrue(strings.contains(name), "expected \(name), rendered \(strings.sorted())")

@@ -97,6 +97,7 @@
         "limit": { "type": "number", "exclusiveMinimum": 0 },
         "remaining": { "type": "number", "minimum": 0 },
         "remainingFraction": { "type": "number", "minimum": 0, "maximum": 1 },
+        "windowSeconds": { "type": "integer", "minimum": 1 },
         "resetsAtMs": { "$ref": "#/$defs/epochMs" },
         "resetCredits": { "type": "number", "minimum": 0 }
       }
