@@ -1,5 +1,8 @@
-import { BridgeError, MAX_RESPONSE_BYTES } from "../protocol-core";
+import { BridgeError } from "../protocol-core";
 import type { BridgeErrorKind } from "../protocol-core";
+
+/** Largest provider answer body read; a richly detailed usage answer still fits. */
+export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -74,7 +77,7 @@ export async function readAnswerText(body: ReadableStream<Uint8Array> | null, en
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) {
+      if (total > MAX_ANSWER_BYTES) {
         throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that is too large`);
       }
       chunks.push(value);
