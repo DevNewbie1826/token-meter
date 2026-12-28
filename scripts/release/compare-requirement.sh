@@ -39,7 +39,8 @@ if ! printf '%s\n' "$REQ1" | grep -Eq 'H"[0-9A-Fa-f]{40}"'; then
 fi
 
 printf '[compare-requirement] build 1 designated requirement: %s\n' "$REQ1"
-if ! codesign --verify --strict -R "$REQ1" "$APP2"; then
+# Without the leading "=" codesign takes the text for the path of a file.
+if ! codesign --verify --strict -R "=$REQ1" "$APP2"; then
   die "build 2 does not satisfy build 1's designated requirement"
 fi
 printf '[compare-requirement] PASS: build 2 satisfies build 1 designated requirement (codesign -R)\n'
