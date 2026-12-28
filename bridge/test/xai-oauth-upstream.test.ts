@@ -255,8 +255,7 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
   test("rejects an expired weekly period when creditUsagePercent is omitted", async () => {
     const currentPeriod = { ...weeklyPeriod(-8, 0), end: new Date(Date.now() - 60_000).toISOString() };
     const { fetch } = billingFetch({ config: { currentPeriod } });
-    // Upstream returns null (no usable limit); the connection names that answer malformedPayload.
-    await expectKind(() => read(fetch), "malformedPayload");
+    await expectKind(() => read(fetch), "noData");
   });
 
   test("reports zero usage when the weekly period is active but creditUsagePercent is omitted (fresh reset)", async () => {
@@ -287,7 +286,7 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
       "inferred weekly usage without monthly quota evidence",
       { config: { currentPeriod: weeklyPeriod(-1, 6), isUnifiedBillingUser: true } },
       { config: { isUnifiedBillingUser: true } },
-      "malformedPayload",
+      "noData",
     ],
     [
       "unusable credits and monthly shapes",
@@ -414,10 +413,7 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     };
     const refused = await expectKind(() => read(refusing), "permissionDenied");
     expect(refused.message).not.toContain(ACCESS_TOKEN);
-    expect(billingCalls(calls.map((url) => ({ url, headers: {} }))).map((call) => call.url)).toEqual([
-      CREDITS_URL,
-      MONTHLY_URL,
-    ]);
+    expect(billingCalls(calls.map((url) => ({ url, headers: {} }))).map((call) => call.url)).toEqual([CREDITS_URL]);
   });
 });
 
@@ -446,7 +442,7 @@ describe("xai-oauth upstream answer: refused login, waiting time and one failed 
     );
     expect(error.retryAfterMs).toBe(19_000);
     expect(error.message).not.toContain(ACCESS_TOKEN);
-    expect(calls).toEqual([CREDITS_URL, MONTHLY_URL]);
+    expect(calls).toEqual([CREDITS_URL]);
   });
 
   test("reports one failed billing call as an unread limit beside the other answer", async () => {

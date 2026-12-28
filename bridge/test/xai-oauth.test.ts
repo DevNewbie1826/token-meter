@@ -325,40 +325,22 @@ describe("xaiOauthConnector", () => {
   }
 
   for (const [status, kind] of [[401, "authRequired"], [403, "permissionDenied"], [429, "rateLimited"]] as const) {
-    test(`reports billing ${status} as an unread limit when the other call answered`, async () => {
-      for (const failedEndpoint of [CREDITS_URL, MONTHLY_URL]) {
+    for (const failedEndpoint of [CREDITS_URL, MONTHLY_URL]) {
+      test(`does not recover billing ${status} from ${failedEndpoint}`, async () => {
         const calls: string[] = [];
         const fetcher: Fetcher = async url => {
           calls.push(url);
-          if (url === failedEndpoint) return Response.json({}, { status, headers: { "retry-after": "19" } });
-          return Response.json(url === CREDITS_URL
-            ? { config: { ...WEEKLY_PAYLOAD.config, isUnifiedBillingUser: true } }
-            : MONTHLY_PAYLOAD);
+          return url === failedEndpoint ? Response.json({}, { status, headers: { "retry-after": "19" } })
+            : Response.json({ config: { ...WEEKLY_PAYLOAD.config, isUnifiedBillingUser: true } });
         };
-        const response = await xaiOauthConnector.fetchUsage({
+        const error = await expectKind(() => xaiOauthConnector.fetchUsage({
           request: usageRequest({ credential: oauthCredential({ refresh: null, identity: { email: "synthetic@example.invalid" } }) }),
           fetcher, nowMs: NOW_MS,
-        });
-        expect(response.report.windows).toEqual(failedEndpoint === CREDITS_URL
-          ? [...MONTHLY_WINDOWS, UNREAD_WINDOW]
-          : [...WEEKLY_WINDOWS, UNREAD_WINDOW]);
-        expect(calls).toEqual([CREDITS_URL, MONTHLY_URL]);
-      }
-    });
-
-    test(`fails with typed ${status} when both billing calls refuse`, async () => {
-      const calls: string[] = [];
-      const fetcher: Fetcher = async url => {
-        calls.push(url);
-        return Response.json({}, { status, headers: { "retry-after": "19" } });
-      };
-      const error = await expectKind(() => xaiOauthConnector.fetchUsage({
-        request: usageRequest({ credential: oauthCredential({ refresh: null, identity: { email: "synthetic@example.invalid" } }) }),
-        fetcher, nowMs: NOW_MS,
-      }), kind);
-      expect(calls).toEqual([CREDITS_URL, MONTHLY_URL]);
-      if (status === 429) expect(error.retryAfterMs).toBe(19_000);
-    });
+        }), kind);
+        expect(calls).toEqual(failedEndpoint === CREDITS_URL ? [CREDITS_URL] : [CREDITS_URL, MONTHLY_URL]);
+        if (status === 429) expect(error.retryAfterMs).toBe(19_000);
+      });
+    }
   }
 
   test("does not invent inferred unified weekly quota after a monthly failure", async () => {
@@ -376,7 +358,7 @@ describe("xaiOauthConnector", () => {
       } } },
       [`GET ${MONTHLY_URL}`]: { status: 200, body: { config: {} } },
     });
-    await expectKind(() => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }), "malformedPayload");
+    await expectKind(() => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }), "noData");
   });
 
   test("rejects redirects on userinfo, refresh and billing in actual RequestInit", async () => {
@@ -543,14 +525,14 @@ describe("xaiOauthConnector", () => {
     );
   });
 
-  test("maps a payload with no usable rows to malformedPayload", async () => {
+  test("maps a payload with no usable rows to noData", async () => {
     const fetcher = mockFetcher({
       [`GET ${CREDITS_URL}`]: { status: 200, body: { config: {} } },
       [`GET ${MONTHLY_URL}`]: { status: 200, body: { config: {} } },
     });
     await expectKind(
       () => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "malformedPayload",
+      "noData",
     );
   });
 
@@ -561,7 +543,7 @@ describe("xaiOauthConnector", () => {
     });
     await expectKind(
       () => xaiOauthConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS }),
-      "malformedPayload",
+      "noData",
     );
   });
 
@@ -686,13 +668,12 @@ describe("xaiOauthConnector", () => {
 
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${CREDITS_URL}`,
-      `GET ${MONTHLY_URL}`,
       `GET ${DISCOVERY_URL}`,
       `POST ${TOKEN_URL}`,
       `GET ${CREDITS_URL}`,
     ]);
     expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(new Headers(calls[4]?.init.headers).get("authorization")).toBe(`Bearer ${ACCESS_2}`);
+    expect(new Headers(calls[3]?.init.headers).get("authorization")).toBe(`Bearer ${ACCESS_2}`);
     expect(response.refreshedCredential).toEqual({
       kind: "oauth",
       secret: ACCESS_2,
@@ -724,11 +705,9 @@ describe("xaiOauthConnector", () => {
     expect(error.message).not.toContain(ACCESS_2);
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `GET ${CREDITS_URL}`,
-      `GET ${MONTHLY_URL}`,
       `GET ${DISCOVERY_URL}`,
       `POST ${TOKEN_URL}`,
       `GET ${CREDITS_URL}`,
-      `GET ${MONTHLY_URL}`,
     ]);
     // The rotated bundle rides the error envelope so the caller persists it
     // before surfacing the failure — xAI rotation burns the old refresh token.

@@ -54,7 +54,7 @@ import type { ProviderDefinition } from "./definition";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
-import { callProviderHttp } from "../connectors/provider-http";
+import { callProviderHttp, statusError } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
@@ -64,6 +64,7 @@ import type { BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCreden
 
 const PROVIDER_ID = "xai-oauth";
 const CONNECTOR_VERSION = "xai-oauth-1";
+const ENDPOINT_LABEL = "xAI CLI billing";
 
 // Fixed xAI OAuth constants, verbatim from OMP registry/oauth/xai-oauth.ts @ 8500092.
 const XAI_OAUTH_ISSUER = "https://auth.x.ai";
@@ -379,21 +380,10 @@ function isoMs(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-/** Upstream confirmsNoMonthlyQuota: an active inferred weekly answer says no monthly quota. */
-function inferredWeeklyNoQuota(config: Readonly<Record<string, unknown>>): boolean {
-  if (config["creditUsagePercent"] !== undefined && config["creditUsagePercent"] !== null) return false;
-  const period = config["currentPeriod"];
-  if (!isRecord(period)) return false;
-  const start = isoMs(period["start"]);
-  const end = isoMs(period["end"]);
-  const type = typeof period["type"] === "string" ? period["type"] : "";
-  return start !== undefined && end !== undefined && end > start && end > Date.now() && type.toUpperCase().includes("WEEK");
-}
-
 /** What a monthly HTTP 200 answer means to the reader (upstream answers). */
 function monthlyProblem(answer: unknown): BridgeErrorKind | undefined {
-  if (!isRecord(answer) || !isRecord(answer["config"])) return "malformedPayload";
-  const config = answer["config"];
+  if (!isRecord(answer)) return "malformedPayload";
+  const config = isRecord(answer["config"]) ? answer["config"] : {};
   const limit = amountValue(config["monthlyLimit"]);
   if (limit === 0) return "noData";
   if (limit !== undefined && limit > 0) {
@@ -404,8 +394,7 @@ function monthlyProblem(answer: unknown): BridgeErrorKind | undefined {
       ? undefined
       : "malformedPayload";
   }
-  if (config["monthlyLimit"] !== undefined || config["used"] !== undefined) return "malformedPayload";
-  return inferredWeeklyNoQuota(config) ? "noData" : "malformedPayload";
+  return config["monthlyLimit"] !== undefined || config["used"] !== undefined ? "malformedPayload" : "noData";
 }
 
 /** The two billing addresses have different limit names; userinfo is extra. */
@@ -505,7 +494,11 @@ export const createXaiOauthConnector = (
         accountId = extractXaiAccessTokenSubject(oauth.oauth.access);
       }
 
-      const read = (): Promise<BridgeSuccessResponse> => {
+      const read = async (): Promise<BridgeSuccessResponse> => {
+        // A refusal at one billing address holds for both, as does its waiting
+        // time: the other one is not asked, and no half report hides it.
+        let refused: number | undefined;
+        let refusal: BridgeError | undefined;
         const scopedFetcher: Fetcher = async (url, init) => {
           // This connector already ran the optional userinfo lookup; give the
           // copy an empty answer instead of a duplicate identity request.
@@ -514,22 +507,30 @@ export const createXaiOauthConnector = (
           }
           const readerSignal = init.signal;
           const combined = readerSignal === undefined || readerSignal === null ? signal : AbortSignal.any([readerSignal, signal]);
-          return fetcher(url, { ...init, signal: combined });
+          if (refused !== undefined) return new Response(null, { status: refused });
+          const response = await fetcher(url, { ...init, signal: combined });
+          if ([401, 403, 429].includes(response.status)) {
+            refused = response.status;
+            refusal = statusError(response, ENDPOINT_LABEL);
+          }
+          return response;
         };
-        return fetchUpstreamUsage({
+        const response = await fetchUpstreamUsage({
           reader: xaiOauthUsageProvider,
           request: readerRequest(request, oauth, nowMs),
           fetcher: scopedFetcher,
           nowMs,
           connectorVersion: CONNECTOR_VERSION,
           sourceKind: "privateApi",
-          endpointLabel: "xAI CLI billing",
+          endpointLabel: ENDPOINT_LABEL,
           limitCall: xaiLimitCall,
           credentialFields: {
             ...(accountId !== undefined ? { accountId } : {}),
             ...(email !== undefined ? { email } : {}),
           },
         });
+        if (refusal !== undefined) throw refusal;
+        return response;
       };
 
       let response: BridgeSuccessResponse;
