@@ -138,9 +138,11 @@ describe("synthetic upstream answer parity", () => {
     expect(weekly.severity).toBe("exhausted");
   });
 
+  test.each([{}, { subscription: { limit: 135, requests: 0, renewsAt: "2025-09-21T14:36:14.288Z" } }])("a good answer without any limit %j has nothing to show", async (payload) => {
+    expect((await expectBridgeError(() => fetchUsage(quotasFetcher(payload)))).kind).toBe("noData");
+  });
+
   test.each([
-    ["empty object", {}],
-    ["subscription only", { subscription: { limit: 500 } }],
     ["planWeeklyLimit without percentRemaining", { planWeeklyLimit: { nextRegenAt: "2026-07-10T08:17:04.000Z" } }],
     ["non-object planWeeklyLimit", { planWeeklyLimit: "nope" }],
   ] as const)("rejects payload without a usable weekly limit: %s", async (_name, payload) => {

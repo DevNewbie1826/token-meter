@@ -41,7 +41,8 @@ function earlierLimits(answer: unknown): UpstreamLimit[] {
   const limits: UpstreamLimit[] = [];
   if (isRecord(requests)) {
     const remaining = finiteNumber(requests["remaining"]), limit = finiteNumber(requests["max"]);
-    const used = limit === undefined || remaining === undefined ? undefined : limit - remaining;
+    // Less than nothing left cannot be; such a row is for the app to refuse.
+    const used = limit === undefined || remaining === undefined || remaining < 0 ? undefined : limit - remaining;
     limits.push(limitOf("synthetic:requests:5h", "Synthetic Requests", { unit: "requests", used, limit, remaining }));
   }
   if (isRecord(credits)) {
