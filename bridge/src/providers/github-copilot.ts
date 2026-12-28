@@ -102,6 +102,7 @@ function copilotReader(onBilling: () => void): UpstreamReader {
     async fetchUsage(params, context) {
       let billing = false;
       const report = await githubCopilotUsageProvider.fetchUsage(params, {
+        ...context,
         fetch: async (target, init) => {
           const response = await context.fetch(target, init);
           if (!response.ok || !String(target).includes("/settings/billing/")) return response;
