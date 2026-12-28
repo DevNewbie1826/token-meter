@@ -188,6 +188,8 @@ describe("umans upstream answers after the switch", () => {
       "umans:requests:hard",
       "umans:concurrency",
     ]);
+    expect(response.report).not.toHaveProperty("notes");
+    expect(JSON.stringify(response)).not.toContain("deprioritized");
   });
 
   test("maps 403 to permissionDenied without leaking the key", async () => {

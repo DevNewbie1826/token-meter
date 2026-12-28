@@ -165,24 +165,38 @@ describe("umansConnector", () => {
   });
 
   test("reports each exhausted cap independently", async () => {
-    const fetcher = mockFetcher({
+    const softOnly = await runFetch(mockFetcher({
       [`GET ${USAGE_URL}`]: {
         status: 200,
         body: usagePayload({
           usage: {
-            requests_in_window: 400,
+            requests_in_window: 100,
             weighted_in_window: 200,
             concurrent_sessions: 1,
           },
         }),
       },
-    });
-    const response = await runFetch(fetcher);
-    expect(response.report.windows.find((window) => window.id === "umans:requests:soft")?.severity).toBe("exhausted");
-    expect(response.report.windows.find((window) => window.id === "umans:requests:hard")?.severity).toBe("exhausted");
+    }));
+    expect(softOnly.report.windows.find((window) => window.id === "umans:requests:soft")?.severity).toBe("exhausted");
+    expect(softOnly.report.windows.find((window) => window.id === "umans:requests:hard")?.severity).toBe("ok");
+
+    const hardOnly = await runFetch(mockFetcher({
+      [`GET ${USAGE_URL}`]: {
+        status: 200,
+        body: usagePayload({
+          usage: {
+            requests_in_window: 400,
+            weighted_in_window: 100,
+            concurrent_sessions: 1,
+          },
+        }),
+      },
+    }));
+    expect(hardOnly.report.windows.find((window) => window.id === "umans:requests:soft")?.severity).toBe("ok");
+    expect(hardOnly.report.windows.find((window) => window.id === "umans:requests:hard")?.severity).toBe("exhausted");
   });
 
-  test("accepts any valid subset of windows", async () => {
+  test("accepts a response with only the concurrency window", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
         status: 200,
