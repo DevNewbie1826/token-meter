@@ -492,6 +492,7 @@ let expectedProviders: [ExpectedProvider] = [
     ExpectedProvider(id: "openai-codex", displayName: "OpenAI Codex", methods: ["browser", "device"]),
     ExpectedProvider(id: "opencode-go", displayName: "OpenCode Go", methods: ["apiKey"]),
     ExpectedProvider(id: "synthetic", displayName: "Synthetic", methods: ["apiKey"]),
+    ExpectedProvider(id: "thefarmer", displayName: "TheFarmer", methods: ["apiKey"]),
     ExpectedProvider(id: "umans", displayName: "Umans", methods: ["apiKey"]),
     ExpectedProvider(id: "xai-oauth", displayName: "xAI OAuth", methods: ["device"]),
     ExpectedProvider(id: "zai", displayName: "Z.ai", methods: ["apiKey", "browser"]),

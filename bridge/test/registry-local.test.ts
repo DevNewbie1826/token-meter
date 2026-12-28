@@ -9,7 +9,7 @@ const ompIds = [
   "synthetic", "umans", "xai-oauth", "zai",
 ] as const;
 const discovered = ompIds.map((id) => ({ id, adapterSourcePath: `src/providers/${id}.ts` }));
-const expectedIds = [...ompIds, "nekos" as const].sort();
+const expectedIds = [...ompIds, "nekos", "thefarmer" as const].sort();
 
 describe("app-owned provider union", () => {
   test("declares mixed adapter amounts honestly without changing polling policy", () => {
@@ -19,6 +19,20 @@ describe("app-owned provider union", () => {
       expect(providers.get(id)?.pollingPolicy).toBe("notPolled");
     }
     expect(providers.get("anthropic")?.declaredWindows).toEqual(["5h", "7d", "monthly"]);
+  });
+
+  test("includes TheFarmer app-owned facts when discovery contains only OMP providers", () => {
+    // Given: discovery has no app-owned provider.
+    const input = { discovered, headSha: OMP_PINNED_SHA };
+    // When
+    const manifest = buildCapabilityManifest(input);
+    // Then
+    expect(manifest.providers.find(({ id }) => id === "thefarmer")).toEqual({
+      id: "thefarmer", displayName: "TheFarmer", supportTier: "bestEffort", connectorTransport: "builtin-thefarmer",
+      authMethods: ["apiKey"], credentialKinds: ["apiKey"], productKind: "quota",
+      sourceKind: "firstPartyApi", authorizationBasis: "apiKey", declaredUnit: "percent",
+      declaredWindows: ["5h", "weekly"], pollingPolicy: "notPolled", loginFields: [],
+    });
   });
 
   test("includes Nekos when discovery contains only OMP providers", () => {

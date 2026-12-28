@@ -20,6 +20,7 @@ final class ProviderManagementTests: XCTestCase {
         "openai-codex",
         "opencode-go",
         "synthetic",
+        "thefarmer",
         "umans",
         "xai-oauth",
         "zai",
