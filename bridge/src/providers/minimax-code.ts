@@ -105,6 +105,7 @@ function withUnlimited(value: unknown): unknown {
 const reader: UpstreamReader = {
   id: minimaxCodeUsageProvider.id,
   fetchUsage: (params, context) => minimaxCodeUsageProvider.fetchUsage(params, {
+    ...context,
     fetch: async (target, init) => {
       const response = await context.fetch(target, init);
       const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
