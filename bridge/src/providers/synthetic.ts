@@ -76,7 +76,7 @@ function finiteNumber(value: unknown): number | undefined {
 }
 
 function dollars(value: unknown): number | undefined {
-  return typeof value === "string" ? finiteNumber(Number.parseFloat(value.replace(/^\$/, ""))) : undefined;
+  return typeof value === "string" ? finiteNumber(Number(value.replace(/^\$/, "").trim())) : undefined;
 }
 
 const reader: UpstreamReader = {
