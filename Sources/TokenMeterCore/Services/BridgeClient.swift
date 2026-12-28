@@ -389,7 +389,7 @@ public struct BridgeClient: Sendable {
             var data = Data()
             var rotation: BridgeCredential?
             for await chunk in Self.chunks(of: handle) {
-                data.append(chunk.prefix(max(0, limit - data.count)))
+                data.append(chunk)
                 if rotation == nil,
                    let newline = data.firstIndex(of: 0x0A),
                    let credential = UsageResponseDecoder().decodeRotation(
@@ -400,6 +400,8 @@ public struct BridgeClient: Sendable {
                     data = Data(data[data.index(after: newline)...])
                     await onRotation(credential)
                 }
+                // Cut only now: the limit is for the answer, not for the line.
+                data = data.prefix(limit)
             }
             return (data, rotation)
         }.value
@@ -408,9 +410,8 @@ public struct BridgeClient: Sendable {
     // MARK: - Shared internals
 
     /// Everything the helper writes to one pipe, until EOF. The read blocks for
-    /// as long as the helper is silent, so it has a thread of its own: on
-    /// Swift's few shared threads some silent helpers would stop every other
-    /// task, including the watchdog that ends them.
+    /// as long as the helper is silent, so it stays off Swift's few shared
+    /// threads: there, 20 helpers that ignore SIGTERM were ended far too late.
     private static func chunks(of handle: FileHandle) -> AsyncStream<Data> {
         AsyncStream { continuation in
             DispatchQueue(label: "token-meter.bridge.read", qos: .utility).async {
