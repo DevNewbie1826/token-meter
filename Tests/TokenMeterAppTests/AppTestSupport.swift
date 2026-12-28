@@ -255,6 +255,16 @@ final class AppTestBridge: BridgeServing, @unchecked Sendable {
     }
 }
 
+// MARK: - Rendered view parts
+
+/// Every value of one type inside an evaluated SwiftUI view.
+func renderedParts<Part>(of view: Any, as type: Part.Type, depth: Int = 0) -> [Part] {
+    guard depth < 40 else { return [] }
+    return Mirror(reflecting: view).children.reduce(into: (view as? Part).map { [$0] } ?? []) {
+        $0 += renderedParts(of: $1.value, as: type, depth: depth + 1)
+    }
+}
+
 // MARK: - Clock and report helpers
 
 struct AppTestClock: WallClock {
