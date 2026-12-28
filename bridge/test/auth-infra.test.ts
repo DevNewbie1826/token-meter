@@ -668,6 +668,19 @@ describe("device flow", () => {
     expect(error.message).toBe("Login cancelled");
   });
 
+  test("a failed call is named without its address", async () => {
+    const quoting: FetchLike = async (url) => { throw new TypeError(`cannot reach ${url}?mark=invented`); };
+    const asked = await captureRejection(runDeviceAuthorizationFlow(ENDPOINTS, { fetchImpl: quoting }));
+    expect(asked.message).toBe("Device authorization request failed: network failure");
+    const script = scriptedDeviceFlow(DEVICE_AUTHORIZATION, []);
+    const polled = await captureRejection(runDeviceAuthorizationFlow(ENDPOINTS, {
+      fetchImpl: (url, init) => url === ENDPOINTS.tokenUrl ? quoting(url, init) : script.fetchImpl(url, init),
+      now: script.now,
+      sleep: flowSleep(script),
+    }));
+    expect(polled.message).toBe("Device flow token polling failed: network failure");
+  });
+
   test("device authorization endpoint failure surfaces status and body", async () => {
     const failingFetch: FetchLike = async () =>
       new Response("boom", { status: 500, headers: { "Content-Type": "text/plain" } });
