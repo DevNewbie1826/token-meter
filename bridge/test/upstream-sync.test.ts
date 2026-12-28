@@ -7,12 +7,15 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import {
   APPLY_HINT,
+  SHIM_LINKS,
   UPSTREAM_PROVIDERS,
   applyUpstream,
   checkAgainstRoot,
@@ -78,6 +81,11 @@ function makeUpstreamStateCopy(base: string): string {
   writeFileSync(join(target, "pin.json"), readFileSync(join(UPSTREAM, "pin.json")));
   copyRegularFiles(join(UPSTREAM, "copies"), join(target, "copies"));
   copyRegularFiles(join(UPSTREAM, "answers"), join(target, "answers"));
+  for (const link of SHIM_LINKS) {
+    const dest = join(target, "copies", link.rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    symlinkSync(link.target, dest);
+  }
   return target;
 }
 
@@ -129,6 +137,22 @@ describe("upstream verification", () => {
     const target = makeUpstreamStateCopy(tempDir("tm-up-unpinned-"));
     writeFileSync(join(target, "copies/packages/ai/src/usage/unpinned.ts"), "export {};\n");
     expect(() => verifyPinnedCopies(target)).toThrow(/unpinned file in copies: packages\/ai\/src\/usage\/unpinned\.ts/);
+  });
+
+  test("rejects a protected shim link with a changed target", () => {
+    const target = makeUpstreamStateCopy(tempDir("tm-up-link-target-"));
+    const link = join(target, "copies/packages/ai/src/utils.ts");
+    unlinkSync(link);
+    symlinkSync("../../../../elsewhere.ts", link);
+    expect(() => verifyPinnedCopies(target)).toThrow(/shim link target mismatch for packages\/ai\/src\/utils\.ts/);
+  });
+
+  test("rejects a missing protected shim link", () => {
+    const target = makeUpstreamStateCopy(tempDir("tm-up-link-missing-"));
+    unlinkSync(join(target, "copies/packages/ai/src/error/classes.ts"));
+    expect(() => verifyPinnedCopies(target)).toThrow(
+      /shim link missing or not a symlink: packages\/ai\/src\/error\/classes\.ts/,
+    );
   });
 });
 
