@@ -14,10 +14,7 @@ const ACCESS = "anthropic-upstream-access-unit";
 const REFRESH = "anthropic-upstream-refresh-unit";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-const CEDAR_URL = `${USAGE_URL}?cedar_ember=1&skip_spend=1`;
-const JUNIPER_URL = `${USAGE_URL}?at_wall=1&skip_spend=1`;
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
-const FAST_MODE_URL = "https://api.anthropic.com/api/claude_code_penguin_mode";
 
 const CLAUDE_BETA = "oauth-2025-04-20";
 const CLAUDE_USER_AGENT = "claude-cli/2.1.336 (external, cli)";
@@ -197,17 +194,13 @@ describe("anthropic upstream reader parity — requests and wire envelope", () =
     else process.env["PI_AI_CLAUDE_CODE_VERSION"] = savedVersion;
   });
 
-  test("uses Claude 2.1.336 headers and canonical-host requests for usage, probes, profile and fast mode", async () => {
+  test("uses Claude 2.1.336 headers and one canonical-host request, for usage only", async () => {
     const { response, calls } = await fetchUsage(() =>
       json(USAGE_PAYLOAD, 200, { "anthropic-organization-id": "org_from_header" }),
     );
 
     expect(calls.map((call) => call.url)).toEqual([
       USAGE_URL,
-      CEDAR_URL,
-      JUNIPER_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
     ]);
     for (const call of calls) {
       expect(new URL(call.url).hostname).toBe("api.anthropic.com");
@@ -243,54 +236,6 @@ describe("anthropic upstream reader parity — requests and wire envelope", () =
     expect(serialized).not.toContain(ACCESS);
     expect(serialized).not.toContain(REFRESH);
     expect(serialized).not.toContain("org_from_header");
-  });
-
-  test("keeps profile plan and fast-mode answers outside the closed 1.3.0 report", async () => {
-    const { response, calls } = await fetchUsage((call) => {
-      if (call.url === PROFILE_URL) {
-        return json({ organization: { organization_type: "claude_max", rate_limit_tier: "default_claude_max_20x" } });
-      }
-      if (call.url === FAST_MODE_URL) return json({ enabled: true });
-      return json(USAGE_PAYLOAD);
-    });
-
-    expect(calls.map((call) => call.url)).toEqual([
-      USAGE_URL,
-      CEDAR_URL,
-      JUNIPER_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
-    ]);
-    expect(response.status).toBe("ok");
-    expect(response.report.windows).toHaveLength(3);
-    const serialized = JSON.stringify(response);
-    for (const forbidden of ["Max 20x", "subscriptionPlan", "fastMode", "spendOnly", "orgId", "accountId", "resetCredits", "raw"]) {
-      expect(serialized).not.toContain(forbidden);
-    }
-  });
-
-  test("swallows failed reset, profile and fast-mode probes without losing the report", async () => {
-    const { response, calls } = await fetchUsage((call) => {
-      if (call.url === PROFILE_URL) return json({ error: "boom" }, 500);
-      if (call.url === FAST_MODE_URL) return json({ error: "busy" }, 503);
-      return json(USAGE_PAYLOAD);
-    });
-
-    // Extra calls (reset probes, profile, fast mode) carry no limits: their
-    // failures stay silent and never add an unread row.
-    expect(calls.map((call) => call.url)).toEqual([
-      USAGE_URL,
-      CEDAR_URL,
-      JUNIPER_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
-    ]);
-    expect(response.status).toBe("ok");
-    expect(response.report.windows.map((window) => window.id)).toEqual([
-      "anthropic:5h",
-      "anthropic:7d",
-      "anthropic:7d:fable",
-    ]);
   });
 
   test("reports exhausted extra usage for a spend-only seat and never exposes the profile plan", async () => {

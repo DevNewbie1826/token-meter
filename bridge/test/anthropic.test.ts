@@ -18,13 +18,9 @@ const REFRESH = "anthropic-refresh-unit";
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const TOKEN_URL = "https://api.anthropic.com/v1/oauth/token";
 const BOOTSTRAP_URL = "https://api.anthropic.com/api/claude_cli/bootstrap";
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
-const CEDAR_URL = `${USAGE_URL}?cedar_ember=1&skip_spend=1`;
-const JUNIPER_URL = `${USAGE_URL}?at_wall=1&skip_spend=1`;
-const FAST_MODE_URL = "https://api.anthropic.com/api/claude_code_penguin_mode";
 
 const CLAUDE_BETA = "oauth-2025-04-20";
 const CLAUDE_USER_AGENT = "claude-cli/2.1.336 (external, cli)";
@@ -243,10 +239,6 @@ describe("anthropicConnector — quota mapping", () => {
   test("maps the OMP usage payload to normalized windows over the exact upstream call", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_BODY },
-      [`GET ${CEDAR_URL}`]: { status: 200, body: { five_hour: null } },
-      [`GET ${JUNIPER_URL}`]: { status: 200, body: { five_hour: null } },
-      [`GET ${PROFILE_URL}`]: { status: 404, body: { error: "not_found" } },
-      [`GET ${FAST_MODE_URL}`]: { status: 404, body: { error: "not_found" } },
     });
     const request = anthropicUsageRequest();
     const response = await anthropicConnector.fetchUsage({ request, fetcher, nowMs: NOW_MS });
@@ -255,10 +247,6 @@ describe("anthropicConnector — quota mapping", () => {
     // fast-mode calls; all stay on the canonical host.
     expect(fetcher.calls.map((call) => call.url)).toEqual([
       USAGE_URL,
-      CEDAR_URL,
-      JUNIPER_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
     ]);
     const usageCall = fetcher.calls[0];
     if (usageCall === undefined) {
@@ -300,10 +288,8 @@ describe("anthropicConnector — quota mapping", () => {
     expect(JSON.stringify(response)).not.toContain(ACCESS);
   });
 
-  test("falls back to limits[] session/weekly_all, clamps over-100 percent, maps legacy extra_usage, and swallows profile failures", async () => {
-    // No five_hour/seven_day buckets and no payload identity: the connector
-    // must use the generic limits fallbacks and attempt the best-effort
-    // profile call, whose 404 may not fail the report.
+  test("falls back to limits[] session/weekly_all, clamps over-100 percent, and maps legacy extra_usage", async () => {
+    // No five_hour/seven_day buckets: the generic limits are the fallback.
     const fallbackBody = {
       five_hour: null,
       seven_day: null,
@@ -318,29 +304,13 @@ describe("anthropicConnector — quota mapping", () => {
     };
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: fallbackBody },
-      [`GET ${CEDAR_URL}`]: { status: 200, body: { five_hour: null } },
-      [`GET ${JUNIPER_URL}`]: { status: 200, body: { five_hour: null } },
-      [`GET ${PROFILE_URL}`]: { status: 404, body: { error: "not_found" } },
-      [`GET ${FAST_MODE_URL}`]: { status: 404, body: { error: "not_found" } },
     });
 
     const response = await anthropicConnector.fetchUsage({ request: anthropicUsageRequest(), fetcher, nowMs: NOW_MS });
 
     expect(fetcher.calls.map((call) => call.url)).toEqual([
       USAGE_URL,
-      CEDAR_URL,
-      JUNIPER_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
     ]);
-    const profileCall = fetcher.calls[3];
-    if (profileCall === undefined) {
-      throw new Error("expected the profile endpoint to be called");
-    }
-    expect(profileCall.method).toBe("GET");
-    expect(profileCall.url).toBe(PROFILE_URL);
-    expect(new Headers(profileCall.init.headers).get("Authorization")).toBe(`Bearer ${ACCESS}`);
-    expect(new Headers(profileCall.init.headers).get("anthropic-beta")).toBe(CLAUDE_BETA);
 
     expect(response.status).toBe("ok");
     expect(response.report.windows).toEqual([
@@ -478,21 +448,20 @@ describe("anthropicConnector — typed error paths", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps a payload without usable rows to malformedPayload", async () => {
+  test("maps a payload without usable rows to noData", async () => {
     // A resets-only bucket is not a usable row (upstream buildUsageLimit drops
-    // it); the reader retries the missing-data answer and then returns null.
+    // it); the reader asks three times for a better answer.
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { five_hour: { resets_at: RESET_5H }, seven_day: null, limits: [] } },
     });
     const error = await bridgeErrorFrom(() =>
       anthropicConnector.fetchUsage({ request: anthropicUsageRequest(), fetcher, nowMs: NOW_MS }),
     );
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("noData");
     expect(fetcher.calls.map((call) => call.url)).toEqual([
       USAGE_URL,
       USAGE_URL,
       USAGE_URL,
-      CEDAR_URL,
     ]);
   });
 
@@ -545,9 +514,6 @@ describe("anthropicConnector — OAuth rotation", () => {
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       `POST ${TOKEN_URL}`,
       `GET ${USAGE_URL}`,
-      `GET ${CEDAR_URL}`,
-      `GET ${PROFILE_URL}`,
-      `GET ${FAST_MODE_URL}`,
     ]);
     const refreshCall = fetcher.calls[0];
     const usageCall = fetcher.calls[1];
@@ -598,9 +564,6 @@ describe("anthropicConnector — OAuth rotation", () => {
     });
     expect(fetcher.calls.map((call) => call.url)).toEqual([
       USAGE_URL,
-      CEDAR_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
     ]);
     expect(response.refreshedCredential).toBeUndefined();
     expect(response.status).toBe("ok");
@@ -615,9 +578,6 @@ describe("anthropicConnector — OAuth rotation", () => {
     });
     expect(fetcher.calls.map((call) => call.url)).toEqual([
       USAGE_URL,
-      CEDAR_URL,
-      PROFILE_URL,
-      FAST_MODE_URL,
     ]);
     expect(response.refreshedCredential).toBeUndefined();
   });
@@ -639,9 +599,6 @@ describe("anthropicConnector — OAuth rotation", () => {
       `GET ${USAGE_URL}`,
       `POST ${TOKEN_URL}`,
       `GET ${USAGE_URL}`,
-      `GET ${CEDAR_URL}`,
-      `GET ${PROFILE_URL}`,
-      `GET ${FAST_MODE_URL}`,
     ]);
     expect(new Headers(fetcher.calls[2]?.init.headers).get("Authorization")).toBe(`Bearer ${ROTATED_ACCESS}`);
     expect(response.status).toBe("ok");
