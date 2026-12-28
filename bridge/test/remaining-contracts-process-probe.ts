@@ -7,7 +7,7 @@ import { lookupConnector } from "../src/dispatch";
 import { BridgeError, encodeBridgeResponse, isRecord, parseBridgeRequest } from "../src/protocol";
 import type { BridgeRequest } from "../src/protocol";
 
-const owned = new Set(["google-gemini-cli", "alibaba-token-plan", "kimi-code", "minimax-code", "ollama", "ollama-cloud", "synthetic", "umans"]);
+const owned = new Set(["alibaba-token-plan", "kimi-code", "minimax-code", "synthetic", "umans"]);
 const directory = mkdtempSync(join(tmpdir(), "remaining-process-"));
 process.env["PI_CODING_AGENT_DIR"] = directory;
 let request: BridgeRequest | undefined;

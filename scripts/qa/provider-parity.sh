@@ -21,7 +21,7 @@ echo 'POLICY: offline fixture HTTP, actual auth/adapter/BridgeClient/store; not 
 git rev-parse HEAD
 git diff --stat
 shasum -a 256 "$APP" "$BRIDGE" "$DRIVER"
-for scenario in management empty xai-80 xai-87.5 xai-89.9 xai-95 xai-99.9 xai-overage zai-mixed ag-remaining ag-weekly cursor-used opencode-12 nekos; do
+for scenario in management empty xai-80 xai-87.5 xai-89.9 xai-95 xai-99.9 xai-overage zai-mixed cursor-used opencode-12 nekos; do
   printf 'COMMAND: %q provider-parity %q %q %q\n' "$DRIVER" "$APP" "$scenario" "$EVIDENCE/$scenario.png"
   "$DRIVER" provider-parity "$APP" "$scenario" "$EVIDENCE/$scenario.png"
 done

@@ -10,8 +10,6 @@ const providers = {
   anthropic: "https://api.anthropic.com/v1/oauth/token",
   cursor: "https://api2.cursor.sh/auth/exchange_user_api_key",
   "xai-oauth": "https://auth.x.ai/oauth2/token",
-  "google-gemini-cli": "https://oauth2.googleapis.com/token",
-  "google-antigravity": "https://oauth2.googleapis.com/token",
 };
 
 for (const [providerId, refreshEndpoint] of Object.entries(providers)) {

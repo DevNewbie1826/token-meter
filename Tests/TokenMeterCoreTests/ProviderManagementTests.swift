@@ -14,13 +14,9 @@ final class ProviderManagementTests: XCTestCase {
         "anthropic",
         "cursor",
         "github-copilot",
-        "google-antigravity",
-        "google-gemini-cli",
         "kimi-code",
         "minimax-code",
         "nekos",
-        "ollama",
-        "ollama-cloud",
         "openai-codex",
         "opencode-go",
         "synthetic",
@@ -31,17 +27,9 @@ final class ProviderManagementTests: XCTestCase {
 
     // MARK: - Registry 1.2.0 and locked provider set
 
-    func testAntigravityDeclaresFiveHourDailyAndWeeklyWindows() throws {
-        let provider = try XCTUnwrap(ProviderCatalog.locked.providers.first { $0.id == "google-antigravity" })
-        XCTAssertEqual(provider.declaredWindows, [.fiveHour, .daily, .weekly])
-        XCTAssertEqual(provider.registrySupportTier, .excluded)
-        XCTAssertEqual(provider.pollingPolicy, .notPolled)
-        XCTAssertEqual(provider.authMethods, [.browser])
-    }
-
     func testLatestSourceMetadataPreservesIndependentMixedAmounts() throws {
         XCTAssertEqual(ProviderCatalog.ompPinnedSHA, Self.pinnedOMPSHA)
-        for id in ["anthropic", "cursor", "google-antigravity", "synthetic", "zai"] {
+        for id in ["anthropic", "cursor", "synthetic", "zai"] {
             let provider = try XCTUnwrap(ProviderCatalog.locked.providers.first { $0.id == id })
             XCTAssertEqual(provider.declaredUnit, .unknown, id)
             XCTAssertEqual(provider.pollingPolicy, .notPolled, id)
@@ -59,12 +47,11 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertFalse(ProviderCatalog.locked.providers.contains { ["cline-pass", "devin", "muse-code"].contains($0.id) })
     }
 
-    func testGeneratedCatalogMatchesResourceAndDiscoveryCannotDecodeAsCatalog() throws {
+    func testCatalogMatchesResourceAndDiscoveryCannotDecodeAsCatalog() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let generated = try Data(contentsOf: root.appendingPathComponent("bridge/generated/provider-capabilities.json"))
-        XCTAssertEqual(generated, try Self.registryResourceData())
-        XCTAssertEqual(try ProviderCatalog(decoding: generated), ProviderCatalog.locked)
+        let resource = try Self.registryResourceData()
+        XCTAssertEqual(try ProviderCatalog(decoding: resource), ProviderCatalog.locked)
         let discovery = try Data(contentsOf: root.appendingPathComponent("bridge/generated/provider-discovery.json"))
         XCTAssertThrowsError(try ProviderCatalog(decoding: discovery))
         let object = try jsonObject(from: discovery)
@@ -78,10 +65,10 @@ final class ProviderManagementTests: XCTestCase {
         }
     }
 
-    func testLockedProviderIDsAreExactlyTheSeventeenLockedEntries() {
+    func testLockedProviderIDsAreExactlyTheLockedEntries() {
         let ids = ProviderCatalog.lockedProviderIds
-        XCTAssertEqual(ids.count, 17)
-        XCTAssertEqual(Set(ids).count, 17, "provider ids must be unique")
+        XCTAssertEqual(ids.count, Self.lockedIDs.count)
+        XCTAssertEqual(Set(ids).count, Self.lockedIDs.count, "provider ids must be unique")
         XCTAssertEqual(ids, ids.sorted(), "provider ids must be stable and sorted")
         XCTAssertEqual(ids, Self.lockedIDs)
     }
@@ -91,7 +78,7 @@ final class ProviderManagementTests: XCTestCase {
 
         XCTAssertEqual(decoded.schemaVersion, "1.2.0")
         XCTAssertEqual(decoded.syncedFromSha, Self.pinnedOMPSHA)
-        XCTAssertEqual(decoded.providers.count, 17)
+        XCTAssertEqual(decoded.providers.count, Self.lockedIDs.count)
         XCTAssertEqual(decoded.providers.map(\.id), Self.lockedIDs)
         XCTAssertEqual(decoded, ProviderCatalog.locked)
         for provider in decoded.providers {
@@ -127,9 +114,9 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(authMethodsByID["zai"], [.apiKey, .browser])
     }
 
-    func testLockedCatalogPreservesDisplayNameMap() {
+    func testLockedCatalogCarriesDisplayNamesFromManifest() {
         let catalog = ProviderCatalog.locked
-        XCTAssertEqual(catalog.providers.count, 17)
+        XCTAssertEqual(catalog.providers.count, Self.lockedIDs.count)
         XCTAssertEqual(Set(catalog.providers.map(\.id)), Set(Self.lockedIDs))
         for provider in catalog.providers {
             XCTAssertFalse(provider.displayName.isEmpty)
@@ -454,7 +441,7 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try permissions(at: backupURL), 0o600)
         XCTAssertEqual(try backupFileNames(in: directory), ["cursor.json.backup"])
 
-        // A normal rewrite keeps the single backup byte-identical.
+        // A normal rewrite keeps the original backup byte-identical.
         let second = AccountRecord(
             providerId: providerId,
             accountRef: "second-account",
@@ -477,11 +464,15 @@ final class ProviderManagementTests: XCTestCase {
         }
         let store = try ProviderManagementStore(storageDirectory: directory)
         let backup = store.backupFileURL(forProvider: "cursor")
+        let secondBackup = backup.deletingLastPathComponent()
+            .appendingPathComponent("\(backup.lastPathComponent)-2")
         try store.upsert(account: accounts[0])
 
         try Data("{first damage".utf8).write(to: file)
         try store.upsert(account: accounts[1])
         XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondBackup.path))
         XCTAssertEqual(
             try ProviderManagementStore(storageDirectory: directory).accounts(forProvider: "cursor"),
             accounts)
@@ -490,12 +481,34 @@ final class ProviderManagementTests: XCTestCase {
         try store.removeAccount(providerId: "cursor", accountRef: "unknown")
         XCTAssertEqual(try Data(contentsOf: file), Data("{second damage".utf8))
         try store.removeAccount(providerId: "cursor", accountRef: "first")
-        XCTAssertEqual(try Data(contentsOf: backup), Data("{second damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBackup), Data("{second damage".utf8))
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackup), 0o600)
 
         try Data("{third damage".utf8).write(to: file)
         try store.removeAccount(providerId: "cursor", accountRef: "second")
-        XCTAssertEqual(try Data(contentsOf: backup), Data("{third damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBackup), Data("{third damage".utf8))
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackup), 0o600)
+        XCTAssertEqual(
+            try backupFileNames(in: directory),
+            ["cursor.json.backup", "cursor.json.backup-2"]
+        )
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        // Damage identical to either copy writes nothing new.
+        try Data("{first damage".utf8).write(to: file)
+        try store.upsert(account: accounts[0])
+        XCTAssertEqual(try Data(contentsOf: backup), Data("{first damage".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBackup), Data("{third damage".utf8))
+        XCTAssertEqual(
+            try backupFileNames(in: directory),
+            ["cursor.json.backup", "cursor.json.backup-2"]
+        )
+        XCTAssertEqual(try permissions(at: backup), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackup), 0o600)
     }
 
     func testUnreadableDamagedFileIsNotReplacedAndThrowsTypedError() throws {
@@ -617,14 +630,38 @@ final class ProviderManagementTests: XCTestCase {
         )
         try reloaded.upsert(account: replacement)
         let backupURL = reloaded.backupFileURL(forProvider: providerId)
+        let secondBackupURL = backupURL.deletingLastPathComponent()
+            .appendingPathComponent("\(backupURL.lastPathComponent)-2")
         XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
         XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+        XCTAssertNotEqual(backupURL.pathExtension, "json")
+
+        let secondDamagedBytes = Data("{second-damage".utf8)
+        try secondDamagedBytes.write(to: directory.appendingPathComponent("\(providerId).json"))
+        let secondReplacement = AccountRecord(
+            providerId: providerId,
+            accountRef: "replacement-2",
+            displayName: "Replacement Two",
+            credentialRevision: 1
+        )
+        try reloaded.upsert(account: secondReplacement)
+        XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+        XCTAssertEqual(try Data(contentsOf: secondBackupURL), secondDamagedBytes)
+        XCTAssertNotEqual(secondBackupURL.pathExtension, "json")
+        XCTAssertEqual(
+            try backupFileNames(in: directory),
+            ["cursor.json.backup", "cursor.json.backup-2"]
+        )
 
         let restarted = try ProviderManagementStore(storageDirectory: directory)
         XCTAssertEqual(restarted.loadErrors, [])
-        XCTAssertEqual(try restarted.accounts(forProvider: providerId), [replacement])
+        XCTAssertEqual(
+            try restarted.accounts(forProvider: providerId),
+            [replacement, secondReplacement]
+        )
         XCTAssertEqual(try restarted.accounts(forProvider: "anthropic"), [healthy])
         XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try permissions(at: secondBackupURL), 0o600)
     }
 
     private func permissions(at url: URL) throws -> Int {
@@ -635,7 +672,7 @@ final class ProviderManagementTests: XCTestCase {
 
     private func backupFileNames(in directory: URL) throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            .filter { $0.hasSuffix(".backup") }
+            .filter { $0.contains(".backup") }
             .sorted()
     }
 

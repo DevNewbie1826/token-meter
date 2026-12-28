@@ -242,31 +242,6 @@ final class BridgeLoginClientTests: XCTestCase {
         XCTAssertTrue(success.credential == .staticCredential(kind: .apiKey, secret: "sk-live"))
     }
 
-    func testCompiledBridgeReturnsNoneForCredentialFreeOllamaLogin() async throws {
-        let executable = compiledBridgeURL()
-        XCTAssertTrue(
-            FileManager.default.isExecutableFile(atPath: executable.path),
-            "build the compiled bridge before running Swift integration tests"
-        )
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
-        let client = BridgeClient(
-            executableURL: executable,
-            clock: ManualClock(nowMs: nowMs)
-        )
-        let session = client.login(request: LoginRequest(
-            providerId: "ollama",
-            method: .apiKey,
-            requestedAtMs: nowMs,
-            deadlineAtMs: nowMs + 30_000
-        ))
-
-        guard case let .success(success) = await session.result.value else {
-            return XCTFail("expected credential-free Ollama login success")
-        }
-        XCTAssertEqual(success.credential, .none)
-        XCTAssertEqual(success.accountLabel, "Local (no key)")
-    }
-
     func testCompiledBridgeLoginReturnsTypedUnknownProviderError() async throws {
         let executable = compiledBridgeURL()
         XCTAssertTrue(

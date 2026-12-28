@@ -82,6 +82,7 @@
  *   request's nowMs so rotation timestamps stay deterministic.
  */
 
+import type { ProviderDefinition } from "./definition";
 import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
 import type { BrowserOpener } from "../auth/open-browser";
 import { CallbackCancelledError, CallbackFailedError, generateCallbackState, startLoopbackCallback } from "../auth/loopback";
@@ -865,9 +866,6 @@ export async function loginAnthropic(
     const message = error instanceof Error ? error.message : String(error);
     throw new BridgeError("transport", `unable to start the local Anthropic OAuth callback server: ${message}`);
   }
-  // The 300s loopback deadline can reject this promise on paths that never
-  // await it; keep that rejection observed.
-  void handle.wait.catch(() => undefined);
 
   try {
     // OMP generateAuthUrl: PKCE pair, then the exact authorize parameter set.
@@ -996,4 +994,21 @@ export const anthropicAuth: AuthModule = {
   methods: ["browser"],
   login: (method, inputs, events, signal) => loginAnthropic(method, inputs, events, signal, { fetcher: platformAnthropicFetch }),
   refresh: (credential, signal) => refreshAnthropicCredential(credential, platformAnthropicFetch, signal),
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "anthropic",
+  displayName: "Anthropic",
+  supportTier: "excluded",
+  connectorTransport: "builtin-anthropic",
+  authMethods: ["browser"],
+  credentialKinds: ["oauth"],
+  productKind: "quota",
+  sourceKind: "privateApi",
+  authorizationBasis: "subscriptionOAuth",
+  declaredUnit: "unknown",
+  declaredWindows: ["5h","7d","monthly"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };

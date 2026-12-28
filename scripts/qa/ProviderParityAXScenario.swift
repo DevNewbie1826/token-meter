@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 
 private let parityScenarios = ["management", "empty", "xai-80", "xai-87.5", "xai-89.9", "xai-95", "xai-99.9",
-    "xai-overage", "zai-mixed", "ag-remaining", "ag-weekly", "cursor-used", "opencode-12", "nekos"]
+    "xai-overage", "zai-mixed", "cursor-used", "opencode-12", "nekos"]
 
 @MainActor
 func runProviderParity(_ arguments: [String]) async throws {
@@ -212,8 +212,8 @@ private final class ParityDriver {
         }
         print("COVERAGE: collected=\(evidence.allActionIds.sorted()) expected=\(expected.sorted())")
         print("COVERAGE: missing=\(expected.subtracting(evidence.allActionIds).sorted()) unexpected=\(evidence.allActionIds.subtracting(expected).sorted()) disabled=\(evidence.disabledButtons.sorted())")
-        guard expectedProviders.count == 17, evidence.allActionIds == expected,
-              evidence.disabledButtons.isEmpty else { throw DriverFailure.unexpectedState("canonical17 action coverage") }
+        guard evidence.allActionIds == expected,
+              evidence.disabledButtons.isEmpty else { throw DriverFailure.unexpectedState("canonical action coverage") }
         for provider in expectedProviders {
             guard evidence.idCaptions.contains(provider.id) else { throw DriverFailure.missingElement(provider.id) }
             for (index, method) in provider.methods.enumerated() {
@@ -222,7 +222,7 @@ private final class ParityDriver {
                 print("ACTION: \(id) enabled=true method=\(method)")
             }
         }
-        print("AX-PASS: canonical17 providers, all declared actions observed in AXRows")
+        print("AX-PASS: all catalog providers, all declared actions observed in AXRows")
         // Discovery is complete. Scrolling now proves visual coverage only.
         for (position, provider) in expectedProviders.enumerated() {
             let rows = attribute(kAXRowsAttribute, of: outline) as? [AXUIElement] ?? []
@@ -411,11 +411,10 @@ private final class ParityDriver {
     func data(_ scenario: String) async throws {
         let id: String
         if scenario.hasPrefix("xai-") { id = "xai-oauth" }
-        else if scenario.hasPrefix("ag-") { id = "google-antigravity" }
         else { id = ["zai-mixed": "zai", "cursor-used": "cursor", "opencode-12": "opencode-go", "nekos": "nekos"][scenario]! }
         let action = "provider-action-\(id)" + (id == "cursor" ? "-apiKey" : "")
         try seek(action)
-        let keyMethod = !scenario.hasPrefix("xai-") && !scenario.hasPrefix("ag-")
+        let keyMethod = !scenario.hasPrefix("xai-")
         if keyMethod {
             try press(action) { element(withIdentifier: "provider-field-\(id)-apiKey", in: $0) != nil }
             try setValue(UUID().uuidString, on: requireElement("provider-field-\(id)-apiKey", in: app), action: "enter fixture-only key")
@@ -457,7 +456,7 @@ private final class ParityDriver {
             }
             guard let row = found else { throw DriverFailure.missingElement("quota row \(parts)") }
             try reveal(row, in: panel)
-            if scenario == "ag-remaining" || scenario == "cursor-used" {
+            if scenario == "cursor-used" {
                 guard !label(of: row).contains("%") else { throw DriverFailure.unexpectedState("invented fraction") }
             }
             print("ROW: scenario=\(scenario) index=\(index) label=\(label(of: row)) frame=\(frame(of: row))")
@@ -480,8 +479,6 @@ private func expectedRows(_ scenario: String) -> [[String]] {
     }
     switch scenario {
     case "zai-mixed": return [["ZAI 5 Hours Credit Quota", "80%", "주의"], ["ZAI 5 Hours Token Quota", "79.99%", "정상"], ["ZAI Request Quota", "94.99%", "주의"], ["ZAI Weekly Credit Quota", "99.99%", "위험"]]
-    case "ag-remaining": return [["Remaining quota", "42.5 units 남음", "알 수 없음"], ["Usage,", "0 units 남음", "알 수 없음"]]
-    case "ag-weekly": return [["Usage", "99%", "위험", "리셋 정보 없음"], ["Usage", "10%", "정상"]]
     case "cursor-used": return [["coreRequests requests", "42.5 requests 사용", "알 수 없음"]]
     case "opencode-12": return [["5 Hour limit (rate-limited)", "12%", "정상"], ["Weekly limit", "20%"], ["Monthly limit", "30%"]]
     case "nekos": return [["전체 · 3시간", "0%"], ["전체 · 일간", "0%"], ["전체 · 주간", "18.39%"], ["fable · 일간", "0%"], ["fable · 주간", "33.55%"]]

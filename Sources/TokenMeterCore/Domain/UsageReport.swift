@@ -24,7 +24,6 @@ public enum ProductKind: String, Codable, Equatable, Sendable, CaseIterable {
     case quota
     case billingUsage
     case organizationUsage
-    case localActivity
 }
 
 /// Utilization of a single limit. `fraction` is the resolved utilization in

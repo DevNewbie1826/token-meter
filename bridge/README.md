@@ -1,27 +1,42 @@
-# Provider catalog synchronization
+# Provider catalog
 
-Token Meter ships **17 reviewed implementations**: 16 OMP-derived adapters plus
-app-owned Nekos. Source discovery is pinned to OMP
-`d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch. The scanner reads
+Token Meter ships the reviewed implementations listed in `src/providers/index.ts`:
+`alibaba-token-plan`, `anthropic`, `cursor`, `github-copilot`, `kimi-code`,
+`minimax-code`, `nekos`, `openai-codex`, `opencode-go`, `synthetic`, `umans`,
+`xai-oauth`, and `zai`. Source discovery is pinned to OMP
+`d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch; copied upstream
+usage readers keep their own pin in `upstream/pin.json`. The scanner reads
 TypeScript source and Git metadata only; it never imports or executes OMP.
 The checkout must be clean at that exact revision, and missing any reviewed
 OMP provider fails synchronization in either mode.
 
-Run these as **separate invocations** from `bridge/`, with your absolute checkout:
+Each provider's facts live in exactly one place: the `providerDefinition`
+exported by its file under `src/providers/`. The one list of providers is
+`src/providers/index.ts` (`PROVIDER_DEFINITIONS`). The registry and CLI derive
+everything from that list; no provider count is written by hand.
+
+Generate the shipped capability JSON from the provider files:
+
+```sh
+cd bridge
+bun run generate:providers
+```
+
+That one command writes `../Sources/TokenMeterCore/Resources/provider-capabilities.json`.
+A bridge test fails when the file is stale. To refresh source discovery from an
+absolute OMP checkout at the pin:
 
 ```sh
 bun scripts/sync-omp-registry.ts --checkout /absolute/path/to/oh-my-pi
 bun scripts/sync-omp-registry.ts --checkout /absolute/path/to/oh-my-pi --discovery
-cp generated/provider-capabilities.json ../Sources/TokenMeterCore/Resources/provider-capabilities.json
 ```
 
 `OMP_CHECKOUT` can supply the checkout instead of `--checkout`. Each invocation
 writes exactly one selected output; `--out /path/to/output.json` overrides it.
-The explicit copy is separate: sync never silently updates the Core resource.
 
 | Output | Purpose | Version |
 | --- | --- | --- |
-| `generated/provider-capabilities.json` (default) | Strict shipped capabilities, exactly 17 implementations | Registry 1.2.0 |
+| `../Sources/TokenMeterCore/Resources/provider-capabilities.json` (default) | Strict shipped capabilities for every reviewed implementation | Registry 1.2.0 |
 | `generated/provider-discovery.json` (`--discovery`) | Pending source discoveries, not shipped or registered | Discovery 1.0.0 |
 
 Pending discovery currently contains `cline-pass`, `devin`, and `muse-code`.
@@ -42,7 +57,6 @@ unspecified. Actual usage windows retain independent units and amounts:
 
 - Anthropic: percent quotas and USD monthly extra usage.
 - Cursor: USD, requests, or percent, including used-only amounts.
-- Antigravity: percent or remaining-only amounts with unknown unit.
 - Synthetic: request and USD windows.
 - Z.ai: token, request, and genuine credit windows.
 
@@ -52,16 +66,15 @@ provider windows. No aggregate or conversion is invented from this metadata.
 ## Verification
 
 ```sh
-bun test test/registry-sync.test.ts test/registry-local.test.ts test/dispatch-registration.test.ts
+bun test test/registry-sync.test.ts test/registry-local.test.ts test/dispatch-registration.test.ts test/provider-facts.test.ts
 bun run typecheck
 bun run build
 build/token-meter-bridge providers --format json
-cmp generated/provider-capabilities.json ../Sources/TokenMeterCore/Resources/provider-capabilities.json
 cd ..
 swift test --filter 'ProviderManagementTests|NekosCatalogTests'
 ```
 
 The registry tests cover published/pending separation, unknown future discovery,
 source-only scanning, missing reviewed providers, schema closedness, deterministic
-bytes, and the identical packaged resource. Neither discovery nor verification
+bytes, and the generated file freshness. Neither discovery nor verification
 needs user credentials or authenticated external services.

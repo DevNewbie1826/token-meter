@@ -18,6 +18,7 @@
  * utilization against the hard burst ceiling. Concurrency is instantaneous.
  * Incremental `resets_at` ticks are omitted (protocol 1.1 has no resetKind).
  */
+import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
@@ -274,4 +275,21 @@ export const umansAuth: AuthModule = {
   providerId: PROVIDER_ID,
   methods: ["apiKey"],
   login: loginUmans,
+};
+
+export const providerDefinition: ProviderDefinition = {
+  id: "umans",
+  displayName: "Umans",
+  supportTier: "conditional",
+  connectorTransport: "builtin-umans",
+  authMethods: ["apiKey"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "firstPartyApi",
+  authorizationBasis: "apiKey",
+  declaredUnit: "requests",
+  declaredWindows: ["5h"],
+  pollingPolicy: "notPolled",
+  loginFields: [],
+  ompDerived: true,
 };

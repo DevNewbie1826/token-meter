@@ -18,17 +18,6 @@ function assertWindows(scenario: Scenario, windows: readonly UsageWindow[]) {
     expect(windows).toHaveLength(4);
     expect(windows.map(w => [w.resolvedFraction, w.severity])).toEqual(
       Array(4).fill([percent / 100, percent >= 95 ? "critical" : "warning"]));
-  } else if (scenario === "ag-remaining") {
-    expect(windows.map(w => [w.remaining, w.used, w.limit, w.resolvedFraction, w.unit, w.severity])).toEqual([
-      [42.5, undefined, undefined, undefined, "unknown", "unknown"],
-      [0, undefined, undefined, undefined, "unknown", "unknown"],
-    ]);
-  } else if (scenario === "ag-weekly") {
-    expect(windows).toHaveLength(2);
-    expect(windows.find(w => w.id.endsWith(":daily"))?.resolvedFraction).toBeCloseTo(0.1);
-    expect(windows.find(w => w.id.endsWith(":weekly"))?.resolvedFraction).toBe(0.99);
-    expect(windows.find(w => w.id.endsWith(":weekly"))?.resetsAtMs).toBeUndefined();
-    expect(windows.map(w => w.severity)).toEqual(["critical", "ok"]);
   } else if (scenario === "zai-mixed") {
     expect(windows.map(w => [w.unit, w.resolvedFraction, w.severity])).toEqual([
       ["credits", 0.8, "warning"], ["tokens", 0.7999, "ok"],
@@ -54,7 +43,7 @@ async function exercise(scenario: Scenario, routes?: Record<string, unknown>, as
     const runtime = fixtureRuntime(scenario, profile, routes);
     const providerId = providerFor(scenario)!;
     const auth = runtime.auth(providerId);
-    const method = providerId === "google-antigravity" ? "browser" : providerId === "xai-oauth" ? "device" : "apiKey";
+    const method = providerId === "xai-oauth" ? "device" : "apiKey";
     const login = await auth.login(method, { apiKey: crypto.randomUUID() }, { onEvent: () => {} }, AbortSignal.timeout(5000));
     const now = Date.now();
     const request: BridgeRequest = { schemaVersion: PROTOCOL_VERSION, providerId, connectorId: providerId,
@@ -85,15 +74,14 @@ test("unknown fixture routes fail even when optional provider probes tolerate er
 });
 
 test("mutation proof: upstream amounts and availability mutations are detected by identical assertions", async () => {
-  for (const scenario of ["ag-remaining", "cursor-used", "opencode-12", "zai-mixed", "xai-80", "ag-weekly", "nekos"] as const) {
+  for (const scenario of ["cursor-used", "opencode-12", "zai-mixed", "xai-80", "nekos"] as const) {
     const routes = structuredClone(upstreamRoutes(scenario, Date.now()));
     // Mutate valid raw upstream fields, not imports or normalized reports.
     const encoded = JSON.stringify(routes);
     const replacements: Record<string, [string, string]> = {
-      "ag-remaining": ['"42.5"', '"41.5"'], "cursor-used": ['42.5', '41.5'],
+      "cursor-used": ['42.5', '41.5'],
       "opencode-12": ['"rate-limited"', '"ok"'], "zai-mixed": ['7999', '8000'],
       "xai-80": ['"creditUsagePercent":80', '"creditUsagePercent":79'],
-      "ag-weekly": ['"remainingFraction":0.01', '"remainingFraction":0.1'],
       "nekos": ['18.39', '19.39'],
     };
     const [before, after] = replacements[scenario]!;

@@ -27,6 +27,7 @@
  * (warning >=0.8, critical >=0.95), not OMP's provider-local ladder. Deviations from OMP are marked inline with "PORT NOTE".
  */
 
+import type { ProviderDefinition } from "./definition";
 import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
 import type { BridgeRequest, BridgeSuccessResponse, UsageReport, UsageWindow } from "../protocol";
 import { callProviderHttp } from "../connectors/provider-http";
@@ -583,3 +584,20 @@ function throwIfLoginAborted(signal: AbortSignal): void {
     throw new BridgeError("timeout", `${PROVIDER_ID} login was cancelled before completing`);
   }
 }
+
+export const providerDefinition: ProviderDefinition = {
+  id: "alibaba-token-plan",
+  displayName: "Alibaba Token Plan",
+  supportTier: "excluded",
+  connectorTransport: "builtin-alibaba-token-plan",
+  authMethods: ["apiKey"],
+  credentialKinds: ["apiKey"],
+  productKind: "quota",
+  sourceKind: "browserSession",
+  authorizationBasis: "browserSession",
+  declaredUnit: "percent",
+  declaredWindows: ["5h","7d"],
+  pollingPolicy: "notPolled",
+  loginFields: [{"method":"apiKey","kind":"cookieHeader","isOptional":true,"isSecure":true,"isMultiline":true},{"method":"apiKey","kind":"apiBaseUrl","isOptional":true,"isSecure":false,"isMultiline":false}],
+  ompDerived: true,
+};

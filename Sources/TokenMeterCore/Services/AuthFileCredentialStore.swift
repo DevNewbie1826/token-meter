@@ -9,7 +9,9 @@
 //
 // The containing directory is kept at 0700 and auth.json at 0600. A save
 // never silently destroys an unreadable file: the original bytes are first
-// copied to one fixed 0600 backup (`auth.json.backup`) next to it.
+// copied to a 0600 backup next to it (`auth.json.backup`); the first backup
+// is never overwritten and later different damage goes to
+// `auth.json.backup-2`.
 import Foundation
 
 public struct StoredCredential: Equatable, Sendable {
@@ -85,8 +87,9 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public let fileURL: URL
     private let lock = NSLock()
 
-    /// Fixed single backup path used before an unreadable auth.json is
-    /// replaced by a save. The original bytes are preserved verbatim at 0600.
+    /// First backup path used before an unreadable auth.json is replaced by a
+    /// save. It is never overwritten; later different damage goes to
+    /// `auth.json.backup-2`. The original bytes are preserved verbatim at 0600.
     public var backupFileURL: URL {
         OwnerOnlyStoreFile.backupURL(for: fileURL)
     }
@@ -138,8 +141,9 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         // An explicit save is the recovery path. Before a damaged file is
-        // replaced, its exact bytes are kept in the single backup file; an
-        // unreadable file that cannot be backed up is never overwritten.
+        // replaced, its exact bytes are kept in the 0600 backups, keeping the
+        // first copy; an unreadable file that cannot be backed up is never
+        // overwritten.
         var document: Document
         do {
             document = try loadDocument()
@@ -336,8 +340,10 @@ enum OwnerOnlyStoreFile {
             .appendingPathComponent("\(fileURL.lastPathComponent).backup", isDirectory: false)
     }
 
-    /// Copies the exact bytes to one fixed 0600 sidecar, replacing that single
-    /// backup when the damaged bytes changed. Throws before touching source.
+    /// Copies the exact bytes to the 0600 sidecar backups: the first backup is
+    /// never overwritten, later different damage goes to `<backup>-2`, holding
+    /// only the latest such damage, and bytes equal to either copy write
+    /// nothing new. Throws before touching source.
     static func backupDamagedFile(at source: URL, to backup: URL) throws {
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: source.path) else { return }
@@ -347,16 +353,32 @@ enum OwnerOnlyStoreFile {
         } catch {
             throw BackupFailure.unreadableSource
         }
-        if let existing = try? Data(contentsOf: backup), existing == bytes {
+        let secondBackup = backup.deletingLastPathComponent()
+            .appendingPathComponent("\(backup.lastPathComponent)-2", isDirectory: false)
+        let firstBytes = try existingBackupBytes(at: backup)
+        let secondBytes = try existingBackupBytes(at: secondBackup)
+        if firstBytes == bytes || secondBytes == bytes {
+            let matched = firstBytes == bytes ? backup : secondBackup
             do {
-                try setOwnerOnlyPermissions(at: backup)
+                try setOwnerOnlyPermissions(at: matched)
             } catch {
                 throw BackupFailure.writeFailed
             }
             return
         }
         do {
-            try writeAtomically(bytes, to: backup)
+            try writeAtomically(bytes, to: firstBytes == nil ? backup : secondBackup)
+        } catch {
+            throw BackupFailure.writeFailed
+        }
+    }
+
+    /// A missing backup reads as nil; an unreadable existing backup fails the
+    /// backup before the damaged source is touched.
+    private static func existingBackupBytes(at url: URL) throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            return try Data(contentsOf: url)
         } catch {
             throw BackupFailure.writeFailed
         }

@@ -259,11 +259,6 @@ final class TokenMeterViewModel: ObservableObject {
             do {
                 if let loaded = try credentialStore.load(for: account.accountRef) {
                     credential = loaded.credential
-                } else if provider.registrationCapability.allowsBlankAPIKey {
-                    // Capability-derived local no-auth, mirroring the bridge's
-                    // credential-free local rule: no stored secret is the
-                    // honest `{none}` state for the local transports.
-                    credential = .none
                 } else {
                     return .failed(.missingCredential)
                 }
@@ -844,18 +839,13 @@ final class TokenMeterViewModel: ObservableObject {
 
             // A missing or unreadable login never removes the account: it
             // stays and asks for a new login until one arrives.
-            let canRestoreWithoutCredentialFile =
-                record.credentialRevision == 0
-                && provider.credentialKinds.contains(.none)
             var loginError: BridgeServiceError?
-            if !canRestoreWithoutCredentialFile {
-                do {
-                    if try credentialStore.load(for: record.accountRef) == nil {
-                        loginError = .missingCredential
-                    }
-                } catch {
-                    loginError = .dependency("로그인 파일을 못 읽었어요")
+            do {
+                if try credentialStore.load(for: record.accountRef) == nil {
+                    loginError = .missingCredential
                 }
+            } catch {
+                loginError = .dependency("로그인 파일을 못 읽었어요")
             }
             cards.append(ProviderQuotaCard(
                 provider: provider,

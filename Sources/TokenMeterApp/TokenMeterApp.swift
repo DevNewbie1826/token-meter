@@ -310,10 +310,6 @@ struct ProviderQuotaCard: Identifiable {
 
     var id: String { "\(provider.id):\(accountRef)" }
 
-    var showsNoStandaloneUsageAPI: Bool {
-        hasUsageReport && rows.isEmpty && provider.sourceKind == .noQuotaApi
-    }
-
     init(
         provider: ProviderCapability,
         accountRef: String,

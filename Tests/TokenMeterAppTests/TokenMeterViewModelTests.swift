@@ -20,14 +20,6 @@ final class TokenMeterViewModelTests: XCTestCase {
                         : [.openUrl(url: "https://login.example")]
                 }
                 bridge.stubLoginOutcome { request in
-                    if request.providerId == "ollama" && (request.inputs?.apiKey ?? "") == "" {
-                        return .success(LoginSuccess(
-                            providerId: request.providerId,
-                            completedAtMs: 30,
-                            credential: .none,
-                            accountLabel: "Local (no key)"
-                        ))
-                    }
                     let capability = ProviderCatalog.locked.providers
                         .first { $0.id == request.providerId }!
                     return .success(LoginSuccess(
@@ -42,9 +34,8 @@ final class TokenMeterViewModelTests: XCTestCase {
                     openURL: { _ in }
                 )
 
-                let blankAllowed = provider.registrationCapability.allowsBlankAPIKey
                 let inputs = method == .apiKey
-                    ? LoginInputs(apiKey: blankAllowed ? nil : "typed-\(provider.id)")
+                    ? LoginInputs(apiKey: "typed-\(provider.id)")
                     : LoginInputs()
 
                 await model.register(providerId: provider.id, method: method, inputs: inputs)
@@ -92,7 +83,7 @@ final class TokenMeterViewModelTests: XCTestCase {
     }
 
     func testEveryCatalogProviderExposesManifestDerivedRegistrationMethods() {
-        XCTAssertEqual(ProviderCatalog.locked.providers.count, 17)
+        XCTAssertEqual(ProviderCatalog.locked.providers.count, 13)
         for provider in ProviderCatalog.locked.providers {
             XCTAssertFalse(provider.registrationMethods.isEmpty, provider.id)
             XCTAssertEqual(

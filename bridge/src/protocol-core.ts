@@ -17,7 +17,7 @@ export type UsageUnit = (typeof USAGE_UNITS)[number];
 export const SEVERITIES = ["ok", "warning", "critical", "exhausted", "unknown"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
-export const PRODUCT_KINDS = ["quota", "billingUsage", "organizationUsage", "localActivity"] as const;
+export const PRODUCT_KINDS = ["quota", "billingUsage", "organizationUsage"] as const;
 export type ProductKind = (typeof PRODUCT_KINDS)[number];
 
 export const REPORT_SOURCE_KINDS = [
@@ -26,7 +26,6 @@ export const REPORT_SOURCE_KINDS = [
   "firstPartyApi",
   "privateApi",
   "browserSession",
-  "noQuotaApi",
 ] as const;
 export type ReportSourceKind = (typeof REPORT_SOURCE_KINDS)[number];
 

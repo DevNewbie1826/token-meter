@@ -38,13 +38,11 @@ isolated implementation as parity. `provider-parity.sh` runs all of these:
 
 | Scenario | Registration and expected native state |
 | --- | --- |
-| management | all17 IDs/actions over scroll positions; API-key/Alibaba extras/GitHub enterprise sheets; Alibaba duplex prompt input1; pending Anthropic, Kimi and both Codex methods; capture before and after cancel |
+| management | all catalog IDs/actions over scroll positions; API-key/Alibaba extras/GitHub enterprise sheets; Alibaba duplex prompt input1; pending Anthropic, Kimi and both Codex methods; capture before and after cancel |
 | empty | real menu-bar item press, empty quota panel, actual registration action |
 | xai-80 / xai-87.5 / xai-89.9 / xai-95 / xai-99.9 | real device auth with injected upstream approval; four independent numeric boundary rows |
 | xai-overage | credits HTTP500, real monthly fallback, monthly and on-demand120/100 ->120% |
 | zai-mixed | real key validation, four independent credits/tokens/requests windows at80/79.99/94.99/99.99% |
-| ag-remaining | real browser callback/state/token/project auth; remaining42.5 and0 with no fraction |
-| ag-weekly | same actual auth; independent weekly99% without reset, daily10% |
 | cursor-used | real key validation; used42.5 requests, no capacity or fraction |
 | opencode-12 | actual paste-key auth, raw rolling12% with separate rate-limited label; isolated stable installation metadata |
 | nekos | real key validation, five rows0/0/18.39/0/33.55%, native manual refresh |
@@ -54,7 +52,7 @@ One scenario can be repeated in a fresh process:
 ```sh
 .omo/build/TokenMeterAXDriver provider-parity \
   "$PWD/.omo/build/TokenMeterQA.app/Contents/MacOS/TokenMeter" \
-  ag-remaining "$PWD/.omo/evidence/omp-upgrade/catalog-qa/r1/ag-remaining.png"
+  cursor-used "$PWD/.omo/evidence/omp-upgrade/catalog-qa/r1/cursor-used.png"
 ```
 
 Selectors are the production `provider-action-<id>` (Cursor key method uses
@@ -71,8 +69,7 @@ Management-only auth progress is deliberately simulated and cannot establish
 provider-auth correctness. Data scenarios use actual auth entry points. Every
 usage response is raw upstream JSON parsed by the registered production adapter.
 Unknown HTTP routes fail even if the adapter tolerates an optional probe failure.
-Antigravity sends only the exact actual127.0.0.1 callback with its generated state;
-all provider HTTP is injected. Only the QA model's openURL dependency suppresses
+All provider HTTP is injected. Only the QA model's openURL dependency suppresses
 external browser opening. Opt-in live QA retains its original browser behavior.
 
 Each scenario subscribes to session readiness and AX events before acting. Native
@@ -122,6 +119,5 @@ QuotaRow display uses the same bands for every unit: 79.99% is ok, 94.99% is
 warning and 99.99% is critical.
 The compiled registration test and native AX labels assert this display
 policy; bridge tests independently assert wire severity. Neither channel is a
-production blocker or a reason to alter measurements. AG remaining-only stays42.5/0
-unknown units with no fraction/bar; Nekos uses the normal current fixture, not
-the1e308 stress case. Offline proof is not GUI color or visual proof.
+production blocker or a reason to alter measurements. Nekos uses the normal current
+fixture, not the1e308 stress case. Offline proof is not GUI color or visual proof.

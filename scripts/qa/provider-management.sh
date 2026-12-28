@@ -3,7 +3,7 @@
 #
 # Drives the hosted provider-management window of the compile-time-isolated
 # .omo/build/TokenMeterQA.app twin through the AX driver and records exactly what
-# the driver verified: 17 provider rows, every auth-method action (identifier,
+# the driver verified: every catalog provider row, every auth-method action (identifier,
 # title, enabled), open/cancel of the api-key/browser/device sheets, Alibaba
 # extra fields and duplex prompt UI, GitHub device enterprise-host field, and
 # both Codex methods. The driver enters no credential, persists nothing, and
@@ -59,11 +59,10 @@ record "BUILD: app-sha256=$APP_SHA mtime=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' 
 record "BUILD: bridge-sha256=$BRIDGE_SHA"
 
 if ! PROVIDER_COUNT="$("$BRIDGE" providers --format json \
-  | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["providers"]))')"; then
-  blocked "bundled bridge providers listing failed"
+  | python3 -c 'import json,sys; got=json.load(sys.stdin)["providers"]; expected=json.load(open(sys.argv[1]))["providers"]; assert sorted(p["id"] for p in got)==sorted(p["id"] for p in expected), (got, expected); print(len(got))' "$ROOT/Sources/TokenMeterCore/Resources/provider-capabilities.json")"; then
+  blocked "bundled bridge providers listing disagrees with provider-capabilities.json"
 fi
-[[ "$PROVIDER_COUNT" == "17" ]] || blocked "bundled bridge lists $PROVIDER_COUNT providers, expected 17"
-record "BUILD: bundled bridge lists 17 providers (registry 1.2.0)"
+record "BUILD: bundled bridge lists $PROVIDER_COUNT providers matching provider-capabilities.json (registry 1.2.0)"
 
 rm -f "$SCREENSHOT"
 if ! driver_output="$("$AX_DRIVER" provider-management "$APP" "$CAPTURE_APP" "$SCREENSHOT" 2>&1)"; then

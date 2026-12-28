@@ -23,6 +23,7 @@
  * clock/sleep seams. No OMP runtime or shared credential-store dependency.
  */
 
+import type { ProviderDefinition } from "./definition";
 import { scheduler } from "node:timers/promises";
 import { verificationUriWithUserCode } from "../auth/device";
 import { fetchGitHubCopilotUsage } from "../connectors/github-copilot";
@@ -593,3 +594,20 @@ async function fetchCopilotQuotaUsage(
 }
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
+
+export const providerDefinition: ProviderDefinition = {
+  id: "github-copilot",
+  displayName: "GitHub Copilot",
+  supportTier: "supported",
+  connectorTransport: "builtin-github-billing",
+  authMethods: ["apiKey","device"],
+  credentialKinds: ["bearer","apiKey"],
+  productKind: "billingUsage",
+  sourceKind: "documentedApi",
+  authorizationBasis: "documentedUserBilling",
+  declaredUnit: "requests",
+  declaredWindows: ["monthly"],
+  pollingPolicy: "authorizedDefault",
+  loginFields: [{"method":"device","kind":"enterpriseHost","isOptional":true,"isSecure":false,"isMultiline":false}],
+  ompDerived: true,
+};

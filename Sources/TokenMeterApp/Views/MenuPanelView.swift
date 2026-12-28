@@ -112,12 +112,6 @@ struct MenuPanelView: View {
                     .foregroundStyle(.orange)
             }
 
-            if card.showsNoStandaloneUsageAPI {
-                Text("독립 사용량 API가 없습니다.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
             if let error = card.error {
                 let errorMessage = model.errorText(error, rateLimitUntilMs: card.rateLimitUntilMs)
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
