@@ -45,6 +45,33 @@ final class QuitTests: XCTestCase {
         XCTAssertFalse(renderedParts(of: TokenMeterApp().body, as: QuitButton.self).isEmpty)
     }
 
+    func testTheWindowsAreGoneAtOnceWhileTheAppStillEndsAFetch() async throws {
+        let started = expectation(description: "fetch started")
+        let model = TokenMeterViewModel(
+            credentialStore: AppTestCredentialStore(),
+            bridge: HangingBridge(started: started, renewed: .oauth(access: "new", refresh: "new")))
+        let finished = expectation(description: "quit finished")
+        let delegate = TokenMeterAppDelegate()
+        delegate.model = model
+        delegate.finishQuitting = { _ in finished.fulfill() }
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 200, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        let login = Task { await model.register(providerId: "anthropic", method: .browser) }
+        await fulfillment(of: [started], timeout: 10)
+        XCTAssertTrue(window.isVisible)
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
+
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(model.hasOpenOperations, "the windows go first, the helpers after")
+        await fulfillment(of: [finished], timeout: 10)
+        XCTAssertFalse(model.hasOpenOperations)
+        await login.value
+    }
+
     func testQuittingEndsAFetchAndStoresTheTokenThatHadArrived() async throws {
         let credentials = AppTestCredentialStore()
         let renewed = BridgeCredential.oauth(access: "new", refresh: "new")

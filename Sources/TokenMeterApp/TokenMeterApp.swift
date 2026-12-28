@@ -157,11 +157,19 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     /// arrived is stored.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model, model.hasOpenOperations else { return .terminateNow }
+        // Ending the helpers can take seconds; the user must see at once that
+        // the app is going.
+        sender.windows.forEach { $0.orderOut(nil) }
         Task {
             await model.endOpenOperations()
-            sender.reply(toApplicationShouldTerminate: true)
+            finishQuitting(sender)
         }
         return .terminateLater
+    }
+
+    /// Replaced in tests, where the answer would end the test process.
+    var finishQuitting: @MainActor (NSApplication) -> Void = {
+        $0.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -605,10 +613,11 @@ final class TokenMeterViewModel: ObservableObject {
         )
 
         let fetchID = UUID()
+        let storeRotation: @Sendable (BridgeCredential) async -> Void = { [weak self] credential in
+            await self?.persistRefreshedCredential(credential, provider: provider, account: account)
+        }
         let fetch = Task { [bridge] in
-            await bridge.fetchUsage(request) { [weak self] credential in
-                await self?.persistRefreshedCredential(credential, provider: provider, account: account)
-            }
+            await bridge.fetchUsage(request, onRotation: storeRotation)
         }
         openFetches[fetchID] = fetch
         let response = await fetch.value
