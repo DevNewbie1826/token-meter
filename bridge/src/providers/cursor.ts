@@ -87,7 +87,7 @@
 
 import { defaultBrowserOpener, openInBrowser } from "../auth/open-browser";
 import type { BrowserOpener } from "../auth/open-browser";
-import { rethrowWithRefreshedCredential } from "../auth/refresh";
+import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
 import { generatePKCE } from "../auth/pkce";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
@@ -812,7 +812,7 @@ async function pollCursorAuth(
  * POST the exchange endpoint with the refresh token as Bearer and an empty
  * JSON body; a missing refreshToken keeps the current one.
  */
-async function rotateCursorToken(
+async function exchangeCursorToken(
   credential: OAuthCredential,
   fetcher: Fetcher,
   signal: AbortSignal,
@@ -857,6 +857,8 @@ async function rotateCursorToken(
     },
   };
 }
+
+const rotateCursorToken = durableRotation(exchangeCursorToken);
 
 /** AuthModule.refresh surface over the OMP refreshCursorToken port. */
 export async function refreshCursorCredential(

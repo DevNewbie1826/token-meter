@@ -341,3 +341,165 @@ extension BridgeClientIntegrationTests {
         }
     }
 }
+
+extension BridgeClientIntegrationTests {
+    /// The helper renews the token, then hangs and ignores the polite stop.
+    /// Many at once: the forced end must not come late.
+    func testRenewedTokenIsStoredWhenTheHelperHangsUntilItIsKilled() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let renewed = BridgeCredential.oauth(access: "new-access", refresh: "new-refresh")
+        let store = AuthFileCredentialStore(fileURL: directory.appendingPathComponent("auth.json"))
+        let started = ContinuousClock.now
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for round in 0..<20 {
+                let account = "account-\(round)"
+                let pidFile = directory.appendingPathComponent("pid-\(round)")
+                let helper = try hangingHelper(
+                    in: directory, name: "helper-\(round)", pidFile: pidFile,
+                    accountRef: account, credential: renewed
+                )
+                _ = try store.save(credential: .oauth(access: "old", refresh: "old"), for: account)
+                group.addTask {
+                    let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+                    let response = await client.fetchUsage(hangingRequest(accountRef: account)) {
+                        _ = try? store.save(credential: $0, for: account)
+                    }
+                    XCTAssertEqual(
+                        response, .failure(.credentialUpdated(renewed, underlying: .timeout)), account)
+                    XCTAssertTrue(try store.load(for: account)?.credential == renewed, account)
+                    let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8)))
+                    XCTAssertEqual(kill(pid, 0), -1, "helper still runs: \(account)")
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(20))
+    }
+
+    func testARenewedTokenOfAnotherAccountIsNotAccepted() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let helper = try hangingHelper(
+            in: directory, name: "helper", pidFile: directory.appendingPathComponent("pid"),
+            accountRef: "somebody-else", credential: .oauth(access: "foreign", refresh: "foreign")
+        )
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+
+        let response = await client.fetchUsage(hangingRequest(accountRef: "mine")) { _ in
+            XCTFail("accepted a credential of another account")
+        }
+
+        XCTAssertNil(response.refreshedCredential)
+    }
+
+    func testTheSizeLimitIsForTheAnswerWithoutTheTokenLine() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let renewed = BridgeCredential.oauth(access: "new-access", refresh: "new-refresh")
+        let output = directory.appendingPathComponent("output")
+        let helper = directory.appendingPathComponent("helper")
+        try """
+            #!/bin/sh
+            cat > /dev/null
+            exec cat '\(output.path)'
+            """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let request = UsageRequest(
+            requestId: testRequestId, operation: .fetchUsage, providerId: "fixture",
+            connectorId: "fixture", accountRef: testAccountRef, requestedAtMs: testNowMs,
+            deadlineAtMs: testNowMs + 10_000, credential: .oauth(access: "old", refresh: "old")
+        )
+        let answer = try usageErrorData(code: "noData")
+        let limit = UsageResponseDecoder.maximumResponseBytes
+
+        for (size, code) in [(limit, "noData"), (limit + 1, "invalidProtocol")] {
+            let padding = Data(repeating: 0x20, count: size - answer.count)
+            try (tokenLine(accountRef: testAccountRef, credential: renewed) + answer + padding)
+                .write(to: output)
+
+            let response = await client.fetchUsage(request)
+
+            guard case .failure(let error) = response else {
+                XCTFail("expected a failure for \(size) bytes")
+                continue
+            }
+            XCTAssertEqual(error.wireCode, code, "\(size) bytes")
+            XCTAssertTrue(error.refreshedCredential == renewed, "\(size) bytes")
+        }
+    }
+
+    /// The helper writes 512 MiB, not without end, so the test is harmless.
+    func testAHelperThatWritesFarTooMuchDoesNotFillTheMemory() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let helper = directory.appendingPathComponent("helper")
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let before = peakMemoryBytes()
+
+        // With and without a line break before the zeros.
+        for start in ["echo", ":"] {
+            try """
+                #!/bin/sh
+                cat > /dev/null
+                \(start)
+                head -c 536870912 /dev/zero
+                exec sleep 60
+                """.write(to: helper, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+            let response = await client.fetchUsage(hangingRequest(accountRef: "mine"))
+
+            guard case .failure(let error) = response else { return XCTFail("expected a failure") }
+            XCTAssertEqual(error.wireCode, "invalidProtocol", start)
+        }
+        XCTAssertLessThan(peakMemoryBytes() - before, 100 * 1024 * 1024)
+    }
+
+    private func peakMemoryBytes() -> Int {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return usage.ru_maxrss
+    }
+
+    /// The line a helper writes as soon as it renewed the token.
+    private func tokenLine(accountRef: String, credential: BridgeCredential) throws -> Data {
+        let notice: [String: Any] = [
+            "schemaVersion": "1.3.0", "requestId": testRequestId, "providerId": "fixture",
+            "connectorId": "fixture", "accountRef": accountRef, "status": "rotated",
+            "completedAtMs": testNowMs,
+            "refreshedCredential": try JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(credential)),
+        ]
+        return try JSONSerialization.data(withJSONObject: notice) + Data([0x0A])
+    }
+
+    private func hangingHelper(
+        in directory: URL, name: String, pidFile: URL,
+        accountRef: String, credential: BridgeCredential
+    ) throws -> URL {
+        let noticeFile = directory.appendingPathComponent("\(name).json")
+        try tokenLine(accountRef: accountRef, credential: credential).write(to: noticeFile)
+        let helper = directory.appendingPathComponent(name)
+        try """
+            #!/bin/sh
+            trap '' TERM
+            cat > /dev/null
+            printf '%s' $$ > '\(pidFile.path)'
+            cat '\(noticeFile.path)'
+            exec sleep 60
+            """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        return helper
+    }
+}
+
+private func hangingRequest(accountRef: String) -> UsageRequest {
+    UsageRequest(
+        requestId: testRequestId, operation: .fetchUsage, providerId: "fixture",
+        connectorId: "fixture", accountRef: accountRef, requestedAtMs: testNowMs,
+        deadlineAtMs: testNowMs + 1_000, credential: .oauth(access: "old", refresh: "old")
+    )
+}

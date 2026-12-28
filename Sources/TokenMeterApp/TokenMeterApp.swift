@@ -16,15 +16,20 @@ struct TokenMeterApp: App {
 
     var body: some Scene {
         MenuBarExtra("Token Meter", systemImage: "gauge.medium") {
-            MenuPanelView(model: model)
+            MenuPanelView(model: model, openManagement: openManagement)
                 .onAppear { model.startAutomaticRefresh() }
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            ProviderManagementView(model: model)
-                .onAppear { model.startAutomaticRefresh() }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("프로바이더 등록/관리…", action: openManagement)
+                    .keyboardShortcut(",")
+            }
         }
+    }
+
+    private func openManagement() {
+        appDelegate.managementWindow.show(model: model)
     }
 }
 
@@ -110,13 +115,14 @@ extension TokenMeterApp {
 #if TOKEN_METER_QA
 private struct KimiLiveAcceptanceHostView: View {
     @ObservedObject var model: TokenMeterViewModel
+    let openManagement: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ProviderManagementView(model: model)
             Divider()
             VStack(spacing: 0) {
-                MenuPanelView(model: model)
+                MenuPanelView(model: model, openManagement: openManagement)
                 Text(status)
                     .font(.caption.monospaced())
                     .accessibilityIdentifier("kimi-live-status")
@@ -139,17 +145,17 @@ private struct KimiLiveAcceptanceHostView: View {
 }
 #endif
 
+@MainActor
 final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
+    private(set) lazy var managementWindow = ManagementWindowPresenter()
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        managementWindow.applicationDidBecomeActive()
+    }
+
 #if TOKEN_METER_QA
-    private var qaProviderWindow: NSWindow?
     private var qaBringFrontObserver: NSObjectProtocol?
     private var qaCaptureObserver: NSObjectProtocol?
-
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        if ProcessInfo.processInfo.environment["TOKEN_METER_QA_OPEN_SETTINGS"] == "1" {
-            NSApp.setActivationPolicy(.regular)
-        }
-    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
@@ -161,44 +167,27 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
             let fixtureBridge = NekosQAHost.bridge(environment: environment)
             let model = TokenMeterApp.makeModel(scope: "settings")
             let showsLiveUsage = environment["TOKEN_METER_QA_LIVE_USAGE"] == "1"
-            let hostedRoot: AnyView
-            if fixtureBridge != nil {
-                hostedRoot = AnyView(NekosQAHost(model: model))
-            } else if showsLiveUsage {
-                hostedRoot = AnyView(KimiLiveAcceptanceHostView(model: model))
-            } else {
-                hostedRoot = AnyView(ProviderManagementView(model: model))
+            let presenter = managementWindow
+            let openManagement = { presenter.show(model: model) }
+            // Only the content differs from the shipped app; the window opens
+            // and comes to the front through the production presenter.
+            presenter.show(model: model) {
+                if fixtureBridge != nil {
+                    AnyView(NekosQAHost(model: model, openManagement: openManagement))
+                } else if showsLiveUsage {
+                    AnyView(KimiLiveAcceptanceHostView(model: model, openManagement: openManagement))
+                } else {
+                    AnyView(ProviderManagementView(model: model))
+                }
             }
-            let controller = NSHostingController(
-                rootView: hostedRoot
-            )
-            let window = NSWindow(
-                contentRect: NSRect(
-                    x: 0,
-                    y: 0,
-                    width: showsLiveUsage || fixtureBridge != nil ? 1_080 : 640,
-                    height: 760
-                ),
-                styleMask: [.titled, .closable, .resizable],
-                backing: .buffered,
-                defer: false
-            )
-            window.title = "Token Meter 설정"
-            window.sharingType = .readOnly
-            window.contentViewController = controller
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-            qaProviderWindow = window
-            NSApp.activate(ignoringOtherApps: true)
             let distributed = DistributedNotificationCenter.default()
             qaBringFrontObserver = distributed.addObserver(
                 forName: Notification.Name("dev.herdr.token-meter.qa.bring-front"),
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let window = self?.qaProviderWindow else { return }
-                window.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                guard let self else { return }
+                MainActor.assumeIsolated { self.managementWindow.returnToFront() }
                 distributed.postNotificationName(
                     Notification.Name("dev.herdr.token-meter.qa.front-ready"),
                     object: nil,
@@ -226,7 +215,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
                     let receipt = try MainActor.assumeIsolated {
                         let window = try QAWindowCapture.parentWindow(
                             windowNumber: notification.userInfo?["windowNumber"] as? Int,
-                            hosted: self?.qaProviderWindow, windows: NSApp.windows)
+                            hosted: self?.managementWindow.window as? NSWindow, windows: NSApp.windows)
                         return try QAWindowCapture.capture(parent: window, requestID: requestID,
                             state: state, path: path, target: notification.userInfo?["target"] as? String)
                     }
@@ -307,7 +296,11 @@ protocol BridgeLoginSession: Sendable {
 extension LoginSession: BridgeLoginSession {}
 
 protocol BridgeServing: Sendable {
-    func fetchUsage(_ request: UsageRequest) async -> UsageResponse
+    /// `onRotation` receives a renewed credential before the answer arrives.
+    func fetchUsage(
+        _ request: UsageRequest,
+        onRotation: @escaping @Sendable (BridgeCredential) async -> Void
+    ) async -> UsageResponse
     func login(request: LoginRequest) -> BridgeLoginSession
 }
 
@@ -353,6 +346,9 @@ final class TokenMeterViewModel: ObservableObject {
     @Published private(set) var authenticationErrors: [String: BridgeServiceError] = [:]
     @Published private(set) var refreshingProviderIDs: Set<String> = []
     @Published var managementError: String?
+    /// Called when a login that sent the user to the browser has ended, unless
+    /// the user cancelled it.
+    var onBrowserLoginEnded: (@MainActor () -> Void)?
 
     private struct RegisteredProviderAccount: Sendable {
         let accountRef: String
@@ -364,6 +360,7 @@ final class TokenMeterViewModel: ObservableObject {
         let token: UUID
         let session: BridgeLoginSession
         var cancelled = false
+        var openedBrowser = false
     }
 
     private static let requestTimeoutMs: Int64 = 30_000
@@ -560,7 +557,7 @@ final class TokenMeterViewModel: ObservableObject {
                 }
             } catch {
                 publishFailure(
-                    .dependency("Credential file load failed"),
+                    .dependency("로그인 파일을 못 읽었어요"),
                     provider: provider,
                     account: account
                 )
@@ -580,7 +577,10 @@ final class TokenMeterViewModel: ObservableObject {
             credential: credential
         )
 
-        switch await bridge.fetchUsage(request) {
+        let response = await bridge.fetchUsage(request) { [weak self] credential in
+            await self?.persistRefreshedCredential(credential, provider: provider, account: account)
+        }
+        switch response {
         case .failure(let error):
             // A rotated credential is persisted before the error is shown,
             // exactly like the success path.
@@ -764,6 +764,8 @@ final class TokenMeterViewModel: ObservableObject {
 
         guard let active = activeLogins[provider.id], active.token == token else { return nil }
         activeLogins.removeValue(forKey: provider.id)
+        // Before the first usage fetch, which may take much longer.
+        if active.openedBrowser, !active.cancelled { onBrowserLoginEnded?() }
 
         let previous = authenticationProgress[provider.id]
         switch result {
@@ -807,7 +809,10 @@ final class TokenMeterViewModel: ObservableObject {
         case .openUrl(let rawURL):
             verificationURL = rawURL
             status = "브라우저에서 로그인을 완료해 주세요."
-            if let url = URL(string: rawURL) { openURL(url) }
+            if let url = URL(string: rawURL) {
+                activeLogins[providerId]?.openedBrowser = true
+                openURL(url)
+            }
         case .code(let value, let rawURL):
             code = value
             verificationURL = rawURL
@@ -890,7 +895,13 @@ final class TokenMeterViewModel: ObservableObject {
         provider: ProviderCapability,
         account: RegisteredProviderAccount
     ) -> BridgeServiceError? {
-        guard let refreshedCredential else { return nil }
+        // An account removed while its fetch was running stays removed.
+        guard let refreshedCredential,
+              accountsByProvider[provider.id]?.accountRef == account.accountRef
+        else { return nil }
+        // The answer repeats a credential that was stored when it was renewed.
+        if let stored = try? credentialStore.load(for: account.accountRef),
+           stored.credential == refreshedCredential { return nil }
         do {
             let revision = try credentialStore.save(
                 credential: refreshedCredential,
@@ -927,11 +938,18 @@ final class TokenMeterViewModel: ObservableObject {
             guard let record = (try? store.accounts(forProvider: provider.id))?.first else {
                 continue
             }
-            let storedCredential = try? credentialStore.load(for: record.accountRef)
+            // A login file that cannot be read does not say that this account
+            // has no login: the account stays and its card shows the error.
+            let hasNoLogin: Bool
+            do {
+                hasNoLogin = try credentialStore.load(for: record.accountRef) == nil
+            } catch {
+                hasNoLogin = false
+            }
             let canRestoreWithoutCredentialFile =
                 record.credentialRevision == 0
                 && provider.credentialKinds.contains(.none)
-            guard storedCredential != nil || canRestoreWithoutCredentialFile else {
+            guard !hasNoLogin || canRestoreWithoutCredentialFile else {
                 try? store.removeAccount(
                     providerId: provider.id,
                     accountRef: record.accountRef

@@ -8,6 +8,7 @@ import TokenMeterCore
 /// auth.json, the real adapter/parser, and the real Swift decoder/projector.
 struct NekosQAHost: View {
     @ObservedObject var model: TokenMeterViewModel
+    let openManagement: () -> Void
     @State private var refreshWasActive = false
     @State private var completedRefreshes = 0
 
@@ -37,7 +38,7 @@ struct NekosQAHost: View {
             Divider()
             VStack {
                 Text("Offline provider QA - not live upstream; management progress is simulated")
-                MenuPanelView(model: model)
+                MenuPanelView(model: model, openManagement: openManagement)
                 Text(String(completedRefreshes))
                     .accessibilityIdentifier("nekos-qa-refresh-count")
             }

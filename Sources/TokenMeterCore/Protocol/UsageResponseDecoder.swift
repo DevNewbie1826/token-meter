@@ -102,6 +102,20 @@ public struct UsageResponseDecoder: Sendable {
         }
     }
 
+    /// Decodes the line the helper writes as soon as it renewed the token.
+    /// Returns nil for every other line and for a line of another request.
+    func decodeRotation(_ line: Data, for request: UsageRequest) -> BridgeCredential? {
+        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              object["status"] as? String == "rotated",
+              object["schemaVersion"] as? String == Self.protocolSchemaVersion,
+              object["requestId"] as? String == request.requestId,
+              object["providerId"] as? String == request.providerId,
+              object["connectorId"] as? String == request.connectorId,
+              object["accountRef"] as? String == request.accountRef
+        else { return nil }
+        return try? Self.decodeRefreshedCredential(object["refreshedCredential"])
+    }
+
     private static func decodeEnvelope(
         _ object: [String: Any],
         expectedRequestId: String?,
