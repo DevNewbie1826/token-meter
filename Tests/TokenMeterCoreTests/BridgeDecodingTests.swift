@@ -6,7 +6,7 @@
 //   - invalidProtocol: envelope violations (unknown fields, wrong/missing
 //     schemaVersion, correlation mismatch, size bounds)
 //   - malformedPayload: value-domain violations (unknown unit/product kind/
-//     error code, duplicate limit IDs, inconsistent amount/fraction)
+//     error code, inconsistent amount/fraction)
 //   - partialPayload: incomplete-but-well-formed reports (limit entries with
 //     no utilization representation at all, empty limit lists)
 import XCTest
@@ -350,7 +350,7 @@ final class BridgeDecodingTests: XCTestCase {
         }
     }
 
-    func testRejectsDuplicateLimitIds() throws {
+    func testDecodesDuplicateLimitIdsAsDistinctRows() throws {
         let data = try usageResponseData(limits: [
             [
                 "limitId": "fixture:primary",
@@ -365,9 +365,17 @@ final class BridgeDecodingTests: XCTestCase {
                 "fraction": 0.2,
             ],
         ])
-        expectBridgeError(.malformedPayload("duplicate limitId: fixture:primary")) {
-            _ = try UsageResponseDecoder().decode(data)
+        let response = try UsageResponseDecoder().decode(data)
+        guard case let .report(report) = response else {
+            return XCTFail("expected a report, got \(response)")
         }
+        XCTAssertEqual(report.limits.map(\.limitId), ["fixture:primary", "fixture:primary"])
+        XCTAssertEqual(report.limits.map(\.unit), [.requests, .tokens])
+        let rows = QuotaProjector().rows(for: report, nowMs: testNowMs)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.map(\.limitId), ["fixture:primary", "fixture:primary#2"])
+        XCTAssertEqual(Set(rows.map(\.limitId)).count, 2)
+        XCTAssertEqual(rows.map(\.fraction), [0.1, 0.2])
     }
 
     func testRejectsInconsistentFractionAgainstUsedLimit() throws {
@@ -817,6 +825,99 @@ extension BridgeDecodingTests {
                 expectingConnectorId: index == 1 ? "unrelated" : nil,
                 expectingAccountRef: index == 2 ? "unrelated" : nil
             ) }, code: "invalidProtocol", secrets: rotation.redactionSecrets, scenario: "independent-\(index)")
+        }
+    }
+}
+
+extension BridgeDecodingTests {
+    func testDecodesWindowSecondsPeriodValueIntoLimitsAndRows() throws {
+        let data = try rawUsageResponseData(windows: [
+            ["id": "5h", "unit": "percent", "resolvedFraction": 0.2, "severity": "ok", "windowSeconds": 18_000],
+            ["id": "7d", "unit": "percent", "resolvedFraction": 0.3, "severity": "ok", "windowSeconds": 604_800],
+            ["id": "monthly", "unit": "percent", "resolvedFraction": 0.4, "severity": "ok", "windowSeconds": 2_592_000],
+        ])
+        guard case let .report(report) = try UsageResponseDecoder().decode(data, expectingRequestId: testRequestId) else {
+            return XCTFail("expected a report")
+        }
+        XCTAssertEqual(report.limits.map(\.windowSeconds), [18_000, 604_800, 2_592_000])
+        let rows = QuotaProjector().rows(for: report, nowMs: testNowMs)
+        XCTAssertEqual(rows.map(\.windowSeconds), [18_000, 604_800, 2_592_000])
+    }
+
+    func testRejectsNonPositiveWindowSeconds() throws {
+        for invalid in [0, -60] {
+            let data = try rawUsageResponseData(windows: [[
+                "id": "bad", "unit": "percent", "resolvedFraction": 0.2, "severity": "ok",
+                "windowSeconds": invalid,
+            ]])
+            expectBridgeError(.malformedPayload("invalid windowSeconds")) {
+                _ = try UsageResponseDecoder().decode(data)
+            }
+        }
+    }
+
+    func testAcceptsFractionalResetTimeSafely() throws {
+        let base = Double(testNowMs + 2_700_000)
+        for (offset, expected) in [(0.4, testNowMs + 2_700_000), (0.6, testNowMs + 2_700_001)] {
+            let data = try rawUsageResponseData(windows: [[
+                "id": "a", "unit": "requests", "resolvedFraction": 0.4, "severity": "ok",
+                "resetsAtMs": base + offset,
+            ]])
+            guard case let .report(report) = try UsageResponseDecoder().decode(data, expectingRequestId: testRequestId) else {
+                return XCTFail("expected a report for fractional reset offset \(offset)")
+            }
+            XCTAssertEqual(report.limits.first?.resetsAtMs, expected)
+            XCTAssertEqual(
+                QuotaProjector().rows(for: report, nowMs: testNowMs).first?.resetsInMs,
+                expected - testNowMs
+            )
+        }
+        let unsafe = try rawUsageResponseData(windows: [[
+            "id": "a", "unit": "requests", "resolvedFraction": 0.4, "severity": "ok",
+            "resetsAtMs": 1e30,
+        ]])
+        expectBridgeError(.malformedPayload("invalid resetsAtMs")) {
+            _ = try UsageResponseDecoder().decode(unsafe)
+        }
+    }
+
+    func testSkipsMalformedRowAndKeepsHealthyRows() throws {
+        let data = try rawUsageResponseData(windows: [
+            ["id": "bad-unit", "unit": "gallons", "resolvedFraction": 0.2, "severity": "ok"],
+            ["id": "healthy", "unit": "requests", "resolvedFraction": 0.25, "severity": "ok", "windowSeconds": 18_000],
+            ["id": "bad-limit", "unit": "requests", "used": 1, "limit": 0, "severity": "unknown"],
+            ["id": "healthy-2", "unit": "percent", "resolvedFraction": 0.5, "severity": "ok"],
+        ])
+        guard case let .report(report) = try UsageResponseDecoder().decode(data, expectingRequestId: testRequestId) else {
+            return XCTFail("expected a report with healthy rows")
+        }
+        XCTAssertEqual(report.limits.map(\.limitId), ["healthy", "healthy-2"])
+        XCTAssertEqual(report.limits.map(\.utilization.fraction), [0.25, 0.5])
+        XCTAssertEqual(report.limits.first?.windowSeconds, 18_000)
+    }
+
+    func testAllMalformedRowsStillThrowTypedError() throws {
+        let data = try rawUsageResponseData(windows: [
+            ["id": "bad-unit", "unit": "gallons", "resolvedFraction": 0.2, "severity": "ok"],
+            ["id": "bad-limit", "unit": "requests", "used": 1, "limit": 0, "severity": "unknown"],
+        ])
+        expectBridgeError(.malformedPayload("unknown unit: gallons")) {
+            _ = try UsageResponseDecoder().decode(data)
+        }
+    }
+
+    func testHealthyReportStillRefusesWrongProviderAccountOrRequestId() throws {
+        let data = try rawUsageResponseData(windows: [[
+            "id": "healthy", "unit": "percent", "resolvedFraction": 0.25, "severity": "ok",
+        ]])
+        expectBridgeError(.invalidProtocol("requestId mismatch")) {
+            _ = try UsageResponseDecoder().decode(data, expectingRequestId: "unrelated")
+        }
+        expectBridgeError(.invalidProtocol("usage response correlation mismatch")) {
+            _ = try UsageResponseDecoder().decode(data, expectingProviderId: "unrelated")
+        }
+        expectBridgeError(.invalidProtocol("usage response correlation mismatch")) {
+            _ = try UsageResponseDecoder().decode(data, expectingAccountRef: "unrelated")
         }
     }
 }
