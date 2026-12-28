@@ -173,8 +173,6 @@ struct QuotaRowView: View {
             "결제 기간 사용량"
         case .organizationUsage:
             "조직 사용량"
-        case .localActivity:
-            "로컬 활동"
         }
     }
 

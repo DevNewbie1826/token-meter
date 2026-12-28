@@ -253,10 +253,6 @@ struct ProviderQuotaCard: Identifiable {
 
     var id: String { "\(provider.id):\(accountRef)" }
 
-    var showsNoStandaloneUsageAPI: Bool {
-        hasUsageReport && rows.isEmpty && provider.sourceKind == .noQuotaApi
-    }
-
     init(
         provider: ProviderCapability,
         accountRef: String,
@@ -549,11 +545,6 @@ final class TokenMeterViewModel: ObservableObject {
             do {
                 if let loaded = try credentialStore.load(for: account.accountRef) {
                     credential = loaded.credential
-                } else if provider.registrationCapability.allowsBlankAPIKey {
-                    // Capability-derived local no-auth, mirroring the bridge's
-                    // credential-free local rule: no stored secret is the
-                    // honest `{none}` state for the local transports.
-                    credential = .none
                 } else {
                     publishFailure(.missingCredential, provider: provider, account: account)
                     return
@@ -949,10 +940,7 @@ final class TokenMeterViewModel: ObservableObject {
             } catch {
                 hasNoLogin = false
             }
-            let canRestoreWithoutCredentialFile =
-                record.credentialRevision == 0
-                && provider.credentialKinds.contains(.none)
-            guard !hasNoLogin || canRestoreWithoutCredentialFile else {
+            guard !hasNoLogin else {
                 try? store.removeAccount(
                     providerId: provider.id,
                     accountRef: record.accountRef

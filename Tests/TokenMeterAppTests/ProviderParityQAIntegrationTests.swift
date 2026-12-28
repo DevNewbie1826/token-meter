@@ -31,8 +31,6 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
             ("xai-99.9", "xai-oauth", .device, Array(repeating: 99.9 / 100, count: 4)),
             ("xai-overage", "xai-oauth", .device, [1.2, 1.2]),
             ("zai-mixed", "zai", .apiKey, [0.8, 0.7999, 0.9499, 0.9999]),
-            ("ag-remaining", "google-antigravity", .browser, [nil, nil]),
-            ("ag-weekly", "google-antigravity", .browser, [0.99, 1 - 0.9]),
             ("cursor-used", "cursor", .apiKey, [nil]),
             ("opencode-12", "opencode-go", .apiKey, [0.12, 0.2, 0.3]),
             ("nekos", "nekos", .apiKey, [0, 0, 18.39 / 100, 0, 33.55 / 100]),
@@ -79,11 +77,6 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
                 XCTAssertNotNil(try reopened.load(for: accountRef))
             }
             XCTAssertEqual(try accounts.accounts(forProvider: provider).count, 1)
-            if scenario == "ag-remaining" {
-                XCTAssertEqual(card.rows.map(\.unit), [.unknown, .unknown])
-                XCTAssertEqual(card.rows.map(\.remaining), [42.5, 0])
-                XCTAssertTrue(card.rows.allSatisfy { $0.severity == .unknown && !$0.showsProgressBar })
-            }
             if scenario == "zai-mixed" {
                 // Wire bands 0.8/0.95/1 and C9 unit-independent row severity.
                 XCTAssertEqual(card.rows.map(\.severity), [.warning, .ok, .warning, .critical])
@@ -96,7 +89,6 @@ final class ProviderParityQAIntegrationTests: XCTestCase {
                 XCTAssertEqual(card.rows.map(\.used), [120, 120])
                 XCTAssertEqual(card.rows.map(\.limit), [100, 100])
             }
-            if scenario == "ag-weekly" { XCTAssertNil(card.rows.first?.resetsInMs) }
             // No credential override: second subprocess must load auth.json.
             await model.refresh(providerId: provider)
             XCTAssertNil(model.card(for: provider)?.error, scenario)

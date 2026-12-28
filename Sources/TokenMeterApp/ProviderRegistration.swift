@@ -22,7 +22,6 @@ enum ProviderRegistrationMethod: Equatable, Sendable, Identifiable {
 
 struct ProviderRegistrationCapability: Equatable, Sendable {
     let methods: [ProviderRegistrationMethod]
-    let allowsBlankAPIKey: Bool
 }
 
 // MARK: - Provider-specific login input fields
@@ -57,7 +56,7 @@ enum ProviderLoginFieldPolicy {
             var fields = [
                 ProviderLoginField(
                     kind: .apiKey,
-                    isOptional: provider.registrationCapability.allowsBlankAPIKey,
+                    isOptional: false,
                     isSecure: true,
                     isMultiline: false
                 ),
@@ -89,9 +88,8 @@ enum ProviderLoginFieldPolicy {
     ///
     /// Every present input must be a non-empty string on the wire
     /// (`field "inputs.<k>" must be a non-empty string`), so blank values
-    /// are omitted. For the local transports an omitted key is exactly the
-    /// honest no-auth request; for Alibaba an omitted cookie prompts the
-    /// duplex flow, where an empty response is the explicit skip.
+    /// are omitted. For Alibaba an omitted cookie prompts the duplex flow,
+    /// where an empty response is the explicit skip.
     static func loginInputs(from values: [ProviderLoginFieldKind: String]) -> LoginInputs {
         func trimmedNonEmpty(_ kind: ProviderLoginFieldKind) -> String? {
             guard let raw = values[kind] else { return nil }
@@ -124,13 +122,7 @@ extension ProviderCapability {
                     guard !credentialKinds.isEmpty else { return nil }
                     return .device
                 }
-            },
-            // The local Ollama transport is the sole manifest entry whose
-            // blank API-key input means local no-auth. This predicate uses
-            // capability fields rather than a registration-mode switch.
-            allowsBlankAPIKey: connectorTransport == .builtin("ollama")
-                && authorizationBasis == .deviceNone
-                && productKind == .localActivity
+            }
         )
     }
 
@@ -147,14 +139,12 @@ extension ProviderCapability {
     }
 
     /// A credential is acceptable when its kind is declared by the
-    /// manifest. The `none` credential is accepted only for the
-    /// credential-free local transport, mirroring the bridge's rule.
-    /// OAuth-family methods (browser/device) mint `oauth` credentials by
-    /// construction of the OMP flows — including GitHub's device flow,
+    /// manifest. OAuth-family methods (browser/device) mint `oauth` credentials
+    /// by construction of the OMP flows — including GitHub's device flow,
     /// whose usage-oriented registry list carries only the static arms.
     func accepts(_ credential: BridgeCredential, for method: AuthMethod? = nil) -> Bool {
         if credential == .none {
-            return registrationCapability.allowsBlankAPIKey
+            return false
         }
         if credentialKinds.contains(credential.kind) {
             return true

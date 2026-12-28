@@ -234,32 +234,6 @@ final class UsageRefreshBehaviorTests: XCTestCase {
         XCTAssertEqual(row.showsProgressBar, false)
     }
 
-    // MARK: - noQuota honest empty state
-
-    func testOllamaCloudEmptyReportRendersHonestNoteWithoutError() async throws {
-        let bridge = AppTestBridge()
-        bridge.stubLoginOutcome { request in
-            .success(LoginSuccess(
-                providerId: request.providerId,
-                completedAtMs: 25,
-                credential: .staticCredential(kind: .apiKey, secret: "bridge-minted-ollama-cloud")
-            ))
-        }
-        bridge.usageHandler = { request in .report(testReport(for: request)) }
-        let model = makeModel(bridge: bridge)
-
-        await model.register(
-            providerId: "ollama-cloud",
-            method: .apiKey,
-            inputs: LoginInputs(apiKey: "ollama-cloud-key")
-        )
-
-        let card = try XCTUnwrap(model.card(for: "ollama-cloud"))
-        XCTAssertEqual(card.rows, [])
-        XCTAssertEqual(card.error, nil, "the honest empty report is not an error")
-        XCTAssertEqual(card.showsNoStandaloneUsageAPI, true)
-    }
-
     // MARK: - Authorized default auto-refresh
 
     func testNotPolledProviderRestoresWithAutomaticRefresh() async throws {

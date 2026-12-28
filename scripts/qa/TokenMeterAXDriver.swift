@@ -7,8 +7,8 @@ import Foundation
 // Scenarios:
 //   provider-management <app> <capture-app> <png>
 //     Launches the final app with the hosted provider-management window and,
-//     through real AX actions only, verifies the CURRENT UI: all 17 provider
-//     rows, every auth-method action button (identifier, title, enabled),
+//     through real AX actions only, verifies the CURRENT UI: every catalog
+//     provider row, every auth-method action button (identifier, title, enabled),
 //     open/cancel of the API-key, browser and device sheets, the Alibaba
 //     extra fields plus duplex prompt UI, GitHub's device enterprise-host
 //     field, and both Codex methods. No credential value is ever entered,
@@ -454,7 +454,7 @@ func removeLiveKimiRegistration(application: AXUIElement) throws {
     print("CLEANUP: provider=kimi-code keychain+metadata=removed")
 }
 
-// MARK: - Expected catalog (locked registry 1.2.0, 17 providers)
+// MARK: - Expected catalog (locked registry 1.2.0, every catalog provider)
 
 struct ExpectedProvider {
     let id: String
@@ -631,20 +631,20 @@ func scanRows(into evidence: inout RowEvidence, application: AXUIElement) {
 @MainActor
 func gatherRowEvidence(_ application: AXUIElement) throws -> (RowEvidence, ListScrollController) {
     var evidence = RowEvidence()
+    let expectedIds = Set(expectedProviders.flatMap(\.actionIdentifiers))
     // Settle pass: rows materialize asynchronously right after launch.
     let settleDeadline = Date().addingTimeInterval(4)
     var previousCounts = (0, 0)
     while Date() < settleDeadline {
         scanRows(into: &evidence, application: application)
         let counts = (evidence.allActionIds.count, evidence.idCaptions.count)
-        if counts == previousCounts, counts.0 >= 17 { break }
+        if counts == previousCounts, counts.0 >= expectedIds.count { break }
         previousCounts = counts
         CFRunLoopRunInMode(.defaultMode, 0.3, true)
     }
     let controller = try ListScrollController(application: application)
-    let expectedIds = Set(expectedProviders.flatMap(\.actionIdentifiers))
     if evidence.allActionIds != expectedIds {
-        print("NOTICE: list virtualizes rows; sweeping with real scroll events to enumerate all 17")
+        print("NOTICE: list virtualizes rows; sweeping with real scroll events to enumerate all \(expectedIds.count)")
         var stagnantBatches = 0
         for _ in 0..<40 {
             let before = evidence.allActionIds.count
@@ -680,14 +680,14 @@ func exerciseProviderManagement(_ application: AXUIElement) throws {
         throw DriverFailure.missingElement("provider-management-window")
     }
     let headerElements = collect(from: application)
-    for expected in ["프로바이더 관리", "OMP usage registry에서 동기화한 17개 프로바이더입니다", "모델 목록은 가져오지 않습니다"] {
+    for expected in ["프로바이더 관리", "카탈로그에 등록된 \(expectedProviders.count)개 프로바이더입니다", "모델 목록은 가져오지 않습니다"] {
         guard contains(expected, in: headerElements) else {
             throw DriverFailure.missingElement(expected)
         }
     }
     print("WINDOW: provider-management-window present; header copy verified")
 
-    // 2. All 17 rows, every auth-method action, titles, enabled state.
+    // 2. All catalog rows, every auth-method action, titles, enabled state.
     let (evidence, list) = try gatherRowEvidence(application)
     let expectedActionIds = Set(expectedProviders.flatMap(\.actionIdentifiers))
     for provider in expectedProviders {
@@ -728,7 +728,7 @@ func exerciseProviderManagement(_ application: AXUIElement) throws {
             "sheets/registrations leaked into the row list: \(registeredArtifacts)"
         )
     }
-    print("ROWS: present=17 unique=17 expected=17; action-identifiers expected=\(expectedActionIds.count) unexpected=0 disabled=0")
+    print("ROWS: present=\(evidence.idCaptions.count) unique=\(evidence.idCaptions.count) expected=\(expectedProviders.count); action-identifiers expected=\(expectedActionIds.count) unexpected=0 disabled=0")
 
     // 3. Plain API-key sheet: fields visible, closed without saving.
     try list.ensureRowRealized("provider-action-opencode-go")
@@ -866,7 +866,7 @@ func exerciseProviderManagement(_ application: AXUIElement) throws {
     try openOAuthSheetAndCancel(application, list: list, providerID: "openai-codex", method: "browser")
     try openOAuthSheetAndCancel(application, list: list, providerID: "openai-codex", method: "device")
 
-    print("PASS: 17 rows enumerated; \(expectedActionIds.count) auth-method actions verified (identifier, title, enabled)")
+    print("PASS: \(expectedProviders.count) rows enumerated; \(expectedActionIds.count) auth-method actions verified (identifier, title, enabled)")
     print("PASS: api-key/browser/device sheets open and cancel; alibaba extra fields + duplex prompts; codex browser+device; github device enterprise-host field")
     print("PASS: no credential value was entered or persisted; device codes and verification URLs were never printed")
 }

@@ -238,45 +238,6 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertTrue(model.isRegistered("github-copilot"))
     }
 
-    // MARK: - Ollama blank key
-
-    func testOllamaBlankKeyIsOmittedOnTheWireAndStoresBridgeReturnedNoneCredential() async throws {
-        let credentials = AppTestCredentialStore()
-        let bridge = AppTestBridge()
-        bridge.stubLoginOutcome { request in
-            .success(LoginSuccess(
-                providerId: request.providerId,
-                completedAtMs: 16,
-                credential: BridgeCredential.none,
-                accountLabel: "Local (no key)"
-            ))
-        }
-        bridge.usageHandler = { request in .report(testReport(for: request)) }
-        let model = makeModel(credentials: credentials, bridge: bridge)
-
-        // A blank key must be omitted: the wire rejects present-but-empty
-        // inputs, and the helper answers the omitted key with the honest
-        // `{none}` credential.
-        await model.register(
-            providerId: "ollama",
-            method: .apiKey,
-            inputs: ProviderLoginFieldPolicy.loginInputs(from: [.apiKey: "  "])
-        )
-
-        XCTAssertEqual(bridge.loginRequests.map(\.method), [.apiKey])
-        XCTAssertNil(bridge.loginRequests.first?.inputs?.apiKey, "blank key is omitted on the wire")
-        XCTAssertTrue(model.isRegistered("ollama"))
-        XCTAssertEqual(model.card(for: "ollama")?.accountName, "Local (no key)")
-
-        let accountRef = try XCTUnwrap(model.accountRef(for: "ollama"))
-        XCTAssertNil(credentials.stored(for: accountRef), "none credential is not persisted as a secret")
-
-        XCTAssertEqual(bridge.usageRequests.count, 1)
-        XCTAssertEqual(bridge.usageRequests.first?.credential, BridgeCredential.none, "refresh uses the honest none credential")
-        XCTAssertNil(model.card(for: "ollama")?.error, "empty noQuota report is not an error")
-        XCTAssertEqual(model.card(for: "ollama")?.showsNoStandaloneUsageAPI, true)
-    }
-
     // MARK: - Bridge validation
 
     func testBridgeAPIKeyValidationFailureSurfacesTypedErrorAndPersistsNothing() async throws {
@@ -644,24 +605,59 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         )
     }
 
-    func testCredentialFreeOllamaMetadataRestoresWithoutCredentialFileEntry() throws {
+    func testRemovedProviderStoredAccountAndLoginStayUntouchedAndShowNoCard() throws {
+        // An account of a provider removed from the catalog may already be on
+        // disk. Starting the app must not fail, must show no card for it, and
+        // must leave both its record and its login byte-identical so an older
+        // version still finds them.
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let metadata = try ProviderManagementStore(storageDirectory: directory)
-        try metadata.upsert(account: AccountRecord(
-            providerId: "ollama",
-            accountRef: "ollama:local",
-            displayName: "Local Ollama",
-            credentialRevision: 0
-        ))
-
-        let restored = makeModel(
-            credentials: AppTestCredentialStore(),
-            bridge: AppTestBridge(),
-            metadata: metadata
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let metadata = try ProviderManagementStore(storageDirectory: records)
+        let record = AccountRecord(
+            providerId: "ollama-cloud",
+            accountRef: "removed-provider:old-account",
+            displayName: "Old Ollama Cloud",
+            credentialRevision: 2
         )
+        let localRecord = AccountRecord(
+            providerId: "ollama",
+            accountRef: "removed-provider:local",
+            displayName: "Local",
+            credentialRevision: 0
+        )
+        try metadata.upsert(account: record)
+        try metadata.upsert(account: localRecord)
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        let oldCredential = BridgeCredential.staticCredential(kind: .apiKey, secret: "invented-old-login")
+        _ = try credentials.save(credential: oldCredential, for: record.accountRef)
+        let recordFile = records.appendingPathComponent("ollama-cloud.json")
+        let localRecordFile = records.appendingPathComponent("ollama.json")
+        let recordBytes = try Data(contentsOf: recordFile)
+        let localRecordBytes = try Data(contentsOf: localRecordFile)
+        let loginBytes = try Data(contentsOf: loginFile)
+        let bridge = AppTestBridge()
 
-        XCTAssertTrue(restored.isRegistered("ollama"))
-        XCTAssertEqual(restored.accountRef(for: "ollama"), "ollama:local")
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata)
+
+        XCTAssertNil(model.card(for: "ollama-cloud"))
+        XCTAssertNil(model.card(for: "ollama"))
+        XCTAssertFalse(model.isRegistered("ollama-cloud"))
+        XCTAssertFalse(model.isRegistered("ollama"))
+        XCTAssertTrue(model.cards.isEmpty)
+        XCTAssertTrue(bridge.usageRequests.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: recordFile), recordBytes)
+        XCTAssertEqual(try Data(contentsOf: localRecordFile), localRecordBytes)
+        XCTAssertEqual(try Data(contentsOf: loginFile), loginBytes)
+        XCTAssertEqual(
+            try ProviderManagementStore(storageDirectory: records).accounts(forProvider: "ollama-cloud"),
+            [record]
+        )
+        XCTAssertEqual(
+            try ProviderManagementStore(storageDirectory: records).accounts(forProvider: "ollama"),
+            [localRecord]
+        )
+        XCTAssertEqual(try credentials.load(for: record.accountRef)?.credential, oldCredential)
     }
 }

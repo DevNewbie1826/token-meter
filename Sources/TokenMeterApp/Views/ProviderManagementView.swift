@@ -101,13 +101,8 @@ private struct ProviderManageSheet: View {
             if let card = model.card(for: provider.id) {
                 Text(card.accountName)
                     .foregroundStyle(.secondary)
-                if card.showsNoStandaloneUsageAPI {
-                    Text("독립 사용량 API가 없습니다.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("등록된 자격 증명으로 사용량을 조회합니다.")
-                        .foregroundStyle(.secondary)
-                }
+                Text("등록된 자격 증명으로 사용량을 조회합니다.")
+                    .foregroundStyle(.secondary)
             }
 
             HStack {

@@ -55,14 +55,7 @@ final class ProviderLoginFieldPolicyTests: XCTestCase {
         XCTAssertEqual(apiKeyFields.map(\.kind), [.apiKey])
     }
 
-    // MARK: Ollama blank key
-
-    func testOllamaAPIKeyFieldIsOptionalWhileOtherKeyProvidersRequireIt() throws {
-        let ollama = try provider("ollama")
-        let ollamaFields = ProviderLoginFieldPolicy.fields(for: ollama, method: .apiKey)
-        XCTAssertEqual(ollamaFields.map(\.kind), [.apiKey])
-        XCTAssertTrue(ollamaFields[0].isOptional, "Ollama allows a blank key for local no-auth")
-
+    func testAPIKeyFieldIsRequiredForKeyProviders() throws {
         let minimax = try provider("minimax-code")
         let minimaxFields = ProviderLoginFieldPolicy.fields(for: minimax, method: .apiKey)
         XCTAssertEqual(minimaxFields.map(\.kind), [.apiKey])
@@ -72,7 +65,7 @@ final class ProviderLoginFieldPolicyTests: XCTestCase {
     // MARK: OAuth-only providers collect nothing upfront
 
     func testBrowserAndDeviceOnlyProvidersCollectNoUpfrontFields() throws {
-        for id in ["anthropic", "google-antigravity", "google-gemini-cli"] {
+        for id in ["anthropic"] {
             let capability = try provider(id)
             XCTAssertTrue(
                 ProviderLoginFieldPolicy.fields(for: capability, method: .browser).isEmpty,
@@ -109,7 +102,7 @@ final class ProviderLoginFieldPolicyTests: XCTestCase {
             .apiBaseUrl: "   ",
             .enterpriseHost: "",
         ])
-        XCTAssertNil(inputs.apiKey, "blank key is omitted; the helper answers local no-auth or prompts")
+        XCTAssertNil(inputs.apiKey, "blank key is omitted because the wire requires non-empty inputs")
         XCTAssertNil(inputs.cookieHeader, "blank cookie is omitted; an empty duplex response is the explicit skip")
         XCTAssertNil(inputs.apiBaseUrl)
         XCTAssertNil(inputs.enterpriseHost)

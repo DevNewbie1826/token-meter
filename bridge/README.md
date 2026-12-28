@@ -1,6 +1,6 @@
 # Provider catalog synchronization
 
-Token Meter ships **17 reviewed implementations**: 16 OMP-derived adapters plus
+Token Meter ships **13 reviewed implementations**: 12 OMP-derived adapters plus
 app-owned Nekos. Source discovery is pinned to OMP
 `d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch. The scanner reads
 TypeScript source and Git metadata only; it never imports or executes OMP.
@@ -21,7 +21,7 @@ The explicit copy is separate: sync never silently updates the Core resource.
 
 | Output | Purpose | Version |
 | --- | --- | --- |
-| `generated/provider-capabilities.json` (default) | Strict shipped capabilities, exactly 17 implementations | Registry 1.2.0 |
+| `generated/provider-capabilities.json` (default) | Strict shipped capabilities, every reviewed implementation | Registry 1.2.0 |
 | `generated/provider-discovery.json` (`--discovery`) | Pending source discoveries, not shipped or registered | Discovery 1.0.0 |
 
 Pending discovery currently contains `cline-pass`, `devin`, and `muse-code`.
@@ -42,7 +42,6 @@ unspecified. Actual usage windows retain independent units and amounts:
 
 - Anthropic: percent quotas and USD monthly extra usage.
 - Cursor: USD, requests, or percent, including used-only amounts.
-- Antigravity: percent or remaining-only amounts with unknown unit.
 - Synthetic: request and USD windows.
 - Z.ai: token, request, and genuine credit windows.
 

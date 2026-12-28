@@ -122,7 +122,6 @@ public enum AuthorizationBasis: String, Codable, Equatable, Sendable, CaseIterab
     case subscriptionOAuth
     case apiKey
     case browserSession
-    case deviceNone
     case unreviewed
 }
 
@@ -144,7 +143,6 @@ public enum RegistryProductKind: String, Codable, Equatable, Sendable, CaseItera
     case quota
     case billingUsage
     case organizationUsage
-    case localActivity
     case unreviewed
 }
 
@@ -154,7 +152,6 @@ public enum RegistrySourceKind: String, Codable, Equatable, Sendable, CaseIterab
     case firstPartyApi
     case privateApi
     case browserSession
-    case noQuotaApi
     case unreviewed
 }
 
@@ -357,13 +354,9 @@ public extension ProviderCatalog {
         "anthropic": "Anthropic",
         "cursor": "Cursor",
         "github-copilot": "GitHub Copilot",
-        "google-antigravity": "Google Antigravity",
-        "google-gemini-cli": "Google Gemini CLI",
         "kimi-code": "Kimi Code",
         "minimax-code": "MiniMax Code",
         "nekos": "Nekos Claude",
-        "ollama": "Ollama",
-        "ollama-cloud": "Ollama Cloud",
         "openai-codex": "OpenAI Codex",
         "opencode-go": "OpenCode Go",
         "synthetic": "Synthetic",

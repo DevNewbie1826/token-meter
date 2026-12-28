@@ -525,8 +525,8 @@ final class BridgeDecodingTests: XCTestCase {
         let request = UsageRequest(
             requestId: testRequestId,
             operation: .fetchUsage,
-            providerId: "ollama",
-            connectorId: "ollama",
+            providerId: "fixture",
+            connectorId: "fixture",
             accountRef: testAccountRef,
             requestedAtMs: testNowMs,
             deadlineAtMs: testNowMs + 10_000,

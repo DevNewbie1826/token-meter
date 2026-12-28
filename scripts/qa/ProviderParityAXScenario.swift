@@ -212,8 +212,8 @@ private final class ParityDriver {
         }
         print("COVERAGE: collected=\(evidence.allActionIds.sorted()) expected=\(expected.sorted())")
         print("COVERAGE: missing=\(expected.subtracting(evidence.allActionIds).sorted()) unexpected=\(evidence.allActionIds.subtracting(expected).sorted()) disabled=\(evidence.disabledButtons.sorted())")
-        guard expectedProviders.count == 17, evidence.allActionIds == expected,
-              evidence.disabledButtons.isEmpty else { throw DriverFailure.unexpectedState("canonical17 action coverage") }
+        guard evidence.allActionIds == expected,
+              evidence.disabledButtons.isEmpty else { throw DriverFailure.unexpectedState("canonical action coverage") }
         for provider in expectedProviders {
             guard evidence.idCaptions.contains(provider.id) else { throw DriverFailure.missingElement(provider.id) }
             for (index, method) in provider.methods.enumerated() {
@@ -222,7 +222,7 @@ private final class ParityDriver {
                 print("ACTION: \(id) enabled=true method=\(method)")
             }
         }
-        print("AX-PASS: canonical17 providers, all declared actions observed in AXRows")
+        print("AX-PASS: all catalog providers, all declared actions observed in AXRows")
         // Discovery is complete. Scrolling now proves visual coverage only.
         for (position, provider) in expectedProviders.enumerated() {
             let rows = attribute(kAXRowsAttribute, of: outline) as? [AXUIElement] ?? []
@@ -411,11 +411,10 @@ private final class ParityDriver {
     func data(_ scenario: String) async throws {
         let id: String
         if scenario.hasPrefix("xai-") { id = "xai-oauth" }
-        else if scenario.hasPrefix("ag-") { id = "google-antigravity" }
         else { id = ["zai-mixed": "zai", "cursor-used": "cursor", "opencode-12": "opencode-go", "nekos": "nekos"][scenario]! }
         let action = "provider-action-\(id)" + (id == "cursor" ? "-apiKey" : "")
         try seek(action)
-        let keyMethod = !scenario.hasPrefix("xai-") && !scenario.hasPrefix("ag-")
+        let keyMethod = !scenario.hasPrefix("xai-")
         if keyMethod {
             try press(action) { element(withIdentifier: "provider-field-\(id)-apiKey", in: $0) != nil }
             try setValue(UUID().uuidString, on: requireElement("provider-field-\(id)-apiKey", in: app), action: "enter fixture-only key")

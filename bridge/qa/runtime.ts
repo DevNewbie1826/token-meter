@@ -1,7 +1,7 @@
 import "../src/providers/index";
 import { join } from "node:path";
 import { lookupAuth, lookupConnector } from "../src/dispatch";
-import type { AuthModule, AuthEvents, Fetcher } from "../src/dispatch";
+import type { AuthModule, Fetcher } from "../src/dispatch";
 import { BridgeError } from "../src/protocol";
 import type { BridgeRequest } from "../src/protocol";
 import { loginXaiOauth } from "../src/providers/xai-oauth";
