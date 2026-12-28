@@ -110,28 +110,6 @@ describe("duplex login session", () => {
     expect(envelope.error.message).toBe("failed with [redacted] and [redacted]");
   });
 
-  test("normalizes credential-free local Ollama login to the none union arm", async () => {
-    const lines = new ControlledLines();
-    const output: string[] = [];
-    lines.push(JSON.stringify(liveLoginRequest("ollama")));
-
-    const exitCode = await runLoginSession({
-      readLine: () => lines.readLine(),
-      writeOutput: line => output.push(line),
-      writeEvent: () => {},
-      closeInput: () => lines.close(),
-    });
-
-    expect(exitCode).toBe(0);
-    expect(JSON.parse(output[0] ?? "{}")).toMatchObject({
-      schemaVersion: PROTOCOL_VERSION,
-      providerId: "ollama",
-      status: "ok",
-      credential: { kind: "none" },
-      accountLabel: "Local (no key)",
-    });
-  });
-
   test("routes a prompt response by request id and returns the final credential", async () => {
     const providerId = "duplex-roundtrip-test";
     registerAuth({

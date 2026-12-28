@@ -29,12 +29,8 @@ export const OMP_PROVIDER_IDS = [
   "anthropic",
   "cursor",
   "github-copilot",
-  "google-antigravity",
-  "google-gemini-cli",
   "kimi-code",
   "minimax-code",
-  "ollama",
-  "ollama-cloud",
   "openai-codex",
   "opencode-go",
   "synthetic",
@@ -55,13 +51,9 @@ export const CONNECTOR_TRANSPORTS = [
   "builtin-alibaba-token-plan",
   "builtin-anthropic",
   "builtin-cursor",
-  "builtin-google-antigravity",
-  "builtin-google-gemini-cli",
   "builtin-kimi-code",
   "builtin-minimax-code",
   "builtin-nekos",
-  "builtin-ollama",
-  "builtin-ollama-cloud",
   "builtin-openai-codex",
   "builtin-opencode-go",
   "builtin-synthetic",
@@ -75,7 +67,7 @@ export type ConnectorTransport = (typeof CONNECTOR_TRANSPORTS)[number];
 export const REGISTRY_AUTH_METHODS = ["apiKey", "browser", "device"] as const;
 export type RegistryAuthMethod = (typeof REGISTRY_AUTH_METHODS)[number];
 
-export const REGISTRY_CREDENTIAL_KINDS = ["none", "bearer", "apiKey", "oauth"] as const;
+export const REGISTRY_CREDENTIAL_KINDS = ["bearer", "apiKey", "oauth"] as const;
 export type RegistryCredentialKind = (typeof REGISTRY_CREDENTIAL_KINDS)[number];
 
 export type RegistryProductKind = ProductKind | "unreviewed";
@@ -86,7 +78,6 @@ export const AUTHORIZATION_BASES = [
   "subscriptionOAuth",
   "apiKey",
   "browserSession",
-  "deviceNone",
   "unreviewed",
 ] as const;
 export type AuthorizationBasis = (typeof AUTHORIZATION_BASES)[number];
@@ -166,32 +157,6 @@ const PROVIDER_CAPABILITIES: readonly ProviderCapability[] = [
     pollingPolicy: "authorizedDefault",
   },
   {
-    id: "google-antigravity",
-    supportTier: "excluded",
-    connectorTransport: "builtin-google-antigravity",
-    authMethods: ["browser"],
-    credentialKinds: ["oauth"],
-    productKind: "quota",
-    sourceKind: "privateApi",
-    authorizationBasis: "subscriptionOAuth",
-    declaredUnit: "unknown",
-    declaredWindows: ["5h", "daily", "weekly"],
-    pollingPolicy: "notPolled",
-  },
-  {
-    id: "google-gemini-cli",
-    supportTier: "excluded",
-    connectorTransport: "builtin-google-gemini-cli",
-    authMethods: ["browser"],
-    credentialKinds: ["oauth"],
-    productKind: "quota",
-    sourceKind: "privateApi",
-    authorizationBasis: "subscriptionOAuth",
-    declaredUnit: "percent",
-    declaredWindows: [],
-    pollingPolicy: "notPolled",
-  },
-  {
     id: "kimi-code",
     supportTier: "excluded",
     connectorTransport: "builtin-kimi-code",
@@ -228,32 +193,6 @@ const PROVIDER_CAPABILITIES: readonly ProviderCapability[] = [
     authorizationBasis: "apiKey",
     declaredUnit: "percent",
     declaredWindows: ["3h", "daily", "weekly"],
-    pollingPolicy: "notPolled",
-  },
-  {
-    id: "ollama",
-    supportTier: "conditional",
-    connectorTransport: "builtin-ollama",
-    authMethods: ["apiKey"],
-    credentialKinds: ["apiKey", "none"],
-    productKind: "localActivity",
-    sourceKind: "noQuotaApi",
-    authorizationBasis: "deviceNone",
-    declaredUnit: "unknown",
-    declaredWindows: [],
-    pollingPolicy: "notPolled",
-  },
-  {
-    id: "ollama-cloud",
-    supportTier: "conditional",
-    connectorTransport: "builtin-ollama-cloud",
-    authMethods: ["apiKey"],
-    credentialKinds: ["apiKey"],
-    productKind: "localActivity",
-    sourceKind: "noQuotaApi",
-    authorizationBasis: "deviceNone",
-    declaredUnit: "unknown",
-    declaredWindows: [],
     pollingPolicy: "notPolled",
   },
   {

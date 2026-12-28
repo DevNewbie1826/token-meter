@@ -17,13 +17,9 @@ import { alibabaTokenPlanAuth, alibabaTokenPlanConnector } from "./alibaba-token
 import { anthropicAuth, anthropicConnector } from "./anthropic";
 import { cursorAuth, cursorConnector } from "./cursor";
 import { githubCopilotAuth, githubCopilotConnector } from "./github-copilot";
-import { googleAntigravityAuth, googleAntigravityConnector } from "./google-antigravity";
-import { googleGeminiCliAuth, googleGeminiCliConnector } from "./google-gemini-cli";
 import { kimiCodeAuth, kimiCodeConnector } from "./kimi-code";
 import { minimaxCodeAuth, minimaxCodeConnector } from "./minimax-code";
 import { nekosAuth, nekosConnector } from "./nekos";
-import { ollamaAuth, ollamaConnector } from "./ollama";
-import { ollamaCloudAuth, ollamaCloudConnector } from "./ollama-cloud";
 import { openaiCodexAuth, openaiCodexConnector } from "./openai-codex";
 import { opencodeGoAuth, opencodeGoConnector } from "./opencode-go";
 import { syntheticAuth, syntheticConnector } from "./synthetic";
@@ -36,13 +32,9 @@ const REGISTERED_MODULES: ReadonlyArray<readonly [connector: ConnectorModule, au
   [anthropicConnector, anthropicAuth],
   [cursorConnector, cursorAuth],
   [githubCopilotConnector, githubCopilotAuth],
-  [googleAntigravityConnector, googleAntigravityAuth],
-  [googleGeminiCliConnector, googleGeminiCliAuth],
   [kimiCodeConnector, kimiCodeAuth],
   [minimaxCodeConnector, minimaxCodeAuth],
   [nekosConnector, nekosAuth],
-  [ollamaConnector, ollamaAuth],
-  [ollamaCloudConnector, ollamaCloudAuth],
   [openaiCodexConnector, openaiCodexAuth],
   [opencodeGoConnector, opencodeGoAuth],
   [syntheticConnector, syntheticAuth],

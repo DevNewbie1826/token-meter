@@ -86,44 +86,6 @@
 			"pollingPolicy": "authorizedDefault"
 		},
 		{
-			"id": "google-antigravity",
-			"supportTier": "excluded",
-			"connectorTransport": "builtin-google-antigravity",
-			"authMethods": [
-				"browser"
-			],
-			"credentialKinds": [
-				"oauth"
-			],
-			"productKind": "quota",
-			"sourceKind": "privateApi",
-			"authorizationBasis": "subscriptionOAuth",
-			"declaredUnit": "unknown",
-			"declaredWindows": [
-				"5h",
-				"daily",
-				"weekly"
-			],
-			"pollingPolicy": "notPolled"
-		},
-		{
-			"id": "google-gemini-cli",
-			"supportTier": "excluded",
-			"connectorTransport": "builtin-google-gemini-cli",
-			"authMethods": [
-				"browser"
-			],
-			"credentialKinds": [
-				"oauth"
-			],
-			"productKind": "quota",
-			"sourceKind": "privateApi",
-			"authorizationBasis": "subscriptionOAuth",
-			"declaredUnit": "percent",
-			"declaredWindows": [],
-			"pollingPolicy": "notPolled"
-		},
-		{
 			"id": "kimi-code",
 			"supportTier": "excluded",
 			"connectorTransport": "builtin-kimi-code",
@@ -183,41 +145,6 @@
 				"daily",
 				"weekly"
 			],
-			"pollingPolicy": "notPolled"
-		},
-		{
-			"id": "ollama",
-			"supportTier": "conditional",
-			"connectorTransport": "builtin-ollama",
-			"authMethods": [
-				"apiKey"
-			],
-			"credentialKinds": [
-				"apiKey",
-				"none"
-			],
-			"productKind": "localActivity",
-			"sourceKind": "noQuotaApi",
-			"authorizationBasis": "deviceNone",
-			"declaredUnit": "unknown",
-			"declaredWindows": [],
-			"pollingPolicy": "notPolled"
-		},
-		{
-			"id": "ollama-cloud",
-			"supportTier": "conditional",
-			"connectorTransport": "builtin-ollama-cloud",
-			"authMethods": [
-				"apiKey"
-			],
-			"credentialKinds": [
-				"apiKey"
-			],
-			"productKind": "localActivity",
-			"sourceKind": "noQuotaApi",
-			"authorizationBasis": "deviceNone",
-			"declaredUnit": "unknown",
-			"declaredWindows": [],
 			"pollingPolicy": "notPolled"
 		},
 		{

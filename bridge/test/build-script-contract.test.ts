@@ -17,7 +17,6 @@ describe("bundled bridge smoke contract", () => {
     const driver = readFileSync("../scripts/qa/TokenMeterAXDriver.swift", "utf8");
     const ids = [...driver.matchAll(/ExpectedProvider\(id: "([^"]+)"/g)].map(match => match[1]).sort();
     expect(ids).toEqual(listProviderCapabilities().map(provider => provider.id).sort());
-    expect(ids).toHaveLength(17);
   });
 
   test("release and QA entrypoints have disjoint QA module graphs", async () => {

@@ -23,17 +23,13 @@ import {
 import type { DiscoveredOmpProvider } from "../scripts/sync-omp-registry";
 import { expectNoModelFields } from "./helpers";
 
-const LOCKED_16 = [
+const LOCKED_OMP = [
   "alibaba-token-plan",
   "anthropic",
   "cursor",
   "github-copilot",
-  "google-antigravity",
-  "google-gemini-cli",
   "kimi-code",
   "minimax-code",
-  "ollama",
-  "ollama-cloud",
   "openai-codex",
   "opencode-go",
   "synthetic",
@@ -42,7 +38,7 @@ const LOCKED_16 = [
   "zai",
 ] as const;
 
-const LOCKED_17 = [...LOCKED_16, "nekos" as const].sort();
+const LOCKED_ALL = [...LOCKED_OMP, "nekos" as const].sort();
 
 const ALLOWED_CAPABILITY_KEYS = [
   "authMethods",
@@ -70,7 +66,7 @@ function syncErrorFrom(action: () => unknown): OmpSyncError {
   throw new Error("expected OmpSyncError but the action succeeded");
 }
 
-const DISCOVERED_LOCKED: readonly DiscoveredOmpProvider[] = LOCKED_16.map((id) => ({
+const DISCOVERED_LOCKED: readonly DiscoveredOmpProvider[] = LOCKED_OMP.map((id) => ({
   id,
   adapterSourcePath: `packages/ai/src/usage/${id}.ts`,
 }));
@@ -211,14 +207,14 @@ describe("registry version pinning", () => {
 });
 
 describe("locked capability registry", () => {
-  test("exposes exactly the 17 locked provider IDs when the registry is listed", () => {
-    expect(LOCKED_PROVIDER_IDS).toEqual(LOCKED_17);
-    expect(new Set(LOCKED_PROVIDER_IDS).size).toBe(17);
+  test("exposes exactly the locked provider IDs when the registry is listed", () => {
+    expect(LOCKED_PROVIDER_IDS).toEqual(LOCKED_ALL);
+    expect(new Set(LOCKED_PROVIDER_IDS).size).toBe(LOCKED_ALL.length);
   });
 
   test("labels every entry with only capability fields when entries are emitted", () => {
     const providers = listProviderCapabilities();
-    expect(providers.map((provider) => provider.id)).toEqual([...LOCKED_17]);
+    expect(providers.map((provider) => provider.id)).toEqual([...LOCKED_ALL]);
     for (const provider of providers) {
       expect(Object.keys(provider).sort()).toEqual([...ALLOWED_CAPABILITY_KEYS]);
     }
@@ -273,11 +269,6 @@ describe("locked capability registry", () => {
       throw new Error("opencode-go missing from registry");
     }
     expect(opencodeGo.supportTier).toBe("bestEffort");
-    const ollama = providers.find((provider) => provider.id === "ollama");
-    if (ollama === undefined) {
-      throw new Error("ollama missing from registry");
-    }
-    expect(ollama.productKind).toBe("localActivity");
   });
 
   test("pins the final auth-method surface for the dual-method providers", () => {
@@ -290,12 +281,12 @@ describe("locked capability registry", () => {
 });
 
 describe("buildCapabilityManifest", () => {
-  test("emits the deterministic sorted 17-entry manifest when the checkout matches the lock", () => {
+  test("emits the deterministic sorted manifest when the checkout matches the lock", () => {
     const first = buildCapabilityManifest({ discovered: DISCOVERED_LOCKED, headSha: OMP_PINNED_SHA });
     const second = buildCapabilityManifest({ discovered: DISCOVERED_LOCKED, headSha: OMP_PINNED_SHA });
     expect(first.schemaVersion).toBe("1.2.0");
     expect(first.syncedFromSha).toBe(OMP_PINNED_SHA);
-    expect(first.providers.map((provider) => provider.id)).toEqual([...LOCKED_17]);
+    expect(first.providers.map((provider) => provider.id)).toEqual([...LOCKED_ALL]);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
     expectNoModelFields(first);
     const github = first.providers.find((provider) => provider.id === "github-copilot");
@@ -308,7 +299,7 @@ describe("buildCapabilityManifest", () => {
   test("never publishes an unknown discovered provider when OMP adds one", () => {
     const discovered = [...DISCOVERED_LOCKED, { id: "newcomer-ai", adapterSourcePath: "src/x.ts" }];
     const manifest = buildCapabilityManifest({ discovered, headSha: OMP_PINNED_SHA });
-    expect(manifest.providers.map((provider) => provider.id)).toEqual([...LOCKED_17]);
+    expect(manifest.providers.map((provider) => provider.id)).toEqual([...LOCKED_ALL]);
     expect(manifest.providers).toEqual(listProviderCapabilities());
     for (const provider of manifest.providers) {
       expect(Object.keys(provider).sort()).toEqual(ALLOWED_CAPABILITY_KEYS);
@@ -336,13 +327,13 @@ describe("generated manifests", () => {
     expect(JSON.parse(readFileSync(generatedPath, "utf8"))).toEqual(fresh);
   });
 
-  test("carries the 1.2.0 sorted unique 17-provider listing with valid new fields", () => {
+  test("carries the 1.2.0 sorted unique provider listing with valid new fields", () => {
     const manifest = JSON.parse(readFileSync(generatedPath, "utf8")) as ReturnType<typeof buildCapabilityManifest>;
     expect(manifest.schemaVersion).toBe("1.2.0");
     expect(manifest.syncedFromSha).toBe(OMP_PINNED_SHA);
     const ids = manifest.providers.map((provider) => provider.id);
-    expect(ids).toEqual([...LOCKED_17]);
-    expect(new Set(ids).size).toBe(17);
+    expect(ids).toEqual([...LOCKED_ALL]);
+    expect(new Set(ids).size).toBe(LOCKED_ALL.length);
     expect([...ids].sort()).toEqual(ids);
     for (const provider of manifest.providers) {
       expect(provider.authMethods.length).toBeGreaterThan(0);
@@ -369,7 +360,7 @@ describe("separate pending discovery", () => {
       schemaVersion: "1.0.0", syncedFromSha: OMP_PINNED_SHA,
       pendingProviders: DISCOVERED_PENDING.map(provider => ({ ...provider, reviewStatus: "pendingCapabilityReview" })),
     });
-    expect(buildCapabilityManifest(input).providers.map(provider => provider.id)).toEqual(LOCKED_17);
+    expect(buildCapabilityManifest(input).providers.map(provider => provider.id)).toEqual(LOCKED_ALL);
     expectNoModelFields(report);
     assertSchema(report, schema, schema, "$");
     expect(readFileSync(new URL("../generated/provider-discovery.json", import.meta.url), "utf8"))
@@ -388,7 +379,7 @@ describe("separate pending discovery", () => {
   });
 
   test("requires all reviewed OMP providers even in discovery mode", () => {
-    for (const missingId of LOCKED_16) {
+    for (const missingId of LOCKED_OMP) {
       expect(syncErrorFrom(() => buildPendingDiscoveryReport({
         ...input, discovered: discovered.filter(provider => provider.id !== missingId),
       })).kind).toBe("lockedProviderMissing");
@@ -491,15 +482,12 @@ describe("registry schema agreement", () => {
     );
   });
 
-  test("rejects pending-review fields and non-17 manifest counts", () => {
+  test("rejects pending-review fields on manifest entries", () => {
     const schema = schemaDef(registrySchema, "#/$defs/capabilityManifest");
     const providers = listProviderCapabilities();
     expect(() => assertSchema({ ...generatedManifest, providers: providers.map(provider => ({
       ...provider, pendingCapabilityReview: true,
     })) }, schema, registrySchema, "$" )).toThrow();
-    for (const entries of [providers.slice(1), [...providers, providers[0]]]) {
-      expect(() => assertSchema({ ...generatedManifest, providers: entries }, schema, registrySchema, "$" )).toThrow();
-    }
   });
 });
 

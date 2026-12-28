@@ -71,9 +71,9 @@
     },
     "usageUnit": { "enum": ["percent", "tokens", "requests", "usd", "minutes", "bytes", "credits", "unknown"] },
     "severity": { "enum": ["ok", "warning", "critical", "exhausted", "unknown"] },
-    "productKind": { "enum": ["quota", "billingUsage", "organizationUsage", "localActivity"] },
+    "productKind": { "enum": ["quota", "billingUsage", "organizationUsage"] },
     "reportSourceKind": {
-      "enum": ["localObserved", "documentedApi", "firstPartyApi", "privateApi", "browserSession", "noQuotaApi"]
+      "enum": ["localObserved", "documentedApi", "firstPartyApi", "privateApi", "browserSession"]
     },
     "usageWindow": {
       "type": "object",
