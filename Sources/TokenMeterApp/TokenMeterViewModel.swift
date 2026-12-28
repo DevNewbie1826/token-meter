@@ -371,11 +371,10 @@ final class TokenMeterViewModel: ObservableObject {
         stopAutomaticRefresh()
         stopPanelClock()
         activeLogins.values.forEach { $0.session.cancel() }
-        saveUnsavedLogins()
     }
 
     /// The last chance for a renewed login that could not be written before.
-    private func saveUnsavedLogins() {
+    func saveUnsavedLogins() {
         for (key, credential) in unsavedCredentials {
             guard let provider = catalog.providers.first(where: { $0.id == key.providerId }),
                   let account = accountsByProvider[key.providerId] else { continue }

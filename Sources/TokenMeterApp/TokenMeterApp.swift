@@ -159,7 +159,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         guard model.hasOpenOperations else {
-            model.beginQuitting()
+            model.saveUnsavedLogins()
             return .terminateNow
         }
         // Ending the helpers can take seconds; the user must see at once that
