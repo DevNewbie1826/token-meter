@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { BridgeError } from "../src/protocol-core";
 import { callProviderHttp, type Fetcher } from "../src/connectors/provider-http";
 
@@ -168,5 +168,26 @@ describe("callProviderHttp", () => {
     const error = await errorOf(result.json());
     expect(error.kind).toBe("malformedPayload");
     expect(error.message).toContain("usage endpoint");
+  });
+});
+
+describe("Retry-After", () => {
+  afterEach(() => { setSystemTime(); });
+
+  test.each([
+    ["30", 30_000],
+    ["Thu, 01 Jan 2026 00:01:30 GMT", 90_000],
+    ["Wed, 31 Dec 2025 23:59:00 GMT", 0],
+    ["1, 2", undefined],
+    ["Fri, 02 Jan 2026 00:00:00 GMT", 86_400_000],
+    ["Tue, 29 Feb 2028 00:00:00 GMT", 68_169_600_000],
+    ["Sat, 31 Feb 2026 00:00:00 GMT", undefined],
+    ["Thu, 01 Jan 2026 24:00:00 GMT", undefined],
+    ["Xyz, 02 Jan 2026 00:00:00 GMT", undefined],
+    ["Invalid Date", undefined],
+  ] as const)("reads %p as %p ms", async (header, expected) => {
+    setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const error = await errorOf(call(async () => new Response("", { status: 429, headers: { "retry-after": header } })));
+    expect(error.retryAfterMs).toBe(expected);
   });
 });
