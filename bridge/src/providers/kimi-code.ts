@@ -288,11 +288,23 @@ const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 const FIVE_HOUR_LIMIT_USED_UP =
   /^Usage limit reached for 5 hour\. Your limit will reset at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
 
+/** The code 1308 reset time carries no zone; Z.AI/Zhipu's documented wording means China Standard Time. */
+const RESET_TIME_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function parseResetTime(day: string, time: string): number | undefined {
+  const resetTime = Date.parse(`${day}T${time}+08:00`);
+  if (Number.isNaN(resetTime)) return undefined;
+  // Date.parse may turn 31 February into March; the date must read back as written in UTC+8.
+  const readBack = new Date(resetTime + RESET_TIME_OFFSET_MS).toISOString().slice(0, 19).replace("T", " ");
+  return readBack === `${day} ${time}` ? resetTime : undefined;
+}
+
 /**
  * Kimi refuses the usage request itself with 429 and code 1308 once the
- * five-hour limit is used up, and names the reset in local time. The upstream
- * reader gives up on every 429, so this one answer is handed to it in the form
- * of its usual one: the person sees a used-up limit and when it comes back.
+ * five-hour limit is used up, and names the reset without a zone (UTC+8, as
+ * Z.AI/Zhipu's code 1308 wording declares it). The upstream reader gives up on
+ * every 429, so this one answer is handed to it in the form of its usual one:
+ * the person sees a used-up limit and when it comes back.
  */
 function withUsedUpLimit(fetcher: Fetcher): Fetcher {
   return async (url, init) => {
@@ -301,9 +313,8 @@ function withUsedUpLimit(fetcher: Fetcher): Fetcher {
     const answer: unknown = await response.clone().json().catch(() => undefined);
     if (!isRecord(answer) || answer["code"] !== "1308" || typeof answer["message"] !== "string") return response;
     const [, day, time] = FIVE_HOUR_LIMIT_USED_UP.exec(answer["message"]) ?? [];
-    const resetTime = Date.parse(`${day}T${time}`);
-    // Date.parse may turn 31 February into March.
-    if (Number.isNaN(resetTime) || new Date(resetTime).getDate() !== Number(day?.slice(8))) return response;
+    const resetTime = day !== undefined && time !== undefined ? parseResetTime(day, time) : undefined;
+    if (resetTime === undefined) return response;
     return Response.json({
       limits: [{ window: { duration: 5, timeUnit: "HOUR" }, detail: { used: NO_LIMIT, limit: NO_LIMIT, resetTime } }],
     });
