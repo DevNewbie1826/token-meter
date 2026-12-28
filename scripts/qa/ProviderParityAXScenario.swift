@@ -480,7 +480,7 @@ private func expectedRows(_ scenario: String) -> [[String]] {
     switch scenario {
     case "zai-mixed": return [["ZAI 5 Hours Credit Quota", "80%", "주의"], ["ZAI 5 Hours Token Quota", "79.99%", "정상"], ["ZAI Request Quota", "94.99%", "주의"], ["ZAI Weekly Credit Quota", "99.99%", "위험"]]
     case "cursor-used": return [["coreRequests requests", "42.5 requests 사용", "알 수 없음"]]
-    case "opencode-12": return [["5 Hour limit (rate-limited)", "12%", "정상"], ["Weekly limit", "20%"], ["Monthly limit", "30%"]]
+    case "opencode-12": return [["5 Hour limit", "12%", "정상"], ["Weekly limit", "20%"], ["Monthly limit", "30%"]]
     case "nekos": return [["전체 · 3시간", "0%"], ["전체 · 일간", "0%"], ["전체 · 주간", "18.39%"], ["fable · 일간", "0%"], ["fable · 주간", "33.55%"]]
     default: return []
     }

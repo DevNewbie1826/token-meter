@@ -30,7 +30,7 @@ function assertWindows(scenario: Scenario, windows: readonly UsageWindow[]) {
     expect(windows[0]?.limit).toBeUndefined();
   } else if (scenario === "opencode-12") {
     expect(windows).toHaveLength(3);
-    expect(windows[0]).toMatchObject({ used: 12, resolvedFraction: 0.12, severity: "ok", label: "5 Hour limit (rate-limited)" });
+    expect(windows[0]).toMatchObject({ used: 12, resolvedFraction: 0.12, severity: "ok", label: "5 Hour limit" });
   } else if (scenario === "nekos") {
     expect(windows.map(w => w.resolvedFraction)).toEqual([0, 0, 18.39 / 100, 0, 33.55 / 100]);
   }
@@ -80,7 +80,7 @@ test("mutation proof: upstream amounts and availability mutations are detected b
     const encoded = JSON.stringify(routes);
     const replacements: Record<string, [string, string]> = {
       "cursor-used": ['42.5', '41.5'],
-      "opencode-12": ['"rate-limited"', '"ok"'], "zai-mixed": ['7999', '8000'],
+      "opencode-12": ['"percent":12', '"percent":13'], "zai-mixed": ['7999', '8000'],
       "xai-80": ['"creditUsagePercent":80', '"creditUsagePercent":79'],
       "nekos": ['18.39', '19.39'],
     };

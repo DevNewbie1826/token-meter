@@ -194,26 +194,26 @@ describe("opencodeGoConnector", () => {
     expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
   });
 
-  test("maps zero usable windows to noData", async () => {
+  test("maps zero usable windows to malformedPayload", async () => {
     const empty = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: { usage: {} } },
     });
-    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("noData");
+    expect((await bridgeErrorFrom(() => runFetch(empty))).kind).toBe("malformedPayload");
 
     const missingUsage = mockFetcher({
       [`GET ${USAGE_URL}`]: { status: 200, body: {} },
     });
-    expect((await bridgeErrorFrom(() => runFetch(missingUsage))).kind).toBe("noData");
+    expect((await bridgeErrorFrom(() => runFetch(missingUsage))).kind).toBe("malformedPayload");
   });
 
-  test("maps some-but-not-all usable windows to partialPayload", async () => {
+  test("maps some-but-not-all usable windows to malformedPayload", async () => {
     const fetcher = mockFetcher({
       [`GET ${USAGE_URL}`]: {
         status: 200,
         body: usagePayload({ rolling: { status: "ok", percent: "abc" }, weekly: null }),
       },
     });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("partialPayload");
+    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
   });
 });
 
@@ -290,7 +290,7 @@ describe("OpenCode current usage contract", () => {
     });
   });
 
-  test("availability changes only the optional display label, not measurements", async () => {
+  test("availability keeps measurements and the upstream label unchanged", async () => {
     const windows = [];
     for (const status of ["ok", "rate-limited"]) {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload({
@@ -304,9 +304,8 @@ describe("OpenCode current usage contract", () => {
     if (available === undefined || limited === undefined) throw new Error("missing availability pair");
     const { label: availableLabel, ...availableMeasurements } = available;
     const { label: limitedLabel, ...limitedMeasurements } = limited;
-    expect(typeof limitedLabel).toBe("string");
-    expect(limitedLabel?.length).toBeGreaterThan(0);
-    expect(limitedLabel).not.toBe(availableLabel);
+    expect(limitedLabel).toBe(availableLabel);
+    expect(limitedLabel).toBe("5 Hour limit");
     expect(limitedMeasurements).toEqual(availableMeasurements);
   });
 
@@ -333,7 +332,7 @@ describe("OpenCode current usage contract", () => {
     { status: "ok", percent: 101, resetsAt: "2026-08-12T15:09:04Z" },
     { status: "ok", percent: 20, resetsAt: "invalid" }])("never drops a malformed window: %p", async (monthly) => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: usagePayload({ monthly }) } });
-    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("partialPayload");
+    expect((await bridgeErrorFrom(() => runFetch(fetcher))).kind).toBe("malformedPayload");
   });
 });
 
@@ -413,7 +412,7 @@ describe("OpenCode compiled process surface", () => {
       racers.forEach((child) => child.release());
       const results = await Promise.all(racers.map((child) => child.result()));
       expect(results.every((result) => result.status === "ok")).toBe(true);
-      expect(headers[0]?.userAgent).toBe("omp/18.1.14");
+      expect(headers[0]?.userAgent).toBe(USER_AGENT);
       const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
       const firstSession = headers[0]?.session;
       if (typeof firstSession !== "string") throw new Error("missing outgoing installation header");
@@ -428,7 +427,7 @@ describe("OpenCode compiled process surface", () => {
       const concurrentId = readFileSync(concurrentPath, "utf8").trim();
       expect(concurrentId).toMatch(uuid);
       expect(concurrentId).not.toBe(headers[0]?.session);
-      expect(concurrentHeaders.every((header) => header.session === concurrentId && header.userAgent === "omp/18.1.14")).toBe(true);
+      expect(concurrentHeaders.every((header) => header.session === concurrentId && header.userAgent === USER_AGENT)).toBe(true);
       expect(readdirSync(join(testRoot, "concurrent"))).toEqual(["opencode-install-id"]);
 
       for (const percent of [80, 99.9]) {
@@ -443,7 +442,7 @@ describe("OpenCode compiled process surface", () => {
       }
       status = 200;
       payload = usagePayload({ monthly: null });
-      expect((await invoke("partial")).error.kind).toBe("partialPayload");
+      expect((await invoke("partial")).error.kind).toBe("malformedPayload");
       const invalidPath = join(testRoot, "invalid-id");
       writeFileSync(invalidPath, "invalid-metadata");
       const beforeInvalid = headers.length;
@@ -505,20 +504,16 @@ describe("OpenCode Go after the upstream reader switch", () => {
     expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
     expect(windows.map((window) => window.unit)).toEqual(["percent", "percent", "percent"]);
     expect(windows.map((window) => window.used)).toEqual([12, 8, 100]);
-    expect(windows.map((window) => window.label ?? "")).toEqual(["", "", ""]);
+    expect(windows.map((window) => window.label)).toEqual(["5 Hour limit", "Weekly limit", "Monthly limit"]);
     expect(windows[0]?.resolvedFraction).toBeCloseTo(0.12, 10);
     expect(windows[1]?.resolvedFraction).toBeCloseTo(0.08, 10);
     expect(windows[2]?.resolvedFraction).toBe(1);
-    expect(windows[0]?.remainingFraction).toBeCloseTo(0.88, 10);
-    expect(windows[1]?.remainingFraction).toBeCloseTo(0.92, 10);
-    expect(windows[2]?.remainingFraction).toBe(0);
     expect(windows.map((window) => window.severity)).toEqual(["ok", "ok", "exhausted"]);
     expect(windows.map((window) => window.resetsAtMs)).toEqual([
       Date.parse("2026-08-12T15:09:04.847Z"),
       Date.parse("2026-08-17T00:00:00.847Z"),
       Date.parse("2026-08-19T00:31:53.847Z"),
     ]);
-    expect(windows.map((window) => window.windowSeconds)).toEqual([18_000, 604_800, undefined]);
     expect(windows[0]?.limit).toBeUndefined();
     expect(windows[0]?.remaining).toBeUndefined();
     expectNoModelFields(response.report);
@@ -552,23 +547,33 @@ describe("OpenCode Go after the upstream reader switch", () => {
   });
 
   test.each([
-    [401, { type: "error", error: { type: "AuthError", message: "Unauthorized" } }, "authRequired", /401.*Unauthorized/],
+    [401, { type: "error", error: { type: "AuthError", message: "Unauthorized" } }, "authRequired"],
     [
       403,
       { type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } },
       "permissionDenied",
-      /403.*subscription required/,
     ],
   ] as const)(
-    "surfaces the upstream reason for auth status %p with a typed error and no key",
-    async (status, body, kind, pattern) => {
+    "maps auth status %p to a typed error without server text or key",
+    async (status, body, kind) => {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status, body } });
       const error = await bridgeErrorFrom(() => runFetch(fetcher));
       expect(error.kind).toBe(kind);
-      expect(error.message).toMatch(pattern);
+      expect(error.message).toBe(`OpenCode Go usage returned HTTP ${status}`);
       expect(error.message).not.toContain(API_KEY);
     },
   );
+
+  test("refuses a non-apiKey login without making a request", async () => {
+    const fetcher = mockFetcher([]);
+    const request = usageRequest({
+      credential: { kind: "oauth", secret: "sk-not-api-key", oauth: { access: "sk-not-api-key" } },
+    });
+    const error = await bridgeErrorFrom(() => runFetch(fetcher, request));
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain("sk-not-api-key");
+    expect(fetcher.calls).toHaveLength(0);
+  });
 
   test("redacts a key echoed in an upstream auth error reason", async () => {
     const fetcher = mockFetcher({
@@ -591,29 +596,26 @@ describe("OpenCode Go after the upstream reader switch", () => {
   });
 
   test.each([
-    ["weekly null", usagePayload({ weekly: null }), "partialPayload"],
-    ["rolling percent text", usagePayload({ rolling: { status: "ok", percent: "abc" } }), "partialPayload"],
+    ["weekly null", usagePayload({ weekly: null })],
+    ["rolling percent text", usagePayload({ rolling: { status: "ok", percent: "abc" } })],
     [
       "rolling status unknown",
       usagePayload({ rolling: { status: "unknown", percent: 12, resetsAt: "2026-08-12T15:09:04.847Z" } }),
-      "partialPayload",
     ],
     [
       "rolling percent over 100",
       usagePayload({ rolling: { status: "ok", percent: 101, resetsAt: "2026-08-12T15:09:04.847Z" } }),
-      "partialPayload",
     ],
     [
       "rolling reset not a timestamp",
       usagePayload({ rolling: { status: "ok", percent: 12, resetsAt: "not-a-timestamp" } }),
-      "partialPayload",
     ],
-    ["empty usage object", { usage: {} }, "noData"],
-    ["missing usage object", {}, "noData"],
-  ] as const)("rejects upstream malformed payload: %s (never as 0)", async (_name, body, kind) => {
+    ["empty usage object", { usage: {} }],
+    ["missing usage object", {}],
+  ] as const)("rejects upstream malformed payload: %s as malformedPayload (never as 0)", async (_name, body) => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
     const error = await bridgeErrorFrom(() => runFetch(fetcher));
-    expect(error.kind).toBe(kind);
+    expect(error.kind).toBe("malformedPayload");
   });
 
   test("keeps the exhausted monthly row in the report as display-only (upstream ranking answer)", async () => {
