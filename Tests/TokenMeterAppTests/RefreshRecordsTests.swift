@@ -267,7 +267,11 @@ final class RefreshRecordsTests: XCTestCase {
         XCTAssertEqual(try reloaded.accounts(forProvider: "minimax-code").count, 1)
         XCTAssertEqual(try reloaded.accounts(forProvider: "synthetic").count, 1)
         XCTAssertEqual(try Data(contentsOf: credentials.backupFileURL), damaged)
-        XCTAssertNotNil(try credentials.load(for: minimaxRef))
+        // The new login has a place of its own, and the kept record names it.
+        let newRef = try XCTUnwrap(reloaded.accounts(forProvider: "minimax-code").first?.accountRef)
+        XCTAssertNotEqual(newRef, minimaxRef)
+        XCTAssertNotNil(try credentials.load(for: newRef))
+        XCTAssertNil(try credentials.load(for: minimaxRef))
         XCTAssertNil(try credentials.load(for: syntheticRef))
         XCTAssertEqual(model.card(for: "minimax-code")?.error, nil)
         XCTAssertEqual(model.card(for: "minimax-code")?.rows.count, 1)
