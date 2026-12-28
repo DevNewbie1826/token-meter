@@ -202,21 +202,21 @@ describe("githubCopilotConnector", () => {
     expect(response.report.windows).toEqual([
       {
         id: "copilot:premium",
-        label: "Premium Requests",
+        label: "Premium Requests (monthly)",
         unit: "requests",
         used: 45,
         severity: "unknown",
       },
       {
         id: "copilot:model:GPT-5",
-        label: "Model GPT-5",
+        label: "Model GPT-5 (monthly)",
         unit: "requests",
         used: 25,
         severity: "unknown",
       },
       {
         id: "copilot:model:Claude Sonnet 4.5",
-        label: "Model Claude Sonnet 4.5",
+        label: "Model Claude Sonnet 4.5 (monthly)",
         unit: "requests",
         used: 20,
         severity: "unknown",

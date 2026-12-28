@@ -120,7 +120,8 @@ export async function fetchUpstreamUsage(input: {
     .catch(() => null);
 
   if (report === null || report.limits.length === 0) {
-    const [failure] = [...failures.values()]
+    // Of two that count the same the later one: it was asked because of the first.
+    const [failure] = [...failures.values()].reverse()
       .sort((a, b) => precedence(a) - precedence(b) || (b.retryAfterMs ?? -1) - (a.retryAfterMs ?? -1));
     if (failure !== undefined) throw failure;
     if (report !== null) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);

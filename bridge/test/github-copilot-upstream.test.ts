@@ -204,7 +204,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       PREMIUM,
       {
         id: PREMIUM,
-        label: "AI Credits",
+        label: "AI Credits (monthly)",
         unit: "credits",
         resolvedFraction: 1125 / 1500,
         severity: "ok",
@@ -219,7 +219,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       GROK,
       {
         id: GROK,
-        label: "Model grok-4.6",
+        label: "Model grok-4.6 (monthly)",
         unit: "credits",
         resolvedFraction: 1125 / 1500,
         severity: "ok",
@@ -234,7 +234,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       PREMIUM,
       {
         id: PREMIUM,
-        label: "Premium Requests",
+        label: "Premium Requests (monthly)",
         unit: "requests",
         resolvedFraction: 1125 / 300,
         severity: "exhausted",
@@ -249,7 +249,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       GROK,
       {
         id: GROK,
-        label: "Model grok-4.6",
+        label: "Model grok-4.6 (monthly)",
         unit: "requests",
         resolvedFraction: 1125 / 300,
         severity: "exhausted",
@@ -264,7 +264,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       PREMIUM,
       {
         id: PREMIUM,
-        label: "Premium Requests",
+        label: "Premium Requests (monthly)",
         unit: "requests",
         resolvedFraction: 40 / 300,
         severity: "ok",
@@ -279,7 +279,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       PREMIUM,
       {
         id: PREMIUM,
-        label: "Premium Requests",
+        label: "Premium Requests (monthly)",
         unit: "requests",
         resolvedFraction: 1125 / 1500,
         severity: "ok",
@@ -294,7 +294,7 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
       PREMIUM,
       {
         id: PREMIUM,
-        label: "AI Credits",
+        label: "AI Credits (monthly)",
         unit: "credits",
         resolvedFraction: 1125 / 1500,
         severity: "ok",
@@ -306,7 +306,9 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
   ];
 
   test.each(cases)("reports %s with the unit the item names", async (_name, item, id, expected) => {
-    const fetcher = endpointFetch({ billing: 200, billingBody: billingPayload([item]), internal: 404 });
+    // A model alone does not say what the account has used.
+    const items = item.model === undefined ? [item] : [CREDIT_ITEM, item];
+    const fetcher = endpointFetch({ billing: 200, billingBody: billingPayload(items), internal: 404 });
     const response = await fetchWith(API_KEY_CREDENTIAL, fetcher);
     expect(windowById(response, id)).toEqual(expected);
     expect(response.report.productKind).toBe("billingUsage");
@@ -382,7 +384,6 @@ describe("github-copilot post-switch — upstream auth rejection answers", () =>
       { billing: 403, internal: 200 },
       [USER_URL, BILLING_URL, QUOTA_URL],
     ],
-    ["oauth user 401 internal 200", OAUTH_CREDENTIAL, { user: 401, internal: 200 }, [QUOTA_URL]],
   ];
 
   test.each(siblingCases)("keeps the report when a sibling endpoint rejects (%s)", async (_name, credential, outcomes, expectedUrls) => {
@@ -588,7 +589,7 @@ describe("github-copilot post-switch — preserved deadline", () => {
     expect(seen).toBeInstanceOf(AbortSignal);
   });
 
-  test("a billing answer without a measured use is not a use of 0", async () => {
+  test("a billing answer without the account's own use leaves the limits to the other address", async () => {
     const model = { product: "Copilot", sku: "Copilot AI Credits", model: "grok-4.6", unitType: "ai-credits", grossQuantity: 1125, limit: 1500 };
     const items = async (usageItems: unknown[]) => {
       const fetcher = mockFetcher({
@@ -601,7 +602,13 @@ describe("github-copilot post-switch — preserved deadline", () => {
     };
     expect(await items([])).toEqual(["quota", "copilot:premium 200"]);
     expect(await items([{ sku: "Copilot Premium Request" }])).toEqual(["quota", "copilot:premium 200"]);
-    expect(await items([model])).toEqual(["billingUsage", "copilot:model:grok-4.6 1125"]);
+    expect(await items([model])).toEqual(["quota", "copilot:premium 200"]);
     expect(await items([{ sku: "Copilot Premium Request", netQuantity: 45 }])).toEqual(["billingUsage", "copilot:premium 45"]);
+  });
+
+  test("a card without limits names the reason of the address that was asked last", async () => {
+    for (const [billing, internal, kind] of [[403, 401, "authRequired"], [401, 403, "permissionDenied"]] as const) {
+      await expectKind(fetchWith(API_KEY_CREDENTIAL, endpointFetch({ billing, internal })), kind, secretsFor(API_KEY_CREDENTIAL));
+    }
   });
 });

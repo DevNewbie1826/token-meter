@@ -91,30 +91,31 @@ function measuredItems(answer: unknown): Readonly<Record<string, unknown>>[] {
 }
 
 /**
- * The upstream reader takes a billing answer without any measured item for a
- * use of 0 and leaves the other address out. It gets such an answer as a
- * refusal. An unlimited quota is a row without amounts: no limit to show.
+ * The upstream reader takes a billing answer without the premium requests of
+ * the account for a use of 0 and leaves the other address out. It gets such an
+ * answer as a refusal. Billing counts by the month, which only the name can say.
+ * An unlimited quota is a row without amounts: no limit to show.
  */
 function copilotReader(onBilling: () => void): UpstreamReader {
   return {
     id: githubCopilotUsageProvider.id,
     async fetchUsage(params, context) {
-      let premium = true;
+      let billing = false;
       const report = await githubCopilotUsageProvider.fetchUsage(params, {
         fetch: async (target, init) => {
           const response = await context.fetch(target, init);
           if (!response.ok || !String(target).includes("/settings/billing/")) return response;
           const answer: unknown = await response.clone().json().catch(() => undefined);
           const usageItems = measuredItems(answer);
-          if (!isRecord(answer) || usageItems.length === 0) return new Response(null, { status: 404 });
-          premium = usageItems.some(({ sku }) => String(sku).includes("Premium"));
+          if (!isRecord(answer) || !usageItems.some(({ sku }) => String(sku).includes("Premium"))) return new Response(null, { status: 404 });
+          billing = true;
           onBilling();
           return Response.json({ ...answer, timePeriod: answer["timePeriod"] ?? {}, usageItems });
         },
       });
       return report && {
-        limits: report.limits.filter(({ id, amount }) => (premium || id !== "copilot:premium")
-          && (amount.used !== undefined || amount.limit !== undefined)),
+        limits: report.limits.filter(({ amount }) => amount.used !== undefined || amount.limit !== undefined)
+          .map((limit) => billing ? { ...limit, label: `${limit.label} (monthly)` } : limit),
       };
     },
   };
