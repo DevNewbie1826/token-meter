@@ -328,6 +328,7 @@ const reader: UpstreamReader = {
   id: kimiUsageProvider.id,
   async fetchUsage(params, context) {
     const report = await kimiUsageProvider.fetchUsage(params, {
+      ...context,
       fetch: async (target, init) => {
         const response = await context.fetch(target, init);
         const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
