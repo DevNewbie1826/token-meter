@@ -88,8 +88,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     /// Fixed single backup path used before an unreadable auth.json is
     /// replaced by a save. The original bytes are preserved verbatim at 0600.
     public var backupFileURL: URL {
-        fileURL.deletingLastPathComponent()
-            .appendingPathComponent("\(fileURL.lastPathComponent).backup", isDirectory: false)
+        OwnerOnlyStoreFile.backupURL(for: fileURL)
     }
 
     public init(fileURL: URL) {
@@ -191,10 +190,6 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
 
     // MARK: - Internals
 
-    private static func ownerOnlyAttributes() -> [FileAttributeKey: Any] {
-        [.posixPermissions: NSNumber(value: Int16(0o600))]
-    }
-
     private static func prepareDirectory(at directory: URL) throws {
         let fileManager = FileManager.default
         var isDirectory: ObjCBool = false
@@ -251,10 +246,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         // A readable file is tightened even if its contents are damaged; an
         // unreadable file fails above and is left untouched for backup/save.
         do {
-            try FileManager.default.setAttributes(
-                Self.ownerOnlyAttributes(),
-                ofItemAtPath: fileURL.path
-            )
+            try OwnerOnlyStoreFile.setOwnerOnlyPermissions(at: fileURL)
         } catch {
             throw AuthFileCredentialStoreError(
                 kind: .storage,
@@ -287,37 +279,17 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     }
 
     private func backUpDamagedStore() throws {
-        let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: fileURL.path) else { return }
-        let bytes: Data
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        try ensureStorageDirectory()
         do {
-            bytes = try Data(contentsOf: fileURL)
-        } catch {
+            try OwnerOnlyStoreFile.backupDamagedFile(at: fileURL, to: backupFileURL)
+        } catch OwnerOnlyStoreFile.BackupFailure.unreadableSource {
             // Without the original bytes a byte-identical backup is
             // impossible, so save refuses to overwrite the damaged file.
             throw AuthFileCredentialStoreError(
                 kind: .unreadable,
                 message: "failed to read credential store for backup"
             )
-        }
-        try ensureStorageDirectory()
-        let backupURL = backupFileURL
-        if let existing = try? Data(contentsOf: backupURL), existing == bytes {
-            do {
-                try fileManager.setAttributes(
-                    Self.ownerOnlyAttributes(),
-                    ofItemAtPath: backupURL.path
-                )
-            } catch {
-                throw AuthFileCredentialStoreError(
-                    kind: .storage,
-                    message: "failed to secure credential store backup"
-                )
-            }
-            return
-        }
-        do {
-            try writeOwnerOnlyAtomically(bytes, to: backupURL)
         } catch {
             throw AuthFileCredentialStoreError(
                 kind: .storage,
@@ -338,33 +310,73 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         }
         try ensureStorageDirectory()
         do {
-            try writeOwnerOnlyAtomically(data, to: fileURL)
+            try OwnerOnlyStoreFile.writeAtomically(data, to: fileURL)
         } catch {
             throw AuthFileCredentialStoreError(kind: .storage, message: "failed to persist credential store")
+        }
+    }
+}
+
+/// Shared owner-only file operations for the credential and provider stores.
+enum OwnerOnlyStoreFile {
+    enum BackupFailure: Error {
+        case unreadableSource
+        case writeFailed
+    }
+
+    static func setOwnerOnlyPermissions(at url: URL) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o600))],
+            ofItemAtPath: url.path
+        )
+    }
+
+    static func backupURL(for fileURL: URL) -> URL {
+        fileURL.deletingLastPathComponent()
+            .appendingPathComponent("\(fileURL.lastPathComponent).backup", isDirectory: false)
+    }
+
+    /// Copies the exact bytes to one fixed 0600 sidecar, replacing that single
+    /// backup when the damaged bytes changed. Throws before touching source.
+    static func backupDamagedFile(at source: URL, to backup: URL) throws {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: source.path) else { return }
+        let bytes: Data
+        do {
+            bytes = try Data(contentsOf: source)
+        } catch {
+            throw BackupFailure.unreadableSource
+        }
+        if let existing = try? Data(contentsOf: backup), existing == bytes {
+            do {
+                try setOwnerOnlyPermissions(at: backup)
+            } catch {
+                throw BackupFailure.writeFailed
+            }
+            return
+        }
+        do {
+            try writeAtomically(bytes, to: backup)
+        } catch {
+            throw BackupFailure.writeFailed
         }
     }
 
     /// Writes through a sibling temporary file, sets 0600 before publishing,
     /// then atomically replaces/moves it into place and re-asserts 0600.
-    private func writeOwnerOnlyAtomically(_ data: Data, to destination: URL) throws {
+    static func writeAtomically(_ data: Data, to destination: URL) throws {
         let fileManager = FileManager.default
         let temporary = destination.deletingLastPathComponent()
             .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
             try data.write(to: temporary, options: .withoutOverwriting)
-            try fileManager.setAttributes(
-                Self.ownerOnlyAttributes(),
-                ofItemAtPath: temporary.path
-            )
+            try setOwnerOnlyPermissions(at: temporary)
             if fileManager.fileExists(atPath: destination.path) {
                 _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
             } else {
                 try fileManager.moveItem(at: temporary, to: destination)
             }
-            try fileManager.setAttributes(
-                Self.ownerOnlyAttributes(),
-                ofItemAtPath: destination.path
-            )
+            try setOwnerOnlyPermissions(at: destination)
         } catch {
             try? fileManager.removeItem(at: temporary)
             throw error

@@ -10,7 +10,8 @@
 //
 // Loading is per-file: one damaged provider document is recorded as a typed
 // `ProviderManagementStoreError` naming that file while every healthy file is
-// still available; a later save replaces the damaged file.
+// still available; replacing or removing a damaged file first keeps one
+// byte-identical 0600 backup next to it (named `*.json.backup`).
 import Foundation
 
 public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
@@ -86,6 +87,11 @@ public final class ProviderManagementStore: @unchecked Sendable {
         return loadErrorsStorage
     }
 
+    /// Fixed single 0600 backup path for a provider file (`<provider>.json.backup`).
+    public func backupFileURL(forProvider providerId: String) -> URL {
+        OwnerOnlyStoreFile.backupURL(for: fileURL(forProvider: providerId))
+    }
+
     // MARK: - Accounts
 
     public func upsert(account: AccountRecord) throws {
@@ -106,11 +112,20 @@ public final class ProviderManagementStore: @unchecked Sendable {
     public func removeAccount(providerId: String, accountRef: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        var accounts = accountsByProvider[providerId] ?? []
-        accounts.removeAll { $0.accountRef == accountRef }
         let destination = fileURL(forProvider: providerId)
+        let fileName = destination.lastPathComponent
+        let existingAccounts = accountsByProvider[providerId] ?? []
+        let accountWasPresent = existingAccounts.contains { $0.accountRef == accountRef }
+        if isListedDamagedFile(fileName) && !accountWasPresent {
+            // A damaged file cannot prove this account is absent; never
+            // discard its bytes for a removal that matches nothing in memory.
+            return
+        }
+        var accounts = existingAccounts
+        accounts.removeAll { $0.accountRef == accountRef }
         if accounts.isEmpty {
             // Idempotent cleanup: the file may never have existed.
+            try backUpDamagedFileIfNeeded(for: destination, providerId: providerId)
             if FileManager.default.fileExists(atPath: destination.path) {
                 do {
                     try FileManager.default.removeItem(at: destination)
@@ -127,7 +142,7 @@ public final class ProviderManagementStore: @unchecked Sendable {
             try persist(providerId: providerId, accounts: accounts)
             accountsByProvider[providerId] = accounts
         }
-        clearLoadErrors(forFileName: destination.lastPathComponent)
+        clearLoadErrors(forFileName: fileName)
     }
 
     public func accounts(forProvider providerId: String) throws -> [AccountRecord] {
@@ -150,10 +165,6 @@ public final class ProviderManagementStore: @unchecked Sendable {
 
     // MARK: - Persistence
 
-    private static func accountFileAttributes() -> [FileAttributeKey: Any] {
-        [.posixPermissions: NSNumber(value: Int16(0o600))]
-    }
-
     private func persist(providerId: String, accounts: [AccountRecord]) throws {
         let document = ProviderAccountsDocument(accounts: accounts)
         let encoder = JSONEncoder()
@@ -167,27 +178,12 @@ public final class ProviderManagementStore: @unchecked Sendable {
                 message: "failed to encode accounts for \(providerId)"
             )
         }
-        try ensureStorageDirectory()
         let destination = fileURL(forProvider: providerId)
-        let temporary = storageDirectory
-            .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        try backUpDamagedFileIfNeeded(for: destination, providerId: providerId)
+        try ensureStorageDirectory()
         do {
-            try data.write(to: temporary, options: .withoutOverwriting)
-            try FileManager.default.setAttributes(
-                Self.accountFileAttributes(),
-                ofItemAtPath: temporary.path
-            )
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
-            } else {
-                try FileManager.default.moveItem(at: temporary, to: destination)
-            }
-            try FileManager.default.setAttributes(
-                Self.accountFileAttributes(),
-                ofItemAtPath: destination.path
-            )
+            try OwnerOnlyStoreFile.writeAtomically(data, to: destination)
         } catch {
-            try? FileManager.default.removeItem(at: temporary)
             throw ProviderManagementStoreError(
                 kind: .storage,
                 message: "failed to persist accounts for \(providerId)"
@@ -239,6 +235,36 @@ public final class ProviderManagementStore: @unchecked Sendable {
             throw ProviderManagementStoreError(
                 kind: .storage,
                 message: "failed to prepare provider store directory"
+            )
+        }
+    }
+
+    private func isListedDamagedFile(_ fileName: String) -> Bool {
+        loadErrorsStorage.contains { $0.fileName == fileName }
+    }
+
+    private func backUpDamagedFileIfNeeded(for destination: URL, providerId: String) throws {
+        let fileName = destination.lastPathComponent
+        guard isListedDamagedFile(fileName) else { return }
+        try ensureStorageDirectory()
+        do {
+            try OwnerOnlyStoreFile.backupDamagedFile(
+                at: destination,
+                to: OwnerOnlyStoreFile.backupURL(for: destination)
+            )
+        } catch OwnerOnlyStoreFile.BackupFailure.unreadableSource {
+            throw ProviderManagementStoreError(
+                kind: .unreadableFile,
+                fileName: fileName,
+                providerId: providerId,
+                message: "failed to read provider store file \(fileName) for backup"
+            )
+        } catch {
+            throw ProviderManagementStoreError(
+                kind: .storage,
+                fileName: fileName,
+                providerId: providerId,
+                message: "failed to back up provider store file \(fileName)"
             )
         }
     }

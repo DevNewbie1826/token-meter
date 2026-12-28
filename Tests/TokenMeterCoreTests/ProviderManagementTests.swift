@@ -1,6 +1,7 @@
 // Provider capability registry, metadata persistence and credential-store
 // contracts. The registry is schema 1.2.0 and contains capability metadata
 // only — never model catalog fields or secrets.
+import Darwin
 import Foundation
 import XCTest
 @testable import TokenMeterCore
@@ -390,10 +391,198 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(try permissions(at: accountsDirectory), 0o700)
     }
 
+    func testUpsertOverDamagedFileBacksUpOriginalBytesWithOwnerOnlyMode() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let providerId = "cursor"
+        let providerFileURL = directory.appendingPathComponent("\(providerId).json")
+        let seed = try ProviderManagementStore(storageDirectory: directory)
+        try seed.upsert(account: AccountRecord(
+            providerId: providerId,
+            accountRef: "broken-account",
+            displayName: "Broken",
+            credentialRevision: 1
+        ))
+        let damagedBytes = Data("{\"accounts\":[broken".utf8)
+        try damagedBytes.write(to: providerFileURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o644))],
+            ofItemAtPath: providerFileURL.path
+        )
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(reloaded.loadErrors.map(\.fileName), ["\(providerId).json"])
+
+        let replacement = AccountRecord(
+            providerId: providerId,
+            accountRef: "recovered-account",
+            displayName: "Recovered",
+            credentialRevision: 1
+        )
+        try reloaded.upsert(account: replacement)
+        XCTAssertEqual(try reloaded.accounts(forProvider: providerId), [replacement])
+        XCTAssertEqual(try permissions(at: providerFileURL), 0o600)
+
+        let backupURL = reloaded.backupFileURL(forProvider: providerId)
+        XCTAssertEqual(backupURL.lastPathComponent, "cursor.json.backup")
+        XCTAssertNotEqual(backupURL.pathExtension, "json")
+        XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+        XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try backupFileNames(in: directory), ["cursor.json.backup"])
+
+        // A normal rewrite keeps the single backup byte-identical.
+        let second = AccountRecord(
+            providerId: providerId,
+            accountRef: "second-account",
+            displayName: "Second",
+            credentialRevision: 1
+        )
+        try reloaded.upsert(account: second)
+        XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+        XCTAssertEqual(try permissions(at: backupURL), 0o600)
+        XCTAssertEqual(try backupFileNames(in: directory), ["cursor.json.backup"])
+    }
+
+    func testUnreadableDamagedFileIsNotReplacedAndThrowsTypedError() throws {
+        try XCTSkipIf(geteuid() == 0, "permission-based unreadable file is not enforceable as root")
+        let directory = makeTempDirectory()
+        let providerFileURL = directory.appendingPathComponent("cursor.json")
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o600))],
+                ofItemAtPath: providerFileURL.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let providerId = "cursor"
+        let seed = try ProviderManagementStore(storageDirectory: directory)
+        try seed.upsert(account: AccountRecord(
+            providerId: providerId,
+            accountRef: "broken-account",
+            displayName: "Broken",
+            credentialRevision: 1
+        ))
+        let damagedBytes = Data("{not-json".utf8)
+        try damagedBytes.write(to: providerFileURL)
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        let loadError = try XCTUnwrap(reloaded.loadErrors.first)
+        XCTAssertEqual(loadError.kind, .corruptFile)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o000))],
+            ofItemAtPath: providerFileURL.path
+        )
+
+        let replacement = AccountRecord(
+            providerId: providerId,
+            accountRef: "replacement",
+            displayName: "Replacement",
+            credentialRevision: 1
+        )
+        XCTAssertThrowsError(try reloaded.upsert(account: replacement)) { error in
+            guard let storeError = error as? ProviderManagementStoreError else {
+                return XCTFail("expected ProviderManagementStoreError, got \(error)")
+            }
+            XCTAssertEqual(storeError.kind, .unreadableFile)
+            XCTAssertEqual(storeError.fileName, "cursor.json")
+            XCTAssertEqual(storeError.providerId, providerId)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: reloaded.backupFileURL(forProvider: providerId).path
+        ))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: providerFileURL.path))
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o600))],
+            ofItemAtPath: providerFileURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: providerFileURL), damagedBytes)
+        XCTAssertEqual(try reloaded.accounts(forProvider: providerId), [])
+        XCTAssertEqual(reloaded.loadErrors.count, 1)
+    }
+
+    func testRemoveAccountOfUnknownAccountLeavesDamagedFileUntouched() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let providerId = "cursor"
+        let providerFileURL = directory.appendingPathComponent("\(providerId).json")
+        let seed = try ProviderManagementStore(storageDirectory: directory)
+        try seed.upsert(account: AccountRecord(
+            providerId: providerId,
+            accountRef: "broken-account",
+            displayName: "Broken",
+            credentialRevision: 1
+        ))
+        let damagedBytes = Data("{not-json".utf8)
+        try damagedBytes.write(to: providerFileURL)
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(reloaded.loadErrors.map(\.fileName), ["\(providerId).json"])
+
+        try reloaded.removeAccount(providerId: providerId, accountRef: "unknown-account")
+
+        XCTAssertEqual(try Data(contentsOf: providerFileURL), damagedBytes)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: reloaded.backupFileURL(forProvider: providerId).path
+        ))
+        XCTAssertEqual(reloaded.loadErrors.count, 1)
+        XCTAssertEqual(try reloaded.accounts(forProvider: providerId), [])
+    }
+
+    func testDamagedFileBackupIsNotLoadedAsAnAccountFileAfterRestart() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let providerId = "cursor"
+        let healthy = AccountRecord(
+            providerId: "anthropic",
+            accountRef: "healthy-account",
+            displayName: "Healthy",
+            credentialRevision: 1
+        )
+        let seed = try ProviderManagementStore(storageDirectory: directory)
+        try seed.upsert(account: healthy)
+        try seed.upsert(account: AccountRecord(
+            providerId: providerId,
+            accountRef: "broken-account",
+            displayName: "Broken",
+            credentialRevision: 1
+        ))
+        let damagedBytes = Data("{not-json".utf8)
+        try damagedBytes.write(to: directory.appendingPathComponent("\(providerId).json"))
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        let replacement = AccountRecord(
+            providerId: providerId,
+            accountRef: "replacement",
+            displayName: "Replacement",
+            credentialRevision: 1
+        )
+        try reloaded.upsert(account: replacement)
+        let backupURL = reloaded.backupFileURL(forProvider: providerId)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertEqual(try Data(contentsOf: backupURL), damagedBytes)
+
+        let restarted = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(restarted.loadErrors, [])
+        XCTAssertEqual(try restarted.accounts(forProvider: providerId), [replacement])
+        XCTAssertEqual(try restarted.accounts(forProvider: "anthropic"), [healthy])
+        XCTAssertEqual(try permissions(at: backupURL), 0o600)
+    }
+
     private func permissions(at url: URL) throws -> Int {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let permissions = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber)
         return permissions.intValue
+    }
+
+    private func backupFileNames(in directory: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasSuffix(".backup") }
+            .sorted()
     }
 
     private static func registryResourceData() throws -> Data {
