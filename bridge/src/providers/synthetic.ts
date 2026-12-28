@@ -52,9 +52,10 @@ function earlierLimits(answer: unknown): UpstreamLimit[] {
     // The percentage is exact, the dollars are rounded.
     const used = limit === undefined ? undefined
       : share !== undefined ? share * limit : remaining === undefined ? undefined : limit - remaining;
-    limits.push(limitOf("synthetic:usd:7d", "Synthetic Credits", {
+    const row = limitOf("synthetic:usd:7d", "Synthetic Credits", {
       unit: "usd", used, limit, remaining: share === undefined || limit === undefined ? remaining : undefined,
-    }));
+    });
+    limits.push(share === undefined || limit !== undefined ? row : { ...row, amount: { ...row.amount, usedFraction: share } });
   }
   return limits.filter(({ amount }) => Object.keys(amount).length > 1);
 }
@@ -91,13 +92,15 @@ const reader: UpstreamReader = {
         return response;
       },
     });
-    const plan = report?.limits ?? [];
-    const limits = [...earlierLimits(answer).filter(({ id }) => plan.every((limit) => limit.id !== id)), ...plan];
+    const plan = report?.limits ?? [], earlier = earlierLimits(answer);
+    const limits = [
+      ...earlier.filter(({ id }) => plan.every((limit) => limit.id !== id)),
+      // The plan names only a share; the amounts beside it say more.
+      ...plan.map((limit) => ({ ...limit, amount: earlier.find(({ id, amount }) => id === limit.id && amount.limit !== undefined)?.amount ?? limit.amount })),
+    ];
     return limits.length === 0 ? null : { limits };
   },
 };
-
-const LIMIT_FIELDS = ["planWeeklyLimit", "rollingFiveHourLimit", "weeklyTokenLimit"] as const;
 
 export const syntheticConnector: ConnectorModule = {
   providerId: PROVIDER_ID,
@@ -111,11 +114,6 @@ export const syntheticConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "Synthetic quotas",
-      // A subscription without any limit is a good answer.
-      limitCall: () => ({
-        limit: "quota",
-        problem: (answer) => (isRecord(answer) && LIMIT_FIELDS.every((field) => answer[field] === undefined) ? "noData" : undefined),
-      }),
     });
   },
 };

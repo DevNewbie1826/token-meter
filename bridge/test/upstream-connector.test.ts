@@ -152,7 +152,7 @@ describe("upstream connection: why there is no report", () => {
       limitCall: () => ({ limit: "quota", problem: (answer) => {
         if (!isRecord(answer) || !isRecord(answer["base_resp"])) return undefined;
         if (answer["base_resp"]["status_code"] === 1004) return "authRequired";
-        return Array.isArray(answer["model_remains"]) && answer["model_remains"].length === 0 ? "noData" : undefined;
+        return undefined;
       } }),
       fetcher: async () => Response.json(body),
     }));
@@ -160,7 +160,7 @@ describe("upstream connection: why there is no report", () => {
     expect(refused.kind).toBe("authRequired");
     expect(refused.message).not.toContain("private");
     expect((await minimax({ model_remains: [], base_resp: { status_code: 0 } })).kind).toBe("noData");
-    expect((await minimax({ model_remains: [{}], base_resp: { status_code: 0 } })).kind).toBe("malformedPayload");
+    expect((await minimax({ model_remains: [{}], base_resp: { status_code: 0 } })).kind).toBe("noData");
   });
 
   test("a session lookup before the limits counts until they came, also as a web page", async () => {
@@ -198,8 +198,9 @@ describe("upstream connection: why there is no report", () => {
     expect(error.kind).toBe("timeout");
   });
 
-  test("an answer the reader cannot use is malformed", async () => {
-    expect((await failure(read({ fetcher: async () => Response.json({}) }))).kind).toBe("malformedPayload");
+  test("a good answer without a limit has nothing to show, and one that is no answer is malformed", async () => {
+    expect((await failure(read({ fetcher: async () => Response.json({}) }))).kind).toBe("noData");
+    expect((await failure(read({ fetcher: async () => Response.json([]) }))).kind).toBe("malformedPayload");
     expect((await failure(read({ fetcher: async () => new Response("<html>") }))).kind).toBe("malformedPayload");
   });
 
@@ -243,7 +244,7 @@ describe("upstream connection: why there is no report", () => {
     expect(error.kind).toBe("permissionDenied");
   });
 
-  test("a failure that a repeated call repaired does not hide an unreadable answer", async () => {
+  test("a failure that a repeated call repaired does not hide an answer without a limit", async () => {
     let calls = 0;
     const retrying: UpstreamReader = {
       id: "synthetic",
@@ -257,7 +258,7 @@ describe("upstream connection: why there is no report", () => {
       reader: retrying,
       fetcher: async () => new Response("{}", { status: (calls += 1) === 1 ? 503 : 200 }),
     }));
-    expect(error.kind).toBe("malformedPayload");
+    expect(error.kind).toBe("noData");
   });
 });
 
@@ -601,7 +602,7 @@ describe("upstream connection: login and rows", () => {
         },
       },
     });
-    expect(seen).toEqual({ type: "oauth", accessToken: "access", expiresAt: 5, accountId: "account" });
+    expect(seen).toEqual({ type: "oauth", accessToken: "access", accountId: "account" });
   });
 
   test("amounts that agree are kept, with the reset time", async () => {

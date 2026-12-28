@@ -57,7 +57,6 @@ import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
-import type { BridgeErrorKind } from "../protocol";
 
 // ---------------------------------------------------------------------------
 // Usage connector (unchanged upstream reader packages/ai/src/usage/zai.ts)
@@ -65,18 +64,14 @@ import type { BridgeErrorKind } from "../protocol";
 
 const CONNECTOR_VERSION = "zai-1";
 const QUOTA_ENDPOINT = "https://api.z.ai/api/monitor/usage/quota/limit";
-/** Copy: an account without a GLM Coding Plan answers this msg and is not an error. */
-const NO_CODING_PLAN = /不存在\s*coding\s*plan|no\s+coding\s+plan/i;
 
 /** Only the quota answer carries limits. */
 function zaiLimitCall(url: string): LimitCall | undefined {
   if (url !== QUOTA_ENDPOINT) {
     return undefined;
   }
-  return { limit: "quota", problem: zaiQuotaProblem };
+  return { limit: "quota" };
 }
-
-const AMOUNTS = ["percentage", "currentValue", "usage", "remaining"] as const;
 
 /** The percentage of the service is rounded; the amounts, when it names both, are exact. */
 const reader: UpstreamReader = {
@@ -91,17 +86,6 @@ const reader: UpstreamReader = {
     }) };
   },
 };
-
-function zaiQuotaProblem(answer: unknown): BridgeErrorKind | undefined {
-  if (!isRecord(answer)) return undefined;
-  if (answer["success"] === true) {
-    const limits = isRecord(answer["data"]) ? answer["data"]["limits"] : undefined;
-    return Array.isArray(limits) && limits.every(isRecord) && limits.every((limit) => AMOUNTS.every((name) => limit[name] === undefined))
-      ? "noData" : undefined;
-  }
-  const msg = answer["msg"];
-  return typeof msg === "string" && NO_CODING_PLAN.test(msg) ? "noData" : undefined;
-}
 
 export const zaiConnector: ConnectorModule = {
   providerId: "zai",
