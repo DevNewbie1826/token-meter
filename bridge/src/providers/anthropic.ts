@@ -189,7 +189,6 @@ async function exchangeAnthropicToken(
     fetcher,
     signal,
     endpointLabel: "Anthropic token refresh",
-    extraSecrets: [credential.secret, oauth.access, refreshToken],
   });
   const data = await response.json();
   const access = nonEmptyField(data, "access_token");
@@ -398,7 +397,6 @@ async function fetchBootstrapIdentity(
       fetcher,
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       endpointLabel: "Anthropic bootstrap identity endpoint",
-      extraSecrets: [accessToken],
     });
     const data = await response.json();
     const oauthAccount = recordField(data, "oauth_account");
