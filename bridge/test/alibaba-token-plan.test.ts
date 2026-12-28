@@ -627,6 +627,27 @@ describe("alibaba-token-plan auth — duplex prompts", () => {
     });
   });
 
+  test("skips the cookie question when the form gave the API key and left the optional cookie blank", async () => {
+    stubFetch((url) => (url === `${INTL_BASE_URL}/models` ? okModels() : undefined));
+    const prompts: AuthPrompt[] = [];
+    const result = await alibabaTokenPlanAuth.login(
+      "apiKey",
+      { apiKey: API_TOKEN },
+      {
+        onEvent: () => {},
+        requestInput: async (prompt) => {
+          prompts.push(prompt);
+          if (prompt.inputKind !== "apiBaseUrl") throw new Error("unexpected cookie prompt");
+          return "1";
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(prompts).toEqual([{ prompt: REGION_PROMPT, inputKind: "apiBaseUrl", sensitive: false }]);
+    expect(result.credential).toEqual({ kind: "apiKey", secret: API_TOKEN });
+    expect(fetchCalls).toHaveLength(1);
+  });
+
   test("menu choice 2 pins China: CN auth URL, CN /models validation, CN cookie prompt", async () => {
     stubFetch((url) => (url === `${CN_BASE_URL}/models` ? okModels() : undefined));
     const events: AuthEvent[] = [];

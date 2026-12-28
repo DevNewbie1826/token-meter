@@ -284,8 +284,9 @@ async function resolveApiKey(inputs: LoginInputs, events: AuthEvents, signal: Ab
 
 /**
  * Structured cookieHeader first (an explicitly blank string is a deliberate
- * skip, like OMP's allowEmpty answer); a missing input falls back to the
- * duplex cookie prompt where one is available.
+ * skip, like OMP's allowEmpty answer). A form that gave the API key and left
+ * the optional field missing also means skip; otherwise a missing input falls
+ * back to the duplex cookie prompt where one is available.
  */
 async function resolveCookieHeader(
   inputs: LoginInputs,
@@ -293,8 +294,11 @@ async function resolveCookieHeader(
   signal: AbortSignal,
   cookiePrompt: string,
 ): Promise<string> {
-  if (inputs.cookieHeader !== undefined || events.requestInput === undefined) {
-    return inputs.cookieHeader ?? "";
+  if (inputs.cookieHeader !== undefined) {
+    return inputs.cookieHeader;
+  }
+  if ((inputs.apiKey?.trim() ?? "") !== "" || events.requestInput === undefined) {
+    return "";
   }
   const pasted = await events.requestInput({ prompt: cookiePrompt, inputKind: "cookieHeader", sensitive: true }, signal);
   throwIfLoginAborted(signal);
