@@ -429,20 +429,37 @@ final class TokenMeterViewModel: ObservableObject {
         }
     }
 
-    /// Scheduled refresh: only accounts the coordinator says are due.
+    /// Scheduled refresh: only accounts the coordinator says are due. Each
+    /// account fetches independently and updates its own card when done;
+    /// this returns once every due account has finished.
     func refreshDueAccounts() async {
         guard !isQuitting else { return }
+        var tasks: [Task<Void, Never>] = []
         for provider in catalog.providers {
             guard let account = accountsByProvider[provider.id] else { continue }
             let key = AccountKey(providerId: provider.id, accountRef: account.accountRef)
-            _ = await refreshCoordinator.refreshIfDue(
-                key: key,
-                connectorId: provider.id,
-                credentialRevision: account.credentialRevision
-            )
-            await updateCard(for: key)
+            tasks.append(Task { [weak self] in
+                guard let self else { return }
+                await self.refreshDueAccount(key)
+            })
+        }
+        for task in tasks {
+            await task.value
         }
         await rescheduleAutomation()
+    }
+
+    private func refreshDueAccount(_ key: AccountKey) async {
+        guard !isQuitting,
+              let account = accountsByProvider[key.providerId],
+              account.accountRef == key.accountRef
+        else { return }
+        _ = await refreshCoordinator.refreshIfDue(
+            key: key,
+            connectorId: key.providerId,
+            credentialRevision: account.credentialRevision
+        )
+        await updateCard(for: key)
     }
 
     private func handleWake() {

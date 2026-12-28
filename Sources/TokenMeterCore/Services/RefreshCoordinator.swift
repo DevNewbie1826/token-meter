@@ -200,14 +200,19 @@ public actor RefreshCoordinator {
         return await flight.value
     }
 
-    /// Next scheduled refresh deadline, if any.
+    /// Next scheduled refresh deadline, if any. An account with a fetch in
+    /// flight has its deadline handled by that fetch and does not count.
     public func nextDueMs(for key: AccountKey) -> Int64? {
-        states[key]?.dueAtMs
+        guard flights[key] == nil else { return nil }
+        return states[key]?.dueAtMs
     }
 
-    /// Earliest refresh deadline across every live account, if any.
+    /// Earliest refresh deadline across every live account that is not
+    /// already being fetched.
     public func nextDueMs() -> Int64? {
-        states.values.compactMap(\.dueAtMs).min()
+        states.compactMap { key, state in
+            flights[key] == nil ? state.dueAtMs : nil
+        }.min()
     }
 
     /// Fetch time of the current last-good report, when one is retained.
