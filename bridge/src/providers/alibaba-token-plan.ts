@@ -1,15 +1,12 @@
 /**
- * Alibaba QwenCloud Token Plan provider: apiKey auth module plus a
- * browser-session usage connector, hand-ported from the pinned oh-my-pi
- * checkout (SHA 8500092296621a6826b7136e840f8a59ea338958). No OMP code is
- * imported or executed here; endpoints, headers, request bodies and
- * normalization boundaries mirror:
+ * Alibaba QwenCloud Token Plan provider: apiKey auth module plus the quota
+ * connector. The quota reader is the unchanged upstream copy at
+ * bridge/upstream/copies/packages/ai/src/usage/alibaba-token-plan.ts (pinned
+ * v19.8.15, 104132af441ab8eeff2c08f724d4a9b84228667e), run through the shared
+ * fetchUpstreamUsage connection. Login, credential parse/serialize and the
+ * provider facts stay ours, hand-ported from the pinned oh-my-pi checkout
+ * (SHA 8500092296621a6826b7136e840f8a59ea338958):
  *
- *   packages/ai/src/usage/alibaba-token-plan.ts
- *     Console session lookup (QwenCloud user/info.json secToken / China
- *     console page SEC_TOKEN), CSRF cookie derivation, the gateway POST to
- *     zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage, the gateway data
- *     unwrap, percent normalization and the 5h/7d window mapping.
  *   packages/ai/src/registry/alibaba-token-plan.ts
  *     The apiKey login flow: region selection, the subscribe/auth URL, key
  *     validation, the browser Cookie header paste step and credential
@@ -20,18 +17,15 @@
  *     validateApiKeyAgainstModelsEndpoint (GET {baseUrl}/models, Bearer).
  *   packages/catalog/src/wire/alibaba-token-plan.ts
  *     The credential parse/serialize contract ({token, cookie?, baseUrl?}).
- *
- * OMP returns null on every soft failure; the bridge must fail typed
- * instead, so an unusable session or gateway payload and a payload with no
- * utilization windows map to noData. Severity follows the shared wire bands
- * (warning >=0.8, critical >=0.95), not OMP's provider-local ladder. Deviations from OMP are marked inline with "PORT NOTE".
  */
 
 import type { ProviderDefinition } from "./definition";
-import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
-import type { BridgeRequest, BridgeSuccessResponse, UsageReport, UsageWindow } from "../protocol";
+import { BridgeError, isRecord } from "../protocol";
+import type { BridgeRequest, BridgeSuccessResponse } from "../protocol";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
+import { fetchUpstreamUsage, type LimitCall } from "../connectors/upstream";
+import { alibabaTokenPlanUsageProvider } from "#upstream/usage/alibaba-token-plan";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 
 const PROVIDER_ID = "alibaba-token-plan";
@@ -82,132 +76,29 @@ function serializeAlibabaTokenPlanCredential(token: string, cookie: string, base
   return JSON.stringify(payload);
 }
 
-// --- Shared numeric normalizers (usage/shared.ts, catalog utils.ts) ---
+// --- Quota reader wiring (unchanged copy) ---
 
-function toNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
-/** Ported parsePositiveTimestamp: seconds or milliseconds epoch, positive only. */
-function parsePositiveTimestamp(value: unknown): number | undefined {
-  const parsed = toNumber(value);
-  if (parsed === undefined || parsed <= 0) return undefined;
-  return parsed < 1_000_000_000_000 ? parsed * 1000 : parsed;
-}
-
-// --- Console configs (usage/alibaba-token-plan.ts) ---
-
-const USAGE_API = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage";
-const BROWSER_USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const ALIBABA_TOKEN_PLAN_BASE_URL = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
 const ALIBABA_TOKEN_PLAN_CN_BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 const INTERNATIONAL_AUTH_URL = "https://home.qwencloud.com/billing/subscription/token-plan-individual";
 const CHINA_AUTH_URL = "https://www.aliyun.com/benefit/scene/tokenplan";
-const JSON_ACCEPT = "application/json, text/plain, */*";
 
-const INTERNATIONAL_CONSOLE = {
-  origin: "https://home.qwencloud.com",
-  dashboardUrl: "https://home.qwencloud.com/billing/subscription/token-plan-individual",
-  sessionUrl: "https://home.qwencloud.com/tool/user/info.json",
-  gatewayAction: "IntlBroadScopeAspnGateway",
-  region: "ap-southeast-1",
-  usageUrl: `https://cs-data.qwencloud.com/data/api.json?product=sfm_bailian&action=IntlBroadScopeAspnGateway&api=${encodeURIComponent(USAGE_API)}`,
-  cornerstoneParam: {
-    domain: "home.qwencloud.com",
-    consoleSite: "QWENCLOUD",
-    console: "ONE_CONSOLE",
-    xsp_lang: "en-US",
-    protocol: "V2",
-    productCode: "p_efm",
-  },
-} as const;
-
-const CHINA_CONSOLE = {
-  origin: "https://bailian.console.aliyun.com",
-  dashboardUrl: "https://bailian.console.aliyun.com/cn-beijing?tab=plan",
-  sessionUrl: "https://bailian.console.aliyun.com/cn-beijing?tab=plan",
-  gatewayAction: "BroadScopeAspnGateway",
-  region: "cn-beijing",
-  usageUrl: `https://bailian-cs.console.aliyun.com/data/api.json?action=BroadScopeAspnGateway&product=sfm_bailian&api=${encodeURIComponent(USAGE_API)}`,
-  cornerstoneParam: {
-    feURL: "https://bailian.console.aliyun.com/cn-beijing?tab=plan#/efm/subscription/token-plan/personal",
-    protocol: "V2",
-    console: "ONE_CONSOLE",
-    productCode: "p_efm",
-    switchAgent: 12608464,
-    switchUserType: 3,
-    domain: "bailian.console.aliyun.com",
-    consoleSite: "BAILIAN_ALIYUN",
-    userNickName: "",
-    userPrincipalName: "",
-    xsp_lang: "zh-CN",
-  },
-} as const;
-
-type ConsoleConfig = typeof INTERNATIONAL_CONSOLE | typeof CHINA_CONSOLE;
-
-// --- Gateway payload normalization (usage/alibaba-token-plan.ts) ---
-
-function extractCookieValue(header: string, name: string): string | undefined {
-  for (const segment of header.split(";")) {
-    const separator = segment.indexOf("=");
-    if (separator < 0 || segment.slice(0, separator).trim() !== name) continue;
-    const value = segment.slice(separator + 1).trim();
-    return value || undefined;
-  }
-  return undefined;
-}
-
-function unwrapGatewayData(value: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  let current = value;
-  const data = current["Data"];
-  if (typeof data === "string") {
-    try {
-      const parsed: unknown = JSON.parse(data);
-      if (isRecord(parsed)) current = parsed;
-    } catch {
-      // OMP keeps the envelope as-is when the inner Data string is not JSON.
-    }
-  }
-  const dataV2 = current["DataV2"];
-  if (isRecord(dataV2) && isRecord(dataV2["data"])) current = dataV2["data"];
-  const nested = current["data"];
-  if (isRecord(nested)) current = nested;
-  return current;
-}
-
-/** Ported parseUsedFraction: percent (or already-fractional) value, clamped to [0, 1]. */
-function parseUsedFraction(value: unknown): number | undefined {
-  const parsed = toNumber(value);
-  if (parsed === undefined || parsed < 0) return undefined;
-  return Math.min(1, parsed > 1 ? parsed / 100 : parsed);
-}
-
-function buildWindow(
-  id: string,
-  label: string,
-  usedFraction: number | undefined,
-  resetsAtMs: number | undefined,
-): UsageWindow | undefined {
-  if (usedFraction === undefined) return undefined;
+/** The session lookup and the gateway behind it serve the same limits, and the last answer counts. */
+function quotaLimitCall(url: string): LimitCall {
+  if (!url.includes("/data/api.json")) return { limit: "quota" };
   return {
-    id,
-    label,
-    unit: "percent",
-    resolvedFraction: usedFraction,
-    used: usedFraction * 100,
-    severity: severityForFraction(usedFraction),
-    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
+    limit: "quota",
+    problem: (answer) => {
+      if (!isRecord(answer)) return undefined;
+      if (answer["code"] === "ConsoleNeedLogin") return "authRequired";
+      const data = answer["data"];
+      if (isRecord(data) && data["success"] === false && String(data["errorCode"]).endsWith(".NotAuthorised")) {
+        return "permissionDenied";
+      }
+      // Another refusal, or a plan without any limit: read, and nothing to show.
+      const refused = answer["successResponse"] === false || !isRecord(data) || data["success"] === false;
+      return refused || !JSON.stringify(answer).includes("Percentage") ? "noData" : undefined;
+    },
   };
 }
 
@@ -225,161 +116,29 @@ export async function fetchAlibabaTokenPlanUsage(input: {
   readonly nowMs: number;
 }): Promise<BridgeSuccessResponse> {
   const { request, fetcher, nowMs } = input;
-  if (request.providerId !== PROVIDER_ID) {
-    throw new BridgeError("invalidProvider", `connector "${CONNECTOR_VERSION}" only serves providerId "${PROVIDER_ID}"`);
-  }
   const credential = request.credential;
-  if (credential === undefined) {
-    throw new BridgeError("missingCredential", `${PROVIDER_ID} usage requires a credential`);
-  }
-  if (credential.kind !== "apiKey") {
+  if (credential !== undefined && credential.kind !== "none" && credential.kind !== "apiKey") {
     throw new BridgeError("invalidPolicy", `${PROVIDER_ID} usage requires an apiKey credential`);
   }
-  const parsed = parseAlibabaTokenPlanCredential(credential.secret);
-  if (parsed === null) {
-    throw new BridgeError("invalidPolicy", `${PROVIDER_ID} credential secret is not a token-plan credential`);
+  if (credential?.kind === "apiKey") {
+    const parsed = parseAlibabaTokenPlanCredential(credential.secret);
+    if (parsed === null) {
+      throw new BridgeError("invalidPolicy", `${PROVIDER_ID} credential secret is not a token-plan credential`);
+    }
+    if (parsed.cookie === undefined) {
+      throw new BridgeError("invalidPolicy", "alibaba-token-plan usage requires the browser cookie credential");
+    }
   }
-  const cookie = parsed.cookie;
-  if (cookie === undefined) {
-    throw new BridgeError("invalidPolicy", "alibaba-token-plan usage requires the browser cookie credential");
-  }
-
-  const isChina = parsed.baseUrl === ALIBABA_TOKEN_PLAN_CN_BASE_URL;
-  const consoleConfig: ConsoleConfig = isChina ? CHINA_CONSOLE : INTERNATIONAL_CONSOLE;
-  const signal = AbortSignal.timeout(Math.max(1, request.deadlineAtMs - nowMs));
-
-  // The China session endpoint answers with the console HTML page, whose raw
-  // text callProviderHttp does not expose; the fetcher below tees the body so
-  // the SEC_TOKEN regex can run while the call still goes through
-  // callProviderHttp. Keep OMP's manual redirects on both cookie-bearing calls.
-  let sessionText: string | undefined;
-  const sessionFetcher: Fetcher = async (url, init) => {
-    const response = await fetcher(url, init);
-    const text = await response.text();
-    sessionText = text;
-    return text === "" ? new Response(null, { status: response.status }) : new Response(text, { status: response.status, headers: response.headers });
-  };
-
-  const session = await callProviderHttp({
-    call: {
-      url: consoleConfig.sessionUrl,
-      redirect: "manual",
-      headers: {
-        Accept: isChina ? "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8" : JSON_ACCEPT,
-        Cookie: cookie,
-        Referer: `${consoleConfig.origin}/`,
-        "User-Agent": BROWSER_USER_AGENT,
-      },
-    },
-    fetcher: sessionFetcher,
-    signal,
-    endpointLabel: "token-plan console session",
-  });
-
-  const secToken = isChina ? secTokenFromChinaPage(sessionText) : await secTokenFromQwenCloudSession(session);
-
-  const csrf = extractCookieValue(cookie, "login_aliyunid_csrf") ?? extractCookieValue(cookie, "csrf");
-  const gatewayHeaders: Record<string, string> = {
-    Accept: JSON_ACCEPT,
-    "Content-Type": "application/x-www-form-urlencoded",
-    Cookie: cookie,
-    Origin: consoleConfig.origin,
-    Referer: consoleConfig.dashboardUrl,
-    "User-Agent": BROWSER_USER_AGENT,
-    "X-Requested-With": "XMLHttpRequest",
-  };
-  if (csrf !== undefined) {
-    gatewayHeaders["x-xsrf-token"] = csrf;
-    gatewayHeaders["x-csrf-token"] = csrf;
-  }
-  const body = new URLSearchParams({
-    product: "sfm_bailian",
-    action: consoleConfig.gatewayAction,
-    region: consoleConfig.region,
-    sec_token: secToken,
-    params: JSON.stringify({
-      Api: USAGE_API,
-      Data: {
-        cornerstoneParam: {
-          ...(isChina ? { feTraceId: crypto.randomUUID() } : {}),
-          ...consoleConfig.cornerstoneParam,
-        },
-      },
-      V: "1.0",
-    }),
-  }).toString();
-
-  const usage = await callProviderHttp({
-    call: { url: consoleConfig.usageUrl, method: "POST", headers: gatewayHeaders, body, redirect: "manual" },
+  return fetchUpstreamUsage({
+    reader: alibabaTokenPlanUsageProvider,
+    request,
     fetcher,
-    signal,
-    endpointLabel: "token-plan usage gateway",
-  });
-
-  const payload = await usage.json();
-  if (!isRecord(payload) || payload["successResponse"] === false || !isRecord(payload["data"])) {
-    throw new BridgeError("noData", "token-plan usage gateway returned an unusable payload");
-  }
-  const responseData = unwrapGatewayData(payload["data"]);
-  // PORT NOTE: OMP also extracts an accountId for its limit scope/metadata;
-  // the bridge UsageWindow has no such field, so it is dropped here.
-  const windows = [
-    buildWindow(
-      "credits:5h",
-      "5 Hour Credits",
-      parseUsedFraction(responseData["per5HourPercentage"]),
-      parsePositiveTimestamp(responseData["per5HourResetTime"]),
-    ),
-    buildWindow(
-      "credits:7d",
-      "7 Day Credits",
-      parseUsedFraction(responseData["per1WeekPercentage"]),
-      parsePositiveTimestamp(responseData["per1WeekResetTime"]),
-    ),
-  ].filter((window): window is UsageWindow => window !== undefined);
-  if (windows.length === 0) {
-    throw new BridgeError("noData", "token-plan usage payload carried no utilization windows");
-  }
-
-  const report: UsageReport = {
-    productKind: "quota",
-    sourceKind: "browserSession",
-    fetchedAtMs: nowMs,
+    nowMs,
     connectorVersion: CONNECTOR_VERSION,
-    windows,
-  };
-  return {
-    schemaVersion: PROTOCOL_VERSION,
-    requestId: request.requestId,
-    providerId: request.providerId,
-    connectorId: request.connectorId,
-    accountRef: request.accountRef,
-    status: "ok",
-    completedAtMs: nowMs,
-    report,
-  };
-}
-
-function secTokenFromChinaPage(pageText: string | undefined): string {
-  const secToken = /\bSEC_TOKEN\s*:\s*"([^"]+)"/.exec(pageText ?? "")?.[1];
-  if (secToken === undefined) {
-    throw new BridgeError("noData", "China console session page carried no SEC_TOKEN");
-  }
-  return secToken;
-}
-
-async function secTokenFromQwenCloudSession(
-  session: { readonly json: () => Promise<unknown> },
-): Promise<string> {
-  const userPayload = await session.json();
-  if (!isRecord(userPayload) || !isRecord(userPayload["data"])) {
-    throw new BridgeError("noData", "QwenCloud session response carried no secToken");
-  }
-  const secToken = userPayload["data"]["secToken"];
-  if (typeof secToken !== "string" || secToken === "") {
-    throw new BridgeError("noData", "QwenCloud session response carried no secToken");
-  }
-  return secToken;
+    sourceKind: "browserSession",
+    endpointLabel: "Alibaba Token Plan usage",
+    limitCall: quotaLimitCall,
+  });
 }
 
 // --- Auth module (registry/alibaba-token-plan.ts, apiKey flow) ---
