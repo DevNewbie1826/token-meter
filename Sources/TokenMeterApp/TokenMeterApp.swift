@@ -160,6 +160,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
         // Ending the helpers can take seconds; the user must see at once that
         // the app is going.
         sender.windows.forEach { $0.orderOut(nil) }
+        model.beginQuitting()
         Task {
             await model.endOpenOperations()
             finishQuitting(sender)

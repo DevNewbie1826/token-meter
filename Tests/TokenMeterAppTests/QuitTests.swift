@@ -68,6 +68,50 @@ final class QuitTests: XCTestCase {
         await login.value
     }
 
+    func testQuittingDuringABrowserLoginDoesNotBringTheWindowBack() async {
+        let bridge = AppTestBridge()
+        bridge.initialLoginEvents = { _ in [.openUrl(url: "https://login.example")] }
+        bridge.loginOutcome = { _, control in
+            while !control.wasCancelled { try? await Task.sleep(nanoseconds: 5_000_000) }
+            return .failure(.timeout)
+        }
+        let opened = expectation(description: "browser opened")
+        let model = TokenMeterViewModel(
+            credentialStore: AppTestCredentialStore(), bridge: bridge,
+            openURL: { _ in opened.fulfill() })
+        var returns = 0
+        model.onBrowserLoginEnded = { returns += 1 }
+        let finished = expectation(description: "quit finished")
+        let delegate = TokenMeterAppDelegate()
+        delegate.model = model
+        delegate.finishQuitting = { _ in finished.fulfill() }
+        let login = Task { await model.register(providerId: "anthropic", method: .browser) }
+        await fulfillment(of: [opened], timeout: 10)
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
+
+        XCTAssertTrue(model.isQuitting, "from this moment nothing new starts")
+        await fulfillment(of: [finished], timeout: 10)
+        await login.value
+        XCTAssertEqual(returns, 0)
+    }
+
+    func testALoginTheUserStoppedIsNotRegisteredWhenItsAnswerStillComes() async {
+        let bridge = AppTestBridge()
+        let model = TokenMeterViewModel(credentialStore: AppTestCredentialStore(), bridge: bridge)
+        bridge.loginOutcome = { [weak model] request, _ in
+            await model?.cancelLogin(providerId: request.providerId)
+            return .success(LoginSuccess(
+                providerId: request.providerId, completedAtMs: 1,
+                credential: .oauth(access: "old", refresh: "old")))
+        }
+
+        await model.register(providerId: "anthropic", method: .browser)
+
+        XCTAssertFalse(model.isRegistered("anthropic"))
+        XCTAssertEqual(model.progress(for: "anthropic")?.statusText, "취소됨")
+    }
+
     func testQuittingEndsAFetchAndStoresTheTokenThatHadArrived() async throws {
         let credentials = AppTestCredentialStore()
         let renewed = BridgeCredential.oauth(access: "new", refresh: "new")

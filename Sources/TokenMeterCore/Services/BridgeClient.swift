@@ -97,6 +97,7 @@ public struct BridgeClient: Sendable {
         } catch {
             return .failure(.internalError("request encoding failed"))
         }
+        guard !Task.isCancelled else { return .failure(.timeout) }
 
         let process = Process()
         process.executableURL = executableURL
