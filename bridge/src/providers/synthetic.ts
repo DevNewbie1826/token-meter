@@ -108,8 +108,11 @@ const reader: UpstreamReader = {
     const plan = report?.limits ?? [], earlier = earlierLimits(answer);
     const limits = [
       ...earlier.filter(({ id }) => plan.every((limit) => limit.id !== id)),
-      // The plan names only a share; the amounts beside it say more.
-      ...plan.map((limit) => ({ ...limit, amount: earlier.find(({ id, amount }) => id === limit.id && amount.limit !== undefined)?.amount ?? limit.amount })),
+      // The plan names only a share; the amounts beside it say more, and the share stays when they have none.
+      ...plan.map((limit) => {
+        const beside = earlier.find(({ id, amount }) => id === limit.id && amount.limit !== undefined);
+        return beside === undefined ? limit : { ...limit, amount: { ...limit.amount, ...beside.amount } };
+      }),
     ];
     return limits.length === 0 ? null : { limits };
   },
