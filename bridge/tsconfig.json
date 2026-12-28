@@ -8,6 +8,10 @@
     "forceConsistentCasingInFileNames": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@oh-my-pi/*": ["./upstream/shim.ts"]
+    },
     "moduleDetection": "force",
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
