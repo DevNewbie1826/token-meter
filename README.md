@@ -10,7 +10,9 @@ Token Meter는 macOS 메뉴 막대에 프로바이더별 사용 한도를 보여
 - Python 3(`python3`), `git`, macOS 기본 도구(`codesign`, `lsof`, `security`)
 - 이 Mac에서 만든 고정 코드 서명 인증서가 들어 있는 키체인 파일
 
-빌드 스크립트는 임시(ad-hoc) 서명으로 대신하지 않습니다. 빌드 전에 키체인 잠금을 직접 풀어 두어야 하며, 스크립트는 키체인을 열거나 만들지 않습니다. 키체인의 코드 서명 인증서는 다음 명령으로 확인할 수 있습니다.
+인증서가 없으면 한 번만 만듭니다. "키체인 접근" 앱의 메뉴에서 "인증서 지원 > 인증서 생성…"을 고르고, 이름을 정한 뒤 신원 유형은 "자체 서명 루트", 인증서 유형은 "코드 서명"으로 만듭니다. 로그인 키체인에 만들었다면 키체인 파일은 `~/Library/Keychains/login.keychain-db`입니다. 다음 업데이트에도 같은 인증서를 써야 하므로 지우지 않습니다.
+
+빌드 스크립트는 임시(ad-hoc) 서명으로 대신하지 않습니다. 빌드 전에 키체인 잠금을 직접 풀어 두어야 하며(로그인 키체인은 보통 로그인할 때 풀립니다), 스크립트는 키체인을 열거나 만들지 않습니다. 키체인의 코드 서명 인증서는 다음 명령으로 확인할 수 있습니다.
 
 ```sh
 security find-identity -p codesigning '<키체인 파일 경로>'
@@ -26,7 +28,7 @@ security find-identity -p codesigning '<키체인 파일 경로>'
 
 ```sh
 TOKEN_METER_SIGN_IDENTITY='<인증서 이름 또는 SHA-1>' \
-TOKEN_METER_KEYCHAIN='<키체인 파일 경로>' \
+TOKEN_METER_KEYCHAIN='<키체인 파일의 전체 경로>' \
   scripts/build-all.sh
 ```
 

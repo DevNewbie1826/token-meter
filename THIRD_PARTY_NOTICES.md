@@ -76,9 +76,6 @@ oh-my-pi source code pinned at commits
 oh-my-pi. The sync tooling under `bridge/scripts/` reads oh-my-pi source
 facts without importing or executing oh-my-pi code.
 
-`bridge/src/providers/thefarmer.ts` is app-owned and is not derived from
-oh-my-pi.
-
 `bridge/scripts/sync-upstream.ts` copies the pinned release files and upstream
 test answers into `bridge/upstream/` and records their hashes in
 `bridge/upstream/pin.json`; it reads those files without executing upstream
