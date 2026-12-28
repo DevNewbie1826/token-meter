@@ -213,7 +213,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 1125,
         limit: 1500,
         remaining: 375,
-        remainingFraction: 375 / 1500,
       },
     ],
     [
@@ -229,7 +228,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 1125,
         limit: 1500,
         remaining: 375,
-        remainingFraction: 375 / 1500,
       },
     ],
     [
@@ -245,7 +243,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 1125,
         limit: 300,
         remaining: 0,
-        remainingFraction: 0,
       },
     ],
     [
@@ -261,7 +258,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 1125,
         limit: 300,
         remaining: 0,
-        remainingFraction: 0,
       },
     ],
     [
@@ -277,7 +273,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 40,
         limit: 300,
         remaining: 260,
-        remainingFraction: 260 / 300,
       },
     ],
     [
@@ -293,7 +288,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 1125,
         limit: 1500,
         remaining: 375,
-        remainingFraction: 375 / 1500,
       },
     ],
     [
@@ -309,7 +303,6 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
         used: 1125,
         limit: 1500,
         remaining: 375,
-        remainingFraction: 375 / 1500,
       },
     ],
   ];
@@ -318,9 +311,9 @@ describe("github-copilot post-switch — upstream billing unit answers", () => {
     const fetcher = endpointFetch({ billing: 200, billingBody: billingPayload([item]), internal: 404 });
     const response = await fetchWith(API_KEY_CREDENTIAL, fetcher);
     expect(windowById(response, id)).toEqual(expected);
-    expect(response.report.productKind).toBe("billingUsage");
-    expect(response.report.sourceKind).toBe("documentedApi");
-    expect(response.report.connectorVersion).toBe("github-billing-1");
+    expect(response.report.productKind).toBe("quota");
+    expect(response.report.sourceKind).toBe("privateApi");
+    expect(response.report.connectorVersion).toBe("github-copilot-1");
     expectNoSecretInResponse(response, [STATIC_TOKEN]);
   });
 
@@ -408,6 +401,7 @@ describe("github-copilot post-switch — upstream auth rejection answers", () =>
       severity: "ok",
     });
     expect(premiumWindow.resolvedFraction).toBe(200 / 300);
+    expect(response.report.windows.map((window) => window.id)).toEqual([PREMIUM]);
     expect(response.report.productKind).toBe("quota");
     expectNoSecretInResponse(response, secretsFor(credential));
   });
@@ -464,7 +458,6 @@ describe("github-copilot post-switch — upstream quota snapshot unit answers", 
         used: 24817,
         limit: 50000,
         remaining: 25183,
-        remainingFraction: 25183 / 50000,
         resetsAtMs: RESET_MS,
       },
     ],
@@ -481,7 +474,6 @@ describe("github-copilot post-switch — upstream quota snapshot unit answers", 
         used: 200,
         limit: 300,
         remaining: 100,
-        remainingFraction: 100 / 300,
       },
     ],
     [
@@ -500,7 +492,6 @@ describe("github-copilot post-switch — upstream quota snapshot unit answers", 
         used: 500,
         limit: 1500,
         remaining: 1000,
-        remainingFraction: 1000 / 1500,
         resetsAtMs: RESET_MS,
       },
     ],
@@ -517,7 +508,6 @@ describe("github-copilot post-switch — upstream quota snapshot unit answers", 
         used: 60,
         limit: 100,
         remaining: 40,
-        remainingFraction: 40 / 100,
         resetsAtMs: RESET_MS,
       },
     ],
@@ -538,7 +528,6 @@ describe("github-copilot post-switch — upstream quota snapshot unit answers", 
         used: 60,
         limit: 100,
         remaining: 40,
-        remainingFraction: 40 / 100,
         resetsAtMs: RESET_MS,
       },
     ],
