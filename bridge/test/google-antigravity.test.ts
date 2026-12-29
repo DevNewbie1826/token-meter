@@ -28,7 +28,7 @@ const CLIENT_ID = atob(
     "LmNvbQ==",
 );
 const CLIENT_SECRET = atob("R09DU1BYLUs1OEZXUjQ4NkxkTEoxbUxCOHNYQzR6NnFEQWY=");
-const ANTIGRAVITY_UA = "antigravity/hub/2.8.0 (aidev_client; os_type=darwin; arch=arm64; cl=963137146)";
+const ANTIGRAVITY_UA = "antigravity/hub/2.42.0 (aidev_client; os_type=darwin; arch=arm64; cl=963137146)";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json";
