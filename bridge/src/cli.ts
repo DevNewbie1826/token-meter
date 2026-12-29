@@ -11,9 +11,11 @@
  * stdin lines are correlated promptResponse messages, progress/prompt events
  * stream to stderr, and one final response line is written to stdout. Bridge
  * failures print the typed error envelope and exit 1; CLI misuse prints usage
- * to stderr and exits 2.
+ * to stderr and exits 2. When every pipe to the app has closed (the app is
+ * gone), the helper ends promptly with status 141.
  */
 
+import { dlopen, FFIType, ptr as ffiPtr } from "bun:ffi";
 import { readFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { Interface as ReadlineInterface } from "node:readline";
@@ -55,6 +57,121 @@ const USAGE = [
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
 
+const PIPE_CLOSED_EXIT_CODE = 141;
+const OUTPUT_PIPE_POLL_INTERVAL_MS = 50;
+const POLL_CLOSED_BITS = 0x0008 | 0x0010 | 0x0020; // POLLERR | POLLHUP | POLLNVAL
+
+type PollFn = (fds: ReturnType<typeof ffiPtr>, count: number, timeoutMs: number) => number;
+
+const loadedPollLibraries: unknown[] = [];
+
+function loadPoll(): PollFn | undefined {
+  const candidates = process.platform === "darwin"
+    ? ["/usr/lib/libSystem.B.dylib", "libSystem.B.dylib"]
+    : ["libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6"];
+  for (const libraryPath of candidates) {
+    try {
+      const library = dlopen(libraryPath, {
+        poll: {
+          args: [FFIType.ptr, FFIType.u64, FFIType.i32],
+          returns: FFIType.i32,
+        },
+      });
+      loadedPollLibraries.push(library);
+      const poll = library.symbols.poll;
+      return (fds, count, timeoutMs) => Number(poll(fds, count, timeoutMs));
+    } catch { // no-excuse-ok: catch — a missing libc candidate falls through to the next path.
+    }
+  }
+  return undefined;
+}
+
+function isBrokenPipeError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EPIPE";
+}
+
+type AppPipeWatch = {
+  markInputClosed(): void;
+  stop(): void;
+};
+
+/**
+ * Watches the helper's stdout/stderr pipes for the app closing its read ends.
+ * poll(2) reports POLLHUP on a closed socketpair and POLLERR on a closed OS
+ * pipe; a write error also marks that stream closed. Once stdin has ended and
+ * both output pipes are gone the app is dead and the helper exits 141.
+ */
+function startAppPipeWatch(): AppPipeWatch {
+  let inputClosed = false;
+  let stdoutClosed = false;
+  let stderrClosed = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const poll = loadPoll();
+  const descriptors = new Uint8Array(16);
+  const descriptorView = new DataView(descriptors.buffer);
+
+  const exitClosed = (): never => {
+    stopped = true;
+    if (timer !== undefined) clearInterval(timer);
+    process.exit(PIPE_CLOSED_EXIT_CODE);
+  };
+
+  const checkClosed = (): void => {
+    if (stopped) return;
+    if (poll !== undefined && (!stdoutClosed || !stderrClosed)) {
+      const openFds: number[] = [];
+      if (!stdoutClosed) openFds.push(1);
+      if (!stderrClosed) openFds.push(2);
+      for (let index = 0; index < openFds.length; index += 1) {
+        descriptorView.setInt32(index * 8, openFds[index] ?? 0, true);
+        descriptorView.setInt16(index * 8 + 4, 0, true);
+        descriptorView.setInt16(index * 8 + 6, 0, true);
+      }
+      const ready = poll(ffiPtr(descriptors), openFds.length, 0);
+      if (ready > 0) {
+        for (let index = 0; index < openFds.length; index += 1) {
+          const revents = descriptorView.getInt16(index * 8 + 6, true);
+          if ((revents & POLL_CLOSED_BITS) === 0) continue;
+          if (openFds[index] === 1) stdoutClosed = true;
+          else stderrClosed = true;
+        }
+      }
+    }
+    if (inputClosed && stdoutClosed && stderrClosed) {
+      exitClosed();
+    }
+  };
+
+  const onStdoutError = (error: unknown): void => {
+    if (!isBrokenPipeError(error)) return;
+    stdoutClosed = true;
+    checkClosed();
+  };
+  const onStderrError = (error: unknown): void => {
+    if (!isBrokenPipeError(error)) return;
+    stderrClosed = true;
+    checkClosed();
+  };
+  process.stdout.on("error", onStdoutError);
+  process.stderr.on("error", onStderrError);
+  timer = setInterval(checkClosed, OUTPUT_PIPE_POLL_INTERVAL_MS);
+  timer.unref();
+
+  return {
+    markInputClosed() {
+      inputClosed = true;
+      checkClosed();
+    },
+    stop() {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    },
+  };
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const [command, ...flags] = argv;
   switch (command) {
@@ -91,6 +208,10 @@ async function runUsage(flags: readonly string[]): Promise<number> {
     return 2;
   }
   const raw = await Bun.stdin.text();
+  // Usage stdin ends after its one request; the output pipes stay open until
+  // the app reads the answer, so closing them means the app is gone.
+  const pipes = startAppPipeWatch();
+  pipes.markInputClosed();
   let request: BridgeRequest | undefined;
   try {
     request = parseBridgeRequest(raw);
@@ -100,6 +221,8 @@ async function runUsage(flags: readonly string[]): Promise<number> {
   } catch (error) { // no-excuse-ok: catch — CLI boundary; failureEnvelope narrows BridgeError internally.
     process.stdout.write(`${encodeBridgeResponse(failureEnvelope(request, error))}\n`);
     return 1;
+  } finally {
+    pipes.stop();
   }
 }
 
@@ -109,12 +232,18 @@ async function runLogin(flags: readonly string[]): Promise<number> {
     return 2;
   }
   const reader = new StdinLineReader();
-  return await runLoginSession({
-    readLine: () => reader.readLine(),
-    writeOutput: line => process.stdout.write(`${line}\n`),
-    writeEvent: line => process.stderr.write(`${line}\n`),
-    closeInput: () => reader.close(),
-  });
+  const pipes = startAppPipeWatch();
+  try {
+    return await runLoginSession({
+      readLine: () => reader.readLine(),
+      writeOutput: line => process.stdout.write(`${line}\n`),
+      writeEvent: line => process.stderr.write(`${line}\n`),
+      closeInput: () => reader.close(),
+      onInputClosed: () => pipes.markInputClosed(),
+    });
+  } finally {
+    pipes.stop();
+  }
 }
 
 /** Injectable line transport used by the real CLI and deterministic tests. */
@@ -123,6 +252,7 @@ export type LoginSessionIO = {
   readonly writeOutput: (line: string) => void;
   readonly writeEvent: (line: string) => void;
   readonly closeInput: () => void;
+  readonly onInputClosed?: () => void;
 };
 
 /** Runs one versioned duplex login session over an NDJSON line transport. */
@@ -135,9 +265,9 @@ export async function runLoginSession(io: LoginSessionIO): Promise<number> {
       throw new BridgeError("invalidRequest", "login session produced no request line");
     }
     request = parseLoginRequest(firstLine);
-    prompts = new PromptResponseRouter(io);
+    prompts = new PromptResponseRouter(io, request.method === "browser");
     prompts.start();
-    const response = await loginViaAuthModule(request, prompts.events);
+    const response = await loginViaAuthModule(request, prompts);
     prompts.throwIfFailed();
     io.writeOutput(JSON.stringify(response));
     return 0;
@@ -151,7 +281,7 @@ export async function runLoginSession(io: LoginSessionIO): Promise<number> {
   }
 }
 
-async function loginViaAuthModule(request: LoginRequest, events: AuthEvents): Promise<LoginResponse> {
+async function loginViaAuthModule(request: LoginRequest, prompts: PromptResponseRouter): Promise<LoginResponse> {
   const auth = lookupAuth(request.providerId);
   if (auth === undefined) {
     throw new BridgeError("invalidProvider", `no auth module registered for providerId "${request.providerId}"`);
@@ -159,6 +289,7 @@ async function loginViaAuthModule(request: LoginRequest, events: AuthEvents): Pr
   if (!auth.methods.includes(request.method)) {
     throw new BridgeError("invalidRequest", `provider "${request.providerId}" does not offer login method "${request.method}"`);
   }
+  prompts.throwIfFailed();
   const remainingMs = Math.max(1, request.deadlineAtMs - Date.now());
   const controller = new AbortController();
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -171,18 +302,34 @@ async function loginViaAuthModule(request: LoginRequest, events: AuthEvents): Pr
       ));
     }, remainingMs);
   });
+  let stopInput: (() => void) | undefined;
+  const inputClosed = new Promise<never>((_resolve, reject) => {
+    stopInput = prompts.onFailure(error => {
+      controller.abort(error);
+      reject(error);
+    });
+  });
+  inputClosed.catch(() => undefined);
   let result: LoginResult;
   try {
     result = await Promise.race([
-      auth.login(request.method, request.inputs ?? {}, events, controller.signal),
+      auth.login(request.method, request.inputs ?? {}, prompts.events, controller.signal),
       deadline,
+      inputClosed,
     ]);
   } catch (error) {
+    const inputFailure = prompts.failedError();
+    const interrupted = (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
+      || (error instanceof BridgeError && (error.kind === "timeout" || error.kind === "transport"));
+    if (inputFailure !== undefined && interrupted) {
+      throw inputFailure;
+    }
     if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
       throw new BridgeError("timeout", `login for provider "${request.providerId}" exceeded its deadline`);
     }
     throw error;
   } finally {
+    stopInput?.();
     if (deadlineTimer !== undefined) {
       clearTimeout(deadlineTimer);
     }
@@ -202,11 +349,13 @@ class PromptResponseRouter {
 
   private readonly pending = new Map<string, PendingPrompt>();
   private readonly secrets = new Set<string>();
+  private readonly failureListeners = new Set<(error: BridgeError) => void>();
   private failed: BridgeError | undefined;
   private inputEnded = false;
+  private inputClosedReported = false;
   private closed = false;
 
-  constructor(private readonly io: LoginSessionIO) {
+  constructor(private readonly io: LoginSessionIO, private readonly stopOnInputEnd = false) {
     this.events = {
       onEvent: event => io.writeEvent(JSON.stringify(event)),
       requestInput: (prompt, signal) => this.requestInput(prompt, signal),
@@ -223,6 +372,21 @@ class PromptResponseRouter {
     }
   }
 
+  failedError(): BridgeError | undefined {
+    return this.failed;
+  }
+
+  onFailure(listener: (error: BridgeError) => void): () => void {
+    if (this.failed !== undefined) {
+      listener(this.failed);
+      return () => undefined;
+    }
+    this.failureListeners.add(listener);
+    return () => {
+      this.failureListeners.delete(listener);
+    };
+  }
+
   sensitiveValues(): readonly string[] {
     return [...this.secrets];
   }
@@ -230,6 +394,7 @@ class PromptResponseRouter {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.failureListeners.clear();
     const error = new BridgeError("transport", "login session closed while waiting for input");
     for (const [requestId, pending] of this.pending) {
       pending.signal.removeEventListener("abort", pending.onAbort);
@@ -241,7 +406,9 @@ class PromptResponseRouter {
   private async requestInput(prompt: AuthPrompt, signal: AbortSignal): Promise<string> {
     this.throwIfFailed();
     if (this.inputEnded) {
-      throw new BridgeError("transport", "login input ended before a prompt response was received");
+      const error = new BridgeError("transport", "login input ended before a prompt response was received");
+      this.fail(error);
+      throw this.failed ?? error;
     }
     if (signal.aborted) {
       throw new BridgeError("timeout", "login was cancelled while waiting for input");
@@ -276,9 +443,16 @@ class PromptResponseRouter {
       while (!this.closed) {
         const line = await this.io.readLine();
         if (line === undefined) {
+          if (this.closed) return;
           this.inputEnded = true;
-          if (this.pending.size > 0) {
-            this.fail(new BridgeError("transport", "login input ended before a prompt response was received"));
+          this.reportInputClosed();
+          if (this.pending.size > 0 || this.stopOnInputEnd) {
+            this.fail(new BridgeError(
+              "transport",
+              this.pending.size > 0
+                ? "login input ended before a prompt response was received"
+                : "login input ended",
+            ));
           }
           return;
         }
@@ -305,14 +479,26 @@ class PromptResponseRouter {
       }
     } catch {
       if (!this.closed) {
+        this.inputEnded = true;
+        this.reportInputClosed();
         this.fail(new BridgeError("transport", "unable to read login prompt responses"));
       }
     }
   }
 
+  private reportInputClosed(): void {
+    if (this.inputClosedReported) return;
+    this.inputClosedReported = true;
+    this.io.onInputClosed?.();
+  }
+
   private fail(error: BridgeError): void {
     if (this.failed !== undefined || this.closed) return;
     this.failed = error;
+    for (const listener of [...this.failureListeners]) {
+      listener(error);
+    }
+    this.failureListeners.clear();
     for (const [requestId, pending] of this.pending) {
       pending.signal.removeEventListener("abort", pending.onAbort);
       this.pending.delete(requestId);
@@ -396,8 +582,15 @@ function writeRotationNotice(request: BridgeRequest, refreshedCredential: Bridge
     completedAtMs: Date.now(),
     refreshedCredential,
   };
-  // Synchronous: once this returns the line is in the pipe and outlives us.
-  writeSync(1, `${JSON.stringify(notice)}\n`);
+  try {
+    // Synchronous: once this returns the line is in the pipe and outlives us.
+    writeSync(1, `${JSON.stringify(notice)}\n`);
+  } catch (error) {
+    if (isBrokenPipeError(error)) {
+      process.exit(PIPE_CLOSED_EXIT_CODE);
+    }
+    throw error;
+  }
 }
 
 export function failureEnvelope(request: BridgeRequest | undefined, error: unknown): BridgeErrorResponse {
