@@ -77,15 +77,17 @@ bun scripts/sync-upstream.ts --check <tag>
 bun scripts/sync-upstream.ts --apply <tag>
 ```
 
-- `--verify` checks every pinned hash and that the pin is no more than 30 days
-  old.
+- `--verify` checks the pinned hash of every copied file and upstream test
+  answer, and that the pin is no more than 30 days old.
 - `--check <tag>` clones that oh-my-pi release tag into a temporary folder and
   prints, per provider, changed/added/removed quota readers, login reference
   files and test answers.
 - `--apply <tag>` refuses uncommitted changes under `upstream/` (including
   untracked files). Otherwise it reads everything first, then rewrites
-  `copies/`, `answers/`, the shim links and `pin.json`. Review with `git diff`;
-  `git checkout` undoes the change. Login code under `src/providers/` is not
+  `copies/`, `answers/`, the shim links and `pin.json`. Changed files show in
+  `git diff` and `git checkout` brings them back; files the tag adds are new
+  and untracked, they show in `git status` and are removed by hand. Login
+  code under `src/providers/` is not
   copied; update it by hand when `--check` reports login changes, then run
   `bun run typecheck` and `bun test`.
 
