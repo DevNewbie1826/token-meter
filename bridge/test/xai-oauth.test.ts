@@ -210,13 +210,13 @@ describe("xAI exact amount ratios", () => {
     used: { val: 120 }, monthlyLimit: { val: 100 },
   };
   const onDemand = { onDemandUsed: { val: 120 }, onDemandCap: { val: 100 } };
-  // Both source amounts are finite; their ratio is not a valid wire number.
+  // Both source amounts are finite; their share overflows to used up.
   const monthlyOverflow = { ...monthly, used: { val: Number.MAX_VALUE }, monthlyLimit: { val: Number.MIN_VALUE } };
   const onDemandOverflow = { onDemandUsed: { val: Number.MAX_VALUE }, onDemandCap: { val: Number.MIN_VALUE } };
   // [id, used, limit, resolvedFraction, severity, remaining]
   const credit = ["xai-oauth:credits:1w", 42, 100, 0.42, "ok", 58];
-  const monthlyOverflowRow = ["xai-oauth:included:1mo", undefined, 5e-324, Infinity, "exhausted", 0];
-  const onDemandOverflowRow = ["xai-oauth:on-demand", undefined, 5e-324, Infinity, "exhausted", 0];
+  const monthlyOverflowRow = ["xai-oauth:included:1mo", undefined, 5e-324, 1, "exhausted", 0];
+  const onDemandOverflowRow = ["xai-oauth:on-demand", undefined, 5e-324, 1, "exhausted", 0];
   const unread = ["unread:1", undefined, undefined, undefined, "unknown", undefined];
   type RatioRow = (string | number | undefined)[];
   type RatioScenario = readonly [
