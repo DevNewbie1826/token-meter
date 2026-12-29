@@ -490,6 +490,7 @@ let expectedProviders: [ExpectedProvider] = [
     ExpectedProvider(id: "anthropic", displayName: "Anthropic", methods: ["browser"]),
     ExpectedProvider(id: "cursor", displayName: "Cursor", methods: ["browser", "apiKey"]),
     ExpectedProvider(id: "github-copilot", displayName: "GitHub Copilot", methods: ["apiKey", "device"]),
+    ExpectedProvider(id: "google-antigravity", displayName: "Google Antigravity", methods: ["browser"]),
     ExpectedProvider(id: "kimi-code", displayName: "Kimi Code", methods: ["device", "apiKey"]),
     ExpectedProvider(id: "minimax-code", displayName: "MiniMax Code", methods: ["apiKey"]),
     ExpectedProvider(id: "openai-codex", displayName: "OpenAI Codex", methods: ["browser", "device"]),

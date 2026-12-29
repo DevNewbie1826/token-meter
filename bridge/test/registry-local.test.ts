@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { DECLARED_WINDOWS, listProviderCapabilities } from "../src/registry";
+import { APP_OWNED_PROVIDER_IDS, DECLARED_WINDOWS, OMP_PROVIDER_IDS, listProviderCapabilities } from "../src/registry";
 import { buildCapabilityManifest, OMP_PINNED_SHA, OmpSyncError } from "../scripts/sync-omp-registry";
 
 const ompIds = [
@@ -9,12 +9,24 @@ const ompIds = [
   "synthetic", "umans", "xai-oauth", "zai",
 ] as const;
 const discovered = ompIds.map((id) => ({ id, adapterSourcePath: `src/providers/${id}.ts` }));
-const expectedIds = [...ompIds, "thefarmer" as const].sort();
+const expectedIds = [...ompIds, "google-antigravity", "thefarmer" as const].sort();
 
 describe("app-owned provider union", () => {
+  test("Google Antigravity is app-owned and declares summary 5h windows alongside daily and weekly", () => {
+    expect(OMP_PROVIDER_IDS).toEqual([...ompIds]);
+    expect(APP_OWNED_PROVIDER_IDS).toEqual(["google-antigravity", "thefarmer"]);
+    const provider = listProviderCapabilities().find(provider => provider.id === "google-antigravity");
+    expect(provider?.declaredWindows).toEqual(["5h", "daily", "weekly"]);
+    expect(provider?.supportTier).toBe("excluded");
+    expect(provider?.pollingPolicy).toBe("notPolled");
+    expect(provider?.authMethods).toEqual(["browser"]);
+    expect(provider?.credentialKinds).toEqual(["oauth"]);
+    expect(provider?.connectorTransport).toBe("builtin-google-antigravity");
+  });
+
   test("declares mixed adapter amounts honestly without changing polling policy", () => {
     const providers = new Map(listProviderCapabilities().map(provider => [provider.id, provider]));
-    for (const id of ["anthropic", "cursor", "synthetic", "zai"] as const) {
+    for (const id of ["anthropic", "cursor", "google-antigravity", "synthetic", "zai"] as const) {
       expect(providers.get(id)?.declaredUnit).toBe("unknown");
       expect(providers.get(id)?.pollingPolicy).toBe("notPolled");
     }
