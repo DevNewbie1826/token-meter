@@ -59,12 +59,14 @@ final class TokenMeterViewModel: ObservableObject {
     private struct RegisteredProviderAccount: Sendable {
         let accountRef: String
         let accountLabel: String
-        let credentialRevision: Int
+        var credentialRevision: Int
         var notBeforeMs: Int64?
         var refusedRevision: Int?
         /// Changes on every login; an answer to a fetch started before a new
         /// login must not overwrite it or remember its error.
         let loginNonce: UUID
+        /// Logins this record names as unused (replaced or not yet stored).
+        var unusedRefs: [String]? = nil
     }
 
     private struct ActiveLogin {
@@ -871,87 +873,252 @@ final class TokenMeterViewModel: ObservableObject {
         userAccountLabel: String?,
         replacingAccountRef: String?
     ) async -> Bool {
-        var existingIndex: Int?
-        let existing: RegisteredProviderAccount?
         if let replacingAccountRef {
-            guard let accounts = accountsByProvider[provider.id],
-                  let index = accounts.firstIndex(where: { $0.accountRef == replacingAccountRef })
-            else {
-                managementError = "다시 로그인할 계정을 찾지 못했습니다."
-                return false
-            }
-            existingIndex = index
-            existing = accounts[index]
-        } else {
-            existing = nil
-        }
-        let accountRef = existing?.accountRef ?? UUID().uuidString
-        let label: String
-        if let existing {
-            let typed = userAccountLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            label = typed.isEmpty ? existing.accountLabel : typed
-        } else {
-            label = normalizedAccountLabel(bridgeAccountLabel ?? userAccountLabel, provider: provider)
-        }
-        let previousCredential: StoredCredential? = existing == nil
-            ? nil
-            : try? credentialStore.load(for: accountRef)
-
-        let account: RegisteredProviderAccount
-        do {
-            account = RegisteredProviderAccount(
-                accountRef: accountRef,
-                accountLabel: label,
-                credentialRevision: try credentialStore.save(credential: credential, for: accountRef),
-                notBeforeMs: existing?.notBeforeMs,
-                refusedRevision: nil,
-                loginNonce: UUID()
+            return await completeReplacement(
+                provider: provider,
+                credential: credential,
+                userAccountLabel: userAccountLabel,
+                replacingAccountRef: replacingAccountRef
             )
-        } catch {
-            managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
-            return false
         }
+        return await completeNewAccount(
+            provider: provider,
+            credential: credential,
+            bridgeAccountLabel: bridgeAccountLabel,
+            userAccountLabel: userAccountLabel
+        )
+    }
+
+    /// First login of another account: the record is written before the
+    /// login, so a stop between the two writes leaves an account asking for
+    /// a login instead of a login no record names.
+    private func completeNewAccount(
+        provider: ProviderCapability,
+        credential: BridgeCredential,
+        bridgeAccountLabel: String?,
+        userAccountLabel: String?
+    ) async -> Bool {
+        let accountRef = UUID().uuidString
+        let label = normalizedAccountLabel(bridgeAccountLabel ?? userAccountLabel, provider: provider)
+        var account = RegisteredProviderAccount(
+            accountRef: accountRef,
+            accountLabel: label,
+            credentialRevision: 1,
+            notBeforeMs: nil,
+            refusedRevision: nil,
+            loginNonce: UUID()
+        )
         do {
             try persistAccount(providerID: provider.id, account: account)
         } catch {
-            if let previousCredential {
-                _ = try? credentialStore.save(
-                    credential: previousCredential.credential, for: accountRef)
-            } else {
-                try? credentialStore.delete(for: accountRef)
+            managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
+            return false
+        }
+        let savedRevision: Int
+        do {
+            savedRevision = try credentialStore.save(credential: credential, for: accountRef)
+        } catch {
+            do {
+                try providerManagementStore?.removeAccount(
+                    providerId: provider.id,
+                    accountRef: accountRef
+                )
+                managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+            } catch {
+                // The record could not be taken back; keep it visible so the
+                // person can log in again or remove it.
+                managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+                appendAccount(account, provider: provider, error: .missingCredential)
+            }
+            return false
+        }
+        if savedRevision != account.credentialRevision {
+            account.credentialRevision = savedRevision
+            do {
+                try persistAccount(providerID: provider.id, account: account)
+            } catch {
+                managementError = "갱신된 자격 증명 메타데이터를 저장하지 못했습니다."
+            }
+        }
+        appendAccount(account, provider: provider, error: nil)
+        authenticationErrors.removeValue(forKey: provider.id)
+        let key = AccountKey(providerId: provider.id, accountRef: accountRef)
+        newCredentials[key] = credential
+        unsavedCredentials.removeValue(forKey: key)
+        storedLoginNotice = StoredLoginNotice(providerId: provider.id, accountRef: accountRef)
+        await restoreHold(account, providerId: provider.id)
+        await updateCard(for: key)
+        await refresh(providerId: provider.id, accountRef: accountRef)
+        return true
+    }
+
+    /// Login again of an existing account: its record first names the new
+    /// ref as unused, then the login is saved, then the record moves to the
+    /// new ref in the old account's place and names the old login unused, then
+    /// the named logins are deleted and the field cleared.
+    private func completeReplacement(
+        provider: ProviderCapability,
+        credential: BridgeCredential,
+        userAccountLabel: String?,
+        replacingAccountRef: String
+    ) async -> Bool {
+        guard let accounts = accountsByProvider[provider.id],
+              let existingIndex = accounts.firstIndex(where: {
+                  $0.accountRef == replacingAccountRef
+              })
+        else {
+            managementError = "다시 로그인할 계정을 찾지 못했습니다."
+            return false
+        }
+        let existing = accounts[existingIndex]
+        let newRef = UUID().uuidString
+        let typed = userAccountLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = typed.isEmpty ? existing.accountLabel : typed
+        let pendingBefore = deduplicated(
+            existing.unusedRefs ?? [], excluding: existing.accountRef)
+        let markedPending = deduplicated(
+            pendingBefore + [newRef], excluding: existing.accountRef)
+
+        // Write 1: name the new ref as unused before its login exists.
+        var markedExisting = existing
+        markedExisting.unusedRefs = markedPending.isEmpty ? nil : markedPending
+        do {
+            try persistAccount(providerID: provider.id, account: markedExisting)
+        } catch {
+            managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
+            return false
+        }
+        setAccount(markedExisting, providerId: provider.id)
+
+        // Write 2: save the new login under the new ref.
+        let savedRevision: Int
+        do {
+            savedRevision = try credentialStore.save(credential: credential, for: newRef)
+        } catch {
+            var rolledBack = existing
+            rolledBack.unusedRefs = existing.unusedRefs
+            do {
+                try persistAccount(providerID: provider.id, account: rolledBack)
+                setAccount(rolledBack, providerId: provider.id)
+            } catch {
+                // The record keeps naming newRef; the start sweep clears it.
+                setAccount(markedExisting, providerId: provider.id)
+            }
+            managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+            return false
+        }
+
+        // Write 3: move the record to the new ref and name the old login
+        // (and any earlier named login) unused, in one write.
+        let movedPending = deduplicated(
+            pendingBefore + [existing.accountRef], excluding: newRef)
+        var account = RegisteredProviderAccount(
+            accountRef: newRef,
+            accountLabel: label,
+            credentialRevision: savedRevision,
+            notBeforeMs: existing.notBeforeMs,
+            refusedRevision: nil,
+            loginNonce: UUID(),
+            unusedRefs: movedPending.isEmpty ? nil : movedPending
+        )
+        do {
+            try persistAccount(
+                providerID: provider.id, account: account, replacing: existing.accountRef)
+        } catch {
+            var deletedNew = false
+            do {
+                try credentialStore.delete(for: newRef)
+                deletedNew = true
+            } catch {
+                deletedNew = false
+            }
+            var restored = existing
+            restored.unusedRefs = deletedNew
+                ? existing.unusedRefs
+                : (markedPending.isEmpty ? nil : markedPending)
+            do {
+                try persistAccount(providerID: provider.id, account: restored)
+                setAccount(restored, providerId: provider.id)
+            } catch {
+                // Keep the memory in step with the record still naming newRef.
+                setAccount(markedExisting, providerId: provider.id)
             }
             managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
             return false
         }
 
-        if let index = existingIndex, var accounts = accountsByProvider[provider.id],
-           index < accounts.count, accounts[index].accountRef == accountRef {
-            accounts[index] = account
-            accountsByProvider[provider.id] = accounts
-        } else {
-            var accounts = accountsByProvider[provider.id] ?? []
-            accounts.append(account)
-            accountsByProvider[provider.id] = accounts
-        }
+        var updatedAccounts = accounts
+        updatedAccounts[existingIndex] = account
+        accountsByProvider[provider.id] = updatedAccounts
         registeredProviderIDs.insert(provider.id)
         managementError = nil
         authenticationErrors.removeValue(forKey: provider.id)
-        let key = AccountKey(providerId: provider.id, accountRef: accountRef)
-        newCredentials[key] = credential
-        unsavedCredentials.removeValue(forKey: key)
-        cards.removeAll { $0.provider.id == provider.id && $0.accountRef == accountRef }
+        let oldKey = AccountKey(providerId: provider.id, accountRef: existing.accountRef)
+        let newKey = AccountKey(providerId: provider.id, accountRef: newRef)
+        newCredentials.removeValue(forKey: oldKey)
+        newCredentials[newKey] = credential
+        unsavedCredentials.removeValue(forKey: oldKey)
+        unsavedCredentials.removeValue(forKey: newKey)
+        cards.removeAll { $0.provider.id == provider.id && $0.accountRef == existing.accountRef }
+        cards.removeAll { $0.provider.id == provider.id && $0.accountRef == newRef }
         cards.append(emptyCard(for: account, provider: provider, error: nil))
         sortCards()
-        storedLoginNotice = StoredLoginNotice(providerId: provider.id, accountRef: accountRef)
-        if existingIndex != nil {
-            // A new login ends an old refusal and any fetch still using the
-            // previous login.
-            await refreshCoordinator.remove(key: key)
+
+        // Delete exactly the logins the record names, then clear their names.
+        var remaining: [String] = []
+        var deleteFailed = false
+        for ref in movedPending where ref != newRef && ref != account.accountRef {
+            do {
+                try credentialStore.delete(for: ref)
+            } catch {
+                remaining.append(ref)
+                deleteFailed = true
+            }
         }
+        let finalPending = remaining.isEmpty ? nil : remaining
+        if finalPending != account.unusedRefs {
+            account.unusedRefs = finalPending
+            setAccount(account, providerId: provider.id)
+            do {
+                try persistAccount(providerID: provider.id, account: account)
+            } catch {
+                if !deleteFailed {
+                    managementError = "계정 정보를 저장하지 못했습니다."
+                }
+            }
+        }
+        if deleteFailed {
+            managementError = "이전 로그인을 auth.json에서 지우지 못했습니다."
+        }
+        storedLoginNotice = StoredLoginNotice(providerId: provider.id, accountRef: newRef)
+        await refreshCoordinator.remove(key: oldKey)
         await restoreHold(account, providerId: provider.id)
-        await updateCard(for: key)
-        await refresh(providerId: provider.id, accountRef: accountRef)
+        await updateCard(for: newKey)
+        await refresh(providerId: provider.id, accountRef: newRef)
         return true
+    }
+
+    private func appendAccount(
+        _ account: RegisteredProviderAccount,
+        provider: ProviderCapability,
+        error: BridgeServiceError?
+    ) {
+        var accounts = accountsByProvider[provider.id] ?? []
+        accounts.append(account)
+        accountsByProvider[provider.id] = accounts
+        registeredProviderIDs.insert(provider.id)
+        cards.removeAll { $0.provider.id == provider.id && $0.accountRef == account.accountRef }
+        cards.append(emptyCard(for: account, provider: provider, error: error))
+        sortCards()
+    }
+
+    private func deduplicated(_ refs: [String], excluding excluded: String) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for ref in refs where ref != excluded {
+            if seen.insert(ref).inserted { result.append(ref) }
+        }
+        return result
     }
 
     private func emptyCard(
@@ -1007,7 +1174,8 @@ final class TokenMeterViewModel: ObservableObject {
                 credentialRevision: revision,
                 notBeforeMs: latest.notBeforeMs,
                 refusedRevision: latest.refusedRevision == latest.credentialRevision ? revision : nil,
-                loginNonce: latest.loginNonce
+                loginNonce: latest.loginNonce,
+                unusedRefs: latest.unusedRefs
             )
             unsavedCredentials.removeValue(forKey: key)
             setAccount(updated, providerId: provider.id)
@@ -1078,6 +1246,7 @@ final class TokenMeterViewModel: ObservableObject {
         if !loadErrors.isEmpty {
             managementError = "계정 정보 파일 \(loadErrors.count)개를 읽지 못했습니다."
         }
+        sweepUnusedLogins(from: store)
         for provider in catalog.providers {
             let records = (try? store.accounts(forProvider: provider.id)) ?? []
             for record in records {
@@ -1087,7 +1256,8 @@ final class TokenMeterViewModel: ObservableObject {
                     credentialRevision: record.credentialRevision,
                     notBeforeMs: record.notBeforeMs,
                     refusedRevision: record.refusedRevision,
-                    loginNonce: UUID()
+                    loginNonce: UUID(),
+                    unusedRefs: record.unusedRefs
                 )
                 var accounts = accountsByProvider[provider.id] ?? []
                 accounts.append(account)
@@ -1114,9 +1284,52 @@ final class TokenMeterViewModel: ObservableObject {
         sortCards()
     }
 
+    /// Deletes exactly the logins that a catalog record names as unused
+    /// (replaced or never stored) and clears their names. A ref an account
+    /// uses and refs of removed providers are never touched.
+    private func sweepUnusedLogins(from store: ProviderManagementStore) {
+        let catalogIDs = Set(catalog.providers.map(\.id))
+        var usedRefs = Set<String>()
+        for providerId in store.storedProviderIDs() {
+            let records = (try? store.accounts(forProvider: providerId)) ?? []
+            for record in records { usedRefs.insert(record.accountRef) }
+        }
+        for providerId in store.storedProviderIDs() where catalogIDs.contains(providerId) {
+            let records = (try? store.accounts(forProvider: providerId)) ?? []
+            for record in records {
+                guard let named = record.unusedRefs, !named.isEmpty else { continue }
+                var remaining: [String] = []
+                for ref in named {
+                    if ref == record.accountRef || usedRefs.contains(ref) { continue }
+                    do {
+                        try credentialStore.delete(for: ref)
+                    } catch {
+                        remaining.append(ref)
+                    }
+                }
+                let newUnused = remaining.isEmpty
+                    ? nil
+                    : deduplicated(remaining, excluding: record.accountRef)
+                if newUnused != record.unusedRefs {
+                    let updated = AccountRecord(
+                        providerId: record.providerId,
+                        accountRef: record.accountRef,
+                        displayName: record.displayName,
+                        credentialRevision: record.credentialRevision,
+                        notBeforeMs: record.notBeforeMs,
+                        refusedRevision: record.refusedRevision,
+                        unusedRefs: newUnused
+                    )
+                    try? store.upsert(account: updated)
+                }
+            }
+        }
+    }
+
     private func persistAccount(
         providerID: String,
-        account: RegisteredProviderAccount
+        account: RegisteredProviderAccount,
+        replacing oldRef: String? = nil
     ) throws {
         guard let providerManagementStore else { return }
         try providerManagementStore.upsert(account: AccountRecord(
@@ -1125,8 +1338,9 @@ final class TokenMeterViewModel: ObservableObject {
             displayName: account.accountLabel,
             credentialRevision: account.credentialRevision,
             notBeforeMs: account.notBeforeMs,
-            refusedRevision: account.refusedRevision
-        ))
+            refusedRevision: account.refusedRevision,
+            unusedRefs: account.unusedRefs
+        ), replacing: oldRef)
     }
 
     private func accountEntry(
