@@ -137,7 +137,8 @@ function parseTheFarmerWindows(payload: unknown): readonly UsageWindow[] {
     // The farm's 5-hour share has no reset field of its own: best_seat_resets_at
     // is the best seat's reset, not the aggregate remaining_percent's reset.
     const reset = windowKey === "weekly" && isRecord(source) ? parseZonedTimestamp(source["next_reset_at"]) : undefined;
-    windows.push({ id: `${farmId}:${windowKey}`, label, unit: "percent",
+    const windowSeconds = windowKey === "5h" ? 18_000 : 604_800;
+    windows.push({ id: `${farmId}:${windowKey}`, label, windowSeconds, unit: "percent",
       resolvedFraction: fraction, severity: severityForFraction(fraction),
       ...(reset === undefined ? {} : { resetsAtMs: reset }),
     });
@@ -154,8 +155,9 @@ function parseTheFarmerWindows(payload: unknown): readonly UsageWindow[] {
     const occurrence = (occurrences.get(encoded) ?? 0) + 1;
     occurrences.set(encoded, occurrence);
     const farmId = occurrence === 1 ? `thefarmer:${encoded}` : `thefarmer:${encoded}:${occurrence}`;
-    pushRow(farmId, "5h", `${farm} · 5시간`, rawFarm["five_hour"]);
-    pushRow(farmId, "weekly", `${farm} · 주간`, rawFarm["weekly"]);
+    const label = occurrence === 1 ? farm : `${farm} (${occurrence})`;
+    pushRow(farmId, "5h", label, rawFarm["five_hour"]);
+    pushRow(farmId, "weekly", label, rawFarm["weekly"]);
   }
   return windows;
 }

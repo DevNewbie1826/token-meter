@@ -26,8 +26,9 @@ test("returns four rows from a recorded answer with two farms", async () => {
   const result = await usage(fetcher);
   // Then: B10: two farms -> one 5-hour and one weekly row each, with farm names.
   expect(result.report.windows.map(row => row.label)).toEqual([
-    "North Field · 5시간", "North Field · 주간", "South Field · 5시간", "South Field · 주간",
+    "North Field", "North Field", "South Field", "South Field",
   ]);
+  expect(result.report.windows.map(row => row.windowSeconds)).toEqual([18_000, 604_800, 18_000, 604_800]);
   expect(result.report.windows.map(row => row.id)).toEqual([
     "thefarmer:North%20Field:5h", "thefarmer:North%20Field:weekly",
     "thefarmer:South%20Field:5h", "thefarmer:South%20Field:weekly",
@@ -53,8 +54,8 @@ test("returns the exact quota report with connector metadata for a one-farm answ
     schemaVersion: "1.3.0", requestId: request.requestId, providerId: "thefarmer",
     connectorId: "thefarmer", accountRef: request.accountRef, status: "ok", completedAtMs: NOW,
     report: { productKind: "quota", sourceKind: "firstPartyApi", fetchedAtMs: NOW, connectorVersion: "thefarmer-1", windows: [
-      { id: "thefarmer:Solo:5h", label: "Solo · 5시간", unit: "percent", resolvedFraction: 0.38, severity: "ok" },
-      { id: "thefarmer:Solo:weekly", label: "Solo · 주간", unit: "percent", resolvedFraction: 0.63, severity: "ok" },
+      { id: "thefarmer:Solo:5h", label: "Solo", windowSeconds: 18_000, unit: "percent", resolvedFraction: 0.38, severity: "ok" },
+      { id: "thefarmer:Solo:weekly", label: "Solo", windowSeconds: 604_800, unit: "percent", resolvedFraction: 0.63, severity: "ok" },
     ] },
   });
 });
@@ -213,9 +214,9 @@ for (const [label, fiveHour] of [
     // Then
     expect(result.report.windows).toEqual([
       { id: "unread:1", unit: "unknown", severity: "unknown" },
-      { id: "thefarmer:A:weekly", label: "A · 주간", unit: "percent", resolvedFraction: 0.63, severity: "ok" },
-      { id: "thefarmer:B:5h", label: "B · 5시간", unit: "percent", resolvedFraction: 0.5, severity: "ok" },
-      { id: "thefarmer:B:weekly", label: "B · 주간", unit: "percent", resolvedFraction: 0.63, severity: "ok" },
+      { id: "thefarmer:A:weekly", label: "A", windowSeconds: 604_800, unit: "percent", resolvedFraction: 0.63, severity: "ok" },
+      { id: "thefarmer:B:5h", label: "B", windowSeconds: 18_000, unit: "percent", resolvedFraction: 0.5, severity: "ok" },
+      { id: "thefarmer:B:weekly", label: "B", windowSeconds: 604_800, unit: "percent", resolvedFraction: 0.63, severity: "ok" },
     ]);
   });
 }
@@ -229,7 +230,7 @@ test("treats JSON numeric overflow in remaining_percent as unread, never healthy
   // Then
   expect(result.report.windows).toEqual([
     { id: "unread:1", unit: "unknown", severity: "unknown" },
-    { id: "thefarmer:A:weekly", label: "A · 주간", unit: "percent", resolvedFraction: 0.5, severity: "ok" },
+    { id: "thefarmer:A:weekly", label: "A", windowSeconds: 604_800, unit: "percent", resolvedFraction: 0.5, severity: "ok" },
   ]);
 });
 
@@ -313,8 +314,8 @@ test("encodes farm names in IDs, keeps them readable in labels and separates dup
   expect(ids.slice(2, 4)).toEqual(["thefarmer:A%3AB%2FC%20100%25:2:5h", "thefarmer:A%3AB%2FC%20100%25:2:weekly"]);
   expect(ids.slice(4, 6)).toEqual(["thefarmer:A%3AB%2FC%20100%25%3A2:5h", "thefarmer:A%3AB%2FC%20100%25%3A2:weekly"]);
   expect(result.report.windows.map(row => row.label)).toEqual([
-    "A:B/C 100% · 5시간", "A:B/C 100% · 주간", "A:B/C 100% · 5시간", "A:B/C 100% · 주간",
-    "A:B/C 100%:2 · 5시간", "A:B/C 100%:2 · 주간",
+    "A:B/C 100%", "A:B/C 100%", "A:B/C 100% (2)", "A:B/C 100% (2)",
+    "A:B/C 100%:2", "A:B/C 100%:2",
   ]);
 });
 
