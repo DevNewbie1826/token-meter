@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import TokenMeterCore
+@testable import TokenMeterCore
 @testable import TokenMeterApp
 
 /// N23 / P13 PR 6: a lost login is called damaged only when the note proves
@@ -148,5 +148,42 @@ final class DamagedLoginReasonTests: XCTestCase {
         XCTAssertEqual(try store.save(secret: "invented-kept-third", for: kept), 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.backupFileURL.path))
         XCTAssertNil(store.damagedLoginFile(for: lost))
+    }
+
+    func testDamagedLoginReasonReadsTheFileOnceWhileUnchangedAndAgainAfterAChange() throws {
+        let (store, directory) = makeStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let team = "minimax-code:team"
+        let other = "synthetic:other"
+
+        XCTAssertEqual(try store.save(secret: "invented-team", for: team), 1)
+        XCTAssertEqual(try store.save(secret: "invented-other", for: other), 1)
+        XCTAssertEqual(store.damagedLoginReasonReadCount, 0)
+
+        for _ in 0..<10 {
+            XCTAssertNil(store.damagedLoginFile(for: team))
+            XCTAssertNil(store.damagedLoginFile(for: other))
+        }
+        XCTAssertEqual(
+            store.damagedLoginReasonReadCount, 1,
+            "repeated reason requests for unchanged files reuse one read/decode"
+        )
+
+        try Data("{not-json".utf8).write(to: store.fileURL)
+        XCTAssertEqual(store.damagedLoginFile(for: team), .notYetBackedUp)
+        XCTAssertEqual(
+            store.damagedLoginReasonReadCount, 2,
+            "a changed credential file recomputes the reason"
+        )
+        XCTAssertEqual(store.damagedLoginFile(for: team), .notYetBackedUp)
+        XCTAssertEqual(store.damagedLoginFile(for: other), .notYetBackedUp)
+        XCTAssertEqual(store.damagedLoginReasonReadCount, 2)
+
+        XCTAssertEqual(try store.save(secret: "invented-team-again", for: team), 1)
+        XCTAssertNil(store.damagedLoginFile(for: team))
+        XCTAssertEqual(store.damagedLoginFile(for: other), .backedUp)
+        XCTAssertEqual(store.damagedLoginReasonReadCount, 3)
+        XCTAssertEqual(store.damagedLoginFile(for: other), .backedUp)
+        XCTAssertEqual(store.damagedLoginReasonReadCount, 3)
     }
 }
