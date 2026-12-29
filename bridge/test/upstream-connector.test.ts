@@ -8,6 +8,8 @@ import { syntheticUsageProvider } from "#upstream/usage/synthetic";
 import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { UpstreamAmount, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { fetchUpstreamUsage } from "../src/connectors/upstream";
+import { MAX_ANSWER_BYTES } from "../src/connectors/provider-http";
+import { minimaxCodeConnector } from "../src/providers/minimax-code";
 import type { LimitCall } from "../src/connectors/upstream";
 import { BridgeError, isRecord } from "../src/protocol";
 import type { BridgeCredential } from "../src/protocol";
@@ -145,6 +147,59 @@ describe("upstream connection: why there is no report", () => {
     expect((await failure(read({ fetcher: async () => broken() }))).kind).toBe("transport");
   });
 
+  test("a redirect is not followed, so a login stays on its host", async () => {
+    let targetHits = 0;
+    const target = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { targetHits += 1; return Response.json({}); } });
+    const originHeaders: (string | null)[] = [];
+    const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      originHeaders.push(request.headers.get("authorization"));
+      return new Response(null, { status: 302, headers: { location: new URL("/usage", target.url).href } });
+    } });
+    try {
+      const reader: UpstreamReader = {
+        id: "synthetic",
+        fetchUsage: async (_params, { fetch }) => {
+          await fetch(origin.url.href, { headers: { Authorization: `Bearer ${KEY}` } });
+          return null;
+        },
+      };
+      const error = await failure(read({ reader, fetcher: fetch }));
+      expect(error.kind).toBe("upstreamError");
+      expect(error.message).toBe("Synthetic quotas returned HTTP 302");
+      expect(originHeaders).toEqual([`Bearer ${KEY}`]);
+      expect(targetHits).toBe(0);
+    } finally {
+      await origin.stop(true);
+      await target.stop(true);
+      expect(origin.pendingRequests).toBe(0);
+      expect(target.pendingRequests).toBe(0);
+    }
+  });
+
+  test("an answer over the size limit is refused without reading it all", async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    let sent = 0;
+    const huge = () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 4 * MAX_ANSWER_BYTES) { controller.close(); return; }
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    }), { status: 200 });
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        const response = await fetch("https://example.com/usage");
+        await response.text();
+        return null;
+      },
+    };
+    const error = await failure(read({ reader, fetcher: async () => huge() }));
+    expect(error.kind).toBe("malformedPayload");
+    expect(error.message).toBe("Synthetic quotas returned an answer that is too large");
+    expect(sent).toBeLessThan(2 * MAX_ANSWER_BYTES);
+  });
+
   test("a refused login and a missing plan inside HTTP 200 keep their reason", async () => {
     const minimax = (body: unknown) => failure(read({
       providerId: "minimax-code",
@@ -161,6 +216,23 @@ describe("upstream connection: why there is no report", () => {
     expect(refused.message).not.toContain("private");
     expect((await minimax({ model_remains: [], base_resp: { status_code: 0 } })).kind).toBe("noData");
     expect((await minimax({ model_remains: [{}], base_resp: { status_code: 0 } })).kind).toBe("noData");
+  });
+
+  test("a rate limit inside HTTP 200 keeps its waiting time from the headers", async () => {
+    const error = await failure(minimaxCodeConnector.fetchUsage({
+      request: buildUsageRequest({
+        providerId: "minimax-code",
+        connectorId: "minimax-code",
+        credential: { kind: "apiKey", secret: KEY },
+        deadlineAtMs: NOW_MS + 30_000,
+      }),
+      fetcher: async () => Response.json(
+        { base_resp: { status_code: 1002, status_msg: "busy" } },
+        { headers: { "retry-after": "7" } },
+      ),
+      nowMs: NOW_MS,
+    }));
+    expect(error).toMatchObject({ kind: "rateLimited", retryAfterMs: 7_000 });
   });
 
   test("a session lookup before the limits counts until they came, also as a web page", async () => {
@@ -618,6 +690,22 @@ describe("upstream connection: login and rows", () => {
       .toMatchObject({ resolvedFraction: 1.5, severity: "exhausted", used: 60, limit: 40, remaining: 0 });
   });
 
+  test("an overflow share capped by upstream stays a finite used-up limit", async () => {
+    expect(await row({ used: 1e308, limit: 1e-308, usedFraction: 1, unit: "credits" }))
+      .toEqual({
+        id: "row", label: "Row", unit: "credits", severity: "exhausted",
+        resolvedFraction: 1, limit: 1e-308,
+      });
+  });
+
+  test("an overflow ratio computed from the amounts stays a finite used-up limit", async () => {
+    expect(await row({ used: 1e308, limit: 1e-308, remaining: 0, unit: "requests" }))
+      .toEqual({
+        id: "row", label: "Row", unit: "requests", severity: "exhausted",
+        resolvedFraction: 1, limit: 1e-308, remaining: 0,
+      });
+  });
+
   test("a rounded amount that contradicts the fraction is left out", async () => {
     const window = await row({ used: 22, limit: 24, remaining: 2, usedFraction: 0.92385, unit: "usd" });
     expect(window).toEqual({
@@ -626,14 +714,22 @@ describe("upstream connection: login and rows", () => {
   });
 
   test.each([
-    [{ used: -1, limit: 100, usedFraction: 0 }],
-    [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }],
-    [{ limit: 100, remaining: 101, usedFraction: 0 }],
-    [{ used: 42, limit: 0, usedFraction: 0 }],
-  ])("impossible amounts %j stay in the row, so that the app refuses it", async (amount) => {
-    const { usedFraction: _healthy, ...amounts } = amount;
+    [{ used: -1, limit: 100, usedFraction: 0 }, { used: -1, limit: 100 }],
+    [{ used: 42, limit: 0, usedFraction: 0 }, { used: 42, limit: 0 }],
+  ] as const)("impossible amounts %j stay in the row, so that the app refuses it", async (amount, amounts) => {
     expect(await row({ ...amount, unit: "requests" }))
       .toEqual({ id: "row", label: "Row", unit: "unknown", severity: "unknown", ...amounts });
+  });
+
+  test.each([
+    [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }, { unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
+    [{ used: 20, limit: 100, remaining: 101, usedFraction: 0.2 }, { unit: "requests", severity: "ok", resolvedFraction: 0.2, used: 20, limit: 100 }],
+    [{ limit: 100, remaining: 150, usedFraction: 0 }, { unit: "requests", severity: "unknown", limit: 100 }],
+    [{ limit: 100, remaining: 101 }, { unit: "requests", severity: "unknown", limit: 100 }],
+    [{ limit: 100, remaining: -5 }, { unit: "requests", severity: "unknown", limit: 100 }],
+    [{ limit: 100, remaining: Number.POSITIVE_INFINITY }, { unit: "requests", severity: "unknown", limit: 100 }],
+  ] as const)("leaves an impossible remaining out of %j", async (amount, expected) => {
+    expect(await row({ ...amount, unit: "requests" })).toEqual({ id: "row", label: "Row", ...expected });
   });
 
   test("a limit of 0 does not cost the row its exact share", async () => {

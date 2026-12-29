@@ -202,7 +202,7 @@ describe("syntheticAuth", () => {
     expect(result.accountLabel).toBeUndefined();
     expect(events).toEqual([
       { type: "openUrl", url: DASHBOARD_URL },
-      { type: "pasteHint", detail: "Copy your API key from the Synthetic dashboard" },
+      { type: "pasteHint", detail: "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요." },
       { type: "waiting", detail: "Validating API key..." },
     ]);
     expect(fetcher.calls).toHaveLength(1);
@@ -219,6 +219,34 @@ describe("syntheticAuth", () => {
   test("rejects an invalid key with authRequired and never returns a credential", async () => {
     const fetcher = mockFetcher({
       [`GET ${MODELS_URL}`]: { status: 401, body: { error: { message: "Invalid API key" } } },
+    });
+    const error = await expectBridgeError(() =>
+      loginSynthetic(
+        "apiKey",
+        { apiKey: KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
+  test("a named server-side error inside HTTP 200 is the service's trouble, not the key's", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${MODELS_URL}`]: { status: 200, body: { error: { type: "server_error", message: "upstream busy" } } },
+    });
+    const error = await expectBridgeError(() =>
+      loginSynthetic("apiKey", { apiKey: KEY }, { onEvent: () => {} }, new AbortController().signal, { fetcher }));
+    expect(error.kind).toBe("upstreamError");
+    expect(error.message).not.toContain(KEY);
+  });
+
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${MODELS_URL}`]: { status: 200, body: { error: { message: "Invalid API key" } } },
     });
     const error = await expectBridgeError(() =>
       loginSynthetic(
@@ -281,9 +309,13 @@ describe("Synthetic wire conformance", () => {
     const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: { max: 100 } }));
     expect(response.report.windows[0]).toMatchObject({ limit: 100, severity: "unknown" });
   });
-  test.each([{ remaining: -1, max: 100 }, { remaining: 101, max: 100 }, { remaining: 0, max: 0 }])("leaves contradictory rolling amounts %j for the app to refuse", async row => {
+  test.each([
+    [{ remaining: -1, max: 100 }, { unit: "requests", limit: 100, severity: "unknown" }],
+    [{ remaining: 101, max: 100 }, { unit: "unknown", used: -1, limit: 100, severity: "unknown" }],
+    [{ remaining: 0, max: 0 }, { remaining: 0, limit: 0, severity: "unknown" }],
+  ] as const)("leaves contradictory rolling amounts %j for the app to judge", async (row, expected) => {
     const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: row }));
     expect(response.report.windows).toHaveLength(1);
-    expect(response.report.windows[0]).toMatchObject({ remaining: row.remaining, limit: row.max, severity: "unknown" });
+    expect(response.report.windows[0]).toMatchObject(expected);
   });
 });

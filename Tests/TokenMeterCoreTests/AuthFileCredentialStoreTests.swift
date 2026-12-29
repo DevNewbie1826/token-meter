@@ -113,6 +113,23 @@ final class AuthFileCredentialStoreTests: XCTestCase {
         )
     }
 
+    func testTemporaryFileIsCreatedOwnerOnlyAndNeverOverwrites() throws {
+        let (store, directory) = makeIsolatedStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let temporary = store.fileURL.deletingLastPathComponent()
+            .appendingPathComponent(".auth.json.tmp-test")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+
+        try OwnerOnlyStoreFile.writeNewOwnerOnlyFile(Data("secret-bytes".utf8), to: temporary)
+
+        XCTAssertEqual(try permissions(at: temporary), 0o600)
+        XCTAssertEqual(try Data(contentsOf: temporary), Data("secret-bytes".utf8))
+        XCTAssertThrowsError(
+            try OwnerOnlyStoreFile.writeNewOwnerOnlyFile(Data("other".utf8), to: temporary)
+        )
+        XCTAssertEqual(try Data(contentsOf: temporary), Data("secret-bytes".utf8))
+    }
+
     func testSavedFileHasOwnerReadWritePermissions() throws {
         let (store, directory) = makeIsolatedStore()
         defer { try? FileManager.default.removeItem(at: directory) }

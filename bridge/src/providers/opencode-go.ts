@@ -110,6 +110,13 @@ export const opencodeGoConnector = {
   async fetchUsage({ request, fetcher, nowMs, installationIdPath = join(homedir(), "Library", "Application Support", "TokenMeter", "opencode-install-id") }:
     Parameters<ConnectorModule["fetchUsage"]>[0] & { readonly installationIdPath?: string },
   ): Promise<BridgeSuccessResponse> {
+    // The installation id is made only for a request this connector accepts.
+    if (request.providerId !== PROVIDER_ID) {
+      throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
+    }
+    if (request.credential === undefined || request.credential.kind === "none") {
+      throw new BridgeError("missingCredential", "OpenCode Go usage requires a credential");
+    }
     const session = installationId(installationIdPath);
     return await fetchUpstreamUsage({
       reader,
@@ -144,10 +151,9 @@ export const opencodeGoAuth: AuthModule = {
       throw new BridgeError("invalidRequest", "OpenCode Go supports only apiKey login");
     }
     events.onEvent({ type: "openUrl", url: AUTH_URL });
-    // OMP onAuth instructions ("Log in and copy your API key") plus the exact
-    // onPrompt message ("Paste your OpenCode Zen API key"). OMP performs no
-    // key validation for this provider, so none is faked here either.
-    events.onEvent({ type: "pasteHint", detail: "Log in and copy your API key, then paste your OpenCode Zen API key" });
+    // OMP onAuth/onPrompt guidance, in Korean. OMP performs no key validation
+    // for this provider, so none is faked here either.
+    events.onEvent({ type: "pasteHint", detail: "로그인한 뒤 OpenCode Zen API 키를 복사해 입력해 주세요." });
     if (signal.aborted) {
       throw new BridgeError("timeout", "OpenCode Go login cancelled");
     }
