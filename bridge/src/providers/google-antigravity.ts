@@ -89,8 +89,9 @@ const FIVE_HOUR_RESET_TOLERANCE_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
-// OMP packages/catalog/src/wire/gemini-headers.ts (offline-default path).
-const DEFAULT_ANTIGRAVITY_VERSION = "2.8.0";
+// The version of the Antigravity app (2026-12-29). Google leaves the whole Gemini group, with its weekly
+// limit, out of the quota summary for old versions: 2.12.0 does not get it, 2.20.0 does.
+const DEFAULT_ANTIGRAVITY_VERSION = "2.42.0";
 
 function getAntigravityVersion(): string {
   return process.env["PI_AI_ANTIGRAVITY_VERSION"] || DEFAULT_ANTIGRAVITY_VERSION;
