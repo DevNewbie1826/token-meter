@@ -116,16 +116,23 @@ public struct BridgeClient: Sendable {
             return .failure(.dependency("failed to launch bridge helper: \(error.localizedDescription)"))
         }
         // A cancelled fetch ends its helper too, and still returns a token
-        // that the helper hands over. A helper that is renewing a login ends
-        // only after that, so it gets longer.
+        // that the helper hands over. Once the rotation line has arrived there
+        // is nothing left to wait for; before that the helper may be in a slow
+        // exchange, so it is left to its request deadline watchdog instead.
+        let rotationArrived = LockedFlag()
         return await withTaskCancellationHandler {
             await Self.answer(
                 of: process, to: request, encoded: encoded, clock: clock,
                 termination: termination, stdinPipe: stdinPipe,
-                stdoutPipe: stdoutPipe, stderrPipe: stderrPipe, onRotation: onRotation
+                stdoutPipe: stdoutPipe, stderrPipe: stderrPipe,
+                rotationArrived: rotationArrived, onRotation: onRotation
             )
         } onCancel: {
-            terminateAndEscalate(process, after: .seconds(4))
+            if rotationArrived.isSet {
+                terminateAndEscalate(process, after: .seconds(4))
+            } else if process.isRunning {
+                process.terminate()
+            }
         }
     }
 
@@ -138,12 +145,13 @@ public struct BridgeClient: Sendable {
         stdinPipe: Pipe,
         stdoutPipe: Pipe,
         stderrPipe: Pipe,
+        rotationArrived: LockedFlag,
         onRotation: @escaping @Sendable (BridgeCredential) async -> Void
     ) async -> UsageResponse {
         // A watchdog ends a helper that does not answer; readers then observe
         // EOF instead of hanging.
         let remainingMs = max(0, min(request.deadlineAtMs - clock.nowMs(), Self.maximumWatchdogMs))
-        let timedOut = TimeoutFlag()
+        let timedOut = LockedFlag()
         let watchdog = Task { [process] in
             do {
                 try await Task.sleep(
@@ -171,6 +179,7 @@ public struct BridgeClient: Sendable {
         async let answer = Self.readAnswer(
             handle: stdoutHandle,
             request: request,
+            rotationArrived: rotationArrived,
             onRotation: onRotation
         )
         async let stderrData = Self.readUpTo(
@@ -289,7 +298,7 @@ public struct BridgeClient: Sendable {
             0,
             min(request.deadlineAtMs - clock.nowMs(), Self.maximumWatchdogMs)
         )
-        let timedOut = TimeoutFlag()
+        let timedOut = LockedFlag()
         let watchdog = Task {
             do {
                 try await Task.sleep(
@@ -410,6 +419,7 @@ public struct BridgeClient: Sendable {
     private static func readAnswer(
         handle: FileHandle,
         request: UsageRequest,
+        rotationArrived: LockedFlag,
         onRotation: @escaping @Sendable (BridgeCredential) async -> Void
     ) async -> (response: Data, rotation: BridgeCredential?) {
         await Task.detached(priority: .utility) {
@@ -426,6 +436,7 @@ public struct BridgeClient: Sendable {
                        for: request
                    ) {
                     rotation = credential
+                    rotationArrived.set()
                     data = Data(data[data.index(after: newline)...])
                     await onRotation(credential)
                 }
@@ -720,9 +731,9 @@ private func terminateAndEscalate(_ process: Process, after delay: DispatchTimeI
     }
 }
 
-/// Watchdog-shared state: set immediately before the login process is
-/// terminated, then read after exit to distinguish a deadline from a crash.
-private final class TimeoutFlag: @unchecked Sendable {
+/// Shared between the running task, the readers and the watchdog: a one-way
+/// flag such as a deadline that fired or a rotation line that arrived.
+private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
 

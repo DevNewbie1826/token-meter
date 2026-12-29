@@ -405,6 +405,95 @@ extension BridgeClientIntegrationTests {
         XCTAssertEqual(kill(pid, 0), -1, "helper still runs")
     }
 
+    func testACancelledFetchWaitsForASlowRenewalAndKeepsTheNewToken() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let renewed = BridgeCredential.oauth(access: "new-access", refresh: "new-refresh")
+        let noticeFile = directory.appendingPathComponent("notice.json")
+        try tokenLine(accountRef: "mine", credential: renewed).write(to: noticeFile)
+        let readyFile = directory.appendingPathComponent("exchanging")
+        let pidFile = directory.appendingPathComponent("pid")
+        let helper = directory.appendingPathComponent("slow-renewal-helper")
+        try """
+            #!/bin/sh
+            cat > /dev/null
+            printf '%s' $$ > '\(pidFile.path)'
+            notice='\(noticeFile.path)'
+            trap 'sleep 5; cat "$notice"; exit 143' TERM
+            printf 'ready' > '\(readyFile.path)'
+            while true; do sleep 0.1; done
+            """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let request = UsageRequest(
+            requestId: testRequestId, operation: .fetchUsage, providerId: "fixture",
+            connectorId: "fixture", accountRef: "mine", requestedAtMs: testNowMs,
+            deadlineAtMs: testNowMs + 30_000, credential: .oauth(access: "old", refresh: "old")
+        )
+        let stored = BridgeCredentialBox()
+        let started = ContinuousClock.now
+        let fetch = Task {
+            await client.fetchUsage(request) { credential in stored.set(credential) }
+        }
+
+        let readyDeadline = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: readyFile.path) && ContinuousClock.now < readyDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path), "helper never entered the exchange")
+        fetch.cancel()
+        let response = await fetch.value
+
+        XCTAssertTrue(
+            response.refreshedCredential == renewed,
+            "cancelled fetch lost the renewed login when its exchange outlasted the four-second grace"
+        )
+        XCTAssertTrue(stored.get() == renewed, "onRotation never stored the renewed login")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(15))
+        let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8)))
+        XCTAssertEqual(kill(pid, 0), -1, "helper still runs")
+    }
+
+    func testACancelledFetchWithNoRenewalStillEndsItsHangingHelperByTheDeadline() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let readyFile = directory.appendingPathComponent("ready")
+        let pidFile = directory.appendingPathComponent("pid")
+        let helper = directory.appendingPathComponent("hanging-helper")
+        try """
+            #!/bin/sh
+            trap '' TERM
+            cat > /dev/null
+            printf '%s' $$ > '\(pidFile.path)'
+            printf 'ready' > '\(readyFile.path)'
+            exec sleep 60
+            """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let client = BridgeClient(executableURL: helper, clock: ManualClock(nowMs: testNowMs))
+        let request = UsageRequest(
+            requestId: testRequestId, operation: .fetchUsage, providerId: "fixture",
+            connectorId: "fixture", accountRef: "mine", requestedAtMs: testNowMs,
+            deadlineAtMs: testNowMs + 300, credential: .oauth(access: "old", refresh: "old")
+        )
+        let started = ContinuousClock.now
+        let fetch = Task {
+            await client.fetchUsage(request) { _ in XCTFail("no renewal expected") }
+        }
+
+        let readyDeadline = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: readyFile.path) && ContinuousClock.now < readyDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path), "helper never started")
+        fetch.cancel()
+        let response = await fetch.value
+
+        XCTAssertEqual(response, .failure(.timeout))
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10))
+        let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8)))
+        XCTAssertEqual(kill(pid, 0), -1, "helper still runs")
+    }
+
     func testARenewedTokenOfAnotherAccountIsNotAccepted() async throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -529,4 +618,21 @@ private func hangingRequest(accountRef: String) -> UsageRequest {
         connectorId: "fixture", accountRef: accountRef, requestedAtMs: testNowMs,
         deadlineAtMs: testNowMs + 1_000, credential: .oauth(access: "old", refresh: "old")
     )
+}
+
+private final class BridgeCredentialBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: BridgeCredential?
+
+    func set(_ credential: BridgeCredential) {
+        lock.lock()
+        value = credential
+        lock.unlock()
+    }
+
+    func get() -> BridgeCredential? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }

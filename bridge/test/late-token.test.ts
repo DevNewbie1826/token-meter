@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BridgeError } from "../src/protocol-core";
 import { durableRotation, withRotationScope } from "../src/auth/refresh";
@@ -89,6 +91,52 @@ test("a helper that is renewing nothing ends at once", async () => {
   await helper.exited;
   expect(performance.now() - asked).toBeLessThan(500);
 });
+
+test("a stopped renewal that never answers ends at its request deadline", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "token-meter-renewal-deadline-"));
+  const script = join(scratch, "stopped-renewal.ts");
+  writeFileSync(script, `
+import { durableRotation, withRotationScope } from ${JSON.stringify(join(bridge, "src/auth/refresh.ts"))};
+setInterval(() => undefined, 1000);
+const rotate = durableRotation(async () => {
+  process.stderr.write("exchanging\\n");
+  return await new Promise(() => {});
+});
+withRotationScope({
+  deadlineAtMs: Date.now() + 5500,
+  onRotated: () => process.stdout.write("rotated\\n"),
+}, () => rotate()).catch(() => undefined);
+`);
+  const helper = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "pipe" });
+  try {
+    const first = await helper.stderr.getReader().read();
+    expect(new TextDecoder().decode(first.value)).toBe("exchanging\n");
+    const asked = performance.now();
+    helper.kill("SIGTERM");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<"timeout">(resolve => {
+      timer = setTimeout(() => resolve("timeout"), 7_000);
+    });
+    const exited = await Promise.race([
+      helper.exited.then(code => ({ code })),
+      timedOut,
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (exited === "timeout") {
+      helper.kill("SIGKILL");
+      await helper.exited;
+    }
+    expect(exited).toEqual({ code: 143 });
+    expect(performance.now() - asked).toBeLessThan(6_500);
+    expect(await new Response(helper.stdout).text()).toBe("");
+  } finally {
+    if (helper.exitCode === null) {
+      helper.kill("SIGKILL");
+      await helper.exited;
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}, 10_000);
 
 test("a token is not renewed when the deadline is too close to receive it", async () => {
   let exchanges = 0;
