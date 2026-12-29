@@ -726,7 +726,9 @@ async function fetchAntigravityWindows(
   if (summary !== undefined) {
     const windows = summaryWindows(summary);
     if (windows !== undefined) {
-      return lacksGeminiGroup(summary) ? withGeminiWindow(windows, await catalogWindows(access, projectId, fetcher, signal, nowMs)) : windows;
+      return lacksGeminiGroup(summary)
+        ? [...await geminiWindows(access, projectId, fetcher, signal, nowMs), ...windows].sort(byRemaining)
+        : windows;
     }
   }
   return await catalogWindows(access, projectId, fetcher, signal, nowMs);
@@ -739,10 +741,27 @@ function lacksGeminiGroup(summary: unknown): boolean {
   return ids.length > 0 && ids.every(id => id.startsWith("3p-"));
 }
 
-function withGeminiWindow(windows: UsageWindow[], catalog: readonly UsageWindow[]): UsageWindow[] {
-  const gemini = catalog.filter(window => window.id.startsWith(`${PROVIDER_ID}:google:`))
-    .map(window => ({ ...window, label: "Gemini models" }));
-  return [...gemini, ...windows];
+async function geminiWindows(
+  access: string, projectId: string, fetcher: Fetcher, signal: AbortSignal, nowMs: number,
+): Promise<UsageWindow[]> {
+  let catalog: UsageWindow[];
+  try {
+    catalog = await catalogWindows(access, projectId, fetcher, signal, nowMs);
+  } catch (error) {
+    // The groups the summary did carry stay visible; only a refused login must reach the refresh.
+    if (error instanceof BridgeError && error.kind !== "authRequired") return [];
+    throw error;
+  }
+  const gemini = catalog.filter(window => window.id.startsWith(`${PROVIDER_ID}:google:`));
+  return gemini.map(window => ({
+    ...window,
+    label: gemini.length === 1 ? "Gemini models" : `Gemini models - ${window.id.slice(window.id.lastIndexOf(":") + 1)}`,
+  }));
+}
+
+/** The least that is left comes first. */
+function byRemaining(a: UsageWindow, b: UsageWindow): number {
+  return (b.resolvedFraction ?? 0) - (a.resolvedFraction ?? 0);
 }
 
 async function catalogWindows(

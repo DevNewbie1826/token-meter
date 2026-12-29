@@ -1151,6 +1151,20 @@ describe("Antigravity current summary contract", () => {
     ]);
   });
 
+  for (const status of [404, 429, 500]) {
+    test(`a failed Gemini catalog (${status}) keeps the groups of the summary`, async () => {
+      const fetcher = mockFetcher({
+        [`POST ${SUMMARY_URL}`]: { status: 200, body: { groups: [{ displayName: "Claude and GPT models", buckets: [
+          { bucketId: "3p-weekly", window: "weekly", remainingFraction: 0.5 },
+        ] }] } },
+        [`POST ${USAGE_URL}`]: { status },
+        [`POST ${SANDBOX_USAGE_URL}`]: { status },
+      });
+      const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
+      expect(response.report.windows.map(w => w.label)).toEqual(["Claude and GPT models - weekly"]);
+    });
+  }
+
   test("preserves remaining-only amounts including zero without percentage or denominator", async () => {
     const fetcher = mockFetcher({ [`POST ${SUMMARY_URL}`]: { status: 200, body: remainingFixture } });
     const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
