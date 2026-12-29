@@ -109,7 +109,8 @@ final class RefreshRecordsTests: XCTestCase {
             if waitMs == .max {
                 XCTAssertEqual(card.error, .authRequired)
                 await after.register(
-                    providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "new"))
+                    providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "new"),
+                    replacingAccountRef: card.accountRef)
             } else {
                 XCTAssertEqual(card.rateLimitUntilMs, t0 + waitMs)
                 clock.advance(byMilliseconds: waitMs - 60_000)
@@ -154,10 +155,12 @@ final class RefreshRecordsTests: XCTestCase {
         let before = makeModel(
             credentials: credentials, bridge: first,
             metadata: try ProviderManagementStore(storageDirectory: directory), clock: clock)
-        for _ in 0..<2 {
-            await before.register(
-                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
-        }
+        await before.register(
+            providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+        let beforeRef = try XCTUnwrap(before.accountRef(for: "synthetic"))
+        await before.register(
+            providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "key"),
+            replacingAccountRef: beforeRef)
         XCTAssertEqual(first.usageRequests.count, 1)
 
         let second = AppTestBridge()
@@ -260,7 +263,8 @@ final class RefreshRecordsTests: XCTestCase {
         await model.register(
             providerId: "minimax-code",
             method: .apiKey,
-            inputs: LoginInputs(apiKey: "new-minimax-key")
+            inputs: LoginInputs(apiKey: "new-minimax-key"),
+            replacingAccountRef: minimaxRef
         )
 
         let reloaded = try ProviderManagementStore(storageDirectory: recordsDirectory)

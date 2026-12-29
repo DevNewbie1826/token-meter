@@ -25,10 +25,15 @@ public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
     public let notBeforeMs: Int64?
     /// Revision of the login the provider has refused.
     public let refusedRevision: Int?
+    /// Logins this record names as replaced or not yet stored, so a login
+    /// that a crash left behind is always found again. Never the record's
+    /// own accountRef.
+    public let unusedRefs: [String]?
 
     public init(
         providerId: String, accountRef: String, displayName: String, credentialRevision: Int,
-        notBeforeMs: Int64? = nil, refusedRevision: Int? = nil
+        notBeforeMs: Int64? = nil, refusedRevision: Int? = nil,
+        unusedRefs: [String]? = nil
     ) {
         self.providerId = providerId
         self.accountRef = accountRef
@@ -36,6 +41,7 @@ public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
         self.credentialRevision = credentialRevision
         self.notBeforeMs = notBeforeMs
         self.refusedRevision = refusedRevision
+        self.unusedRefs = unusedRefs
     }
 }
 
@@ -111,13 +117,29 @@ public final class ProviderManagementStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var accounts = accountsByProvider[account.providerId] ?? []
-        accounts.removeAll { $0.accountRef == oldRef }
-        if let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef }) {
+        if let oldRef, oldRef != account.accountRef,
+           let oldIndex = accounts.firstIndex(where: { $0.accountRef == oldRef }) {
+            // The new record takes the replaced account's place in one write.
+            let existingIndex = accounts.firstIndex(where: { $0.accountRef == account.accountRef })
+            accounts.removeAll { $0.accountRef == oldRef || $0.accountRef == account.accountRef }
+            var insertIndex = oldIndex
+            if let existingIndex, existingIndex < oldIndex { insertIndex -= 1 }
+            insertIndex = min(max(insertIndex, 0), accounts.count)
+            accounts.insert(account, at: insertIndex)
+        } else if let oldRef, oldRef != account.accountRef {
+            accounts.removeAll { $0.accountRef == oldRef }
+            if let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef }) {
+                accounts[index] = account
+            } else {
+                accounts.append(account)
+            }
+        } else if let index = accounts.firstIndex(where: { $0.accountRef == account.accountRef }) {
             accounts[index] = account
         } else {
             accounts.append(account)
         }
-        accounts.sort { $0.accountRef < $1.accountRef }
+        // The array keeps its order: new accounts append, replaced accounts
+        // keep their place.
         try persist(providerId: account.providerId, accounts: accounts)
         accountsByProvider[account.providerId] = accounts
         clearLoadErrors(forFileName: fileURL(forProvider: account.providerId).lastPathComponent)
@@ -152,7 +174,6 @@ public final class ProviderManagementStore: @unchecked Sendable {
             }
             accountsByProvider.removeValue(forKey: providerId)
         } else {
-            accounts.sort { $0.accountRef < $1.accountRef }
             try persist(providerId: providerId, accounts: accounts)
             accountsByProvider[providerId] = accounts
         }
@@ -163,6 +184,17 @@ public final class ProviderManagementStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return accountsByProvider[providerId] ?? []
+    }
+
+    /// Every provider id that has at least one stored account, in sorted
+    /// order. Includes ids that are no longer in the provider catalog.
+    public func storedProviderIDs() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return accountsByProvider
+            .filter { !$0.value.isEmpty }
+            .map(\.key)
+            .sorted()
     }
 
     // MARK: - Registry
@@ -364,9 +396,6 @@ public final class ProviderManagementStore: @unchecked Sendable {
             for account in document.accounts {
                 result[account.providerId, default: []].append(account)
             }
-        }
-        for providerId in result.keys {
-            result[providerId]?.sort { $0.accountRef < $1.accountRef }
         }
         return (result, errors)
     }

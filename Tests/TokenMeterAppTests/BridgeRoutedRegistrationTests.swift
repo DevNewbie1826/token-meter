@@ -299,7 +299,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         bridge.loginOutcome = { _, session in
             session.emit(.prompt(
                 requestId: "prompt-1",
-                prompt: "Paste your QwenCloud Token Plan API key",
+                prompt: "QwenCloud Token Plan API 키를 붙여넣어 주세요.",
                 inputKind: .text,
                 sensitive: true
             ))
@@ -338,7 +338,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
 
         let prompt = try XCTUnwrap(model.progress(for: "alibaba-token-plan")?.prompt)
         XCTAssertEqual(prompt.id, "prompt-1")
-        XCTAssertEqual(prompt.prompt, "Paste your QwenCloud Token Plan API key")
+        XCTAssertEqual(prompt.prompt, "QwenCloud Token Plan API 키를 붙여넣어 주세요.")
         XCTAssertEqual(prompt.inputKind, .text)
         XCTAssertEqual(prompt.sensitive, true)
 
@@ -555,7 +555,10 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         let result = try await restart { try Data("{not-json".utf8).write(to: $0) }
 
         XCTAssertEqual(result.after, result.before)
-        XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
+        XCTAssertEqual(
+            result.shownError,
+            "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 새로 로그인하면 원본을 auth.json.backup에 보관합니다."
+        )
     }
 
     func testALoginFileWithoutReadPermissionKeepsTheAccountRecordAndIsShown() async throws {
@@ -565,7 +568,10 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         }
 
         XCTAssertEqual(result.after, result.before)
-        XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
+        XCTAssertEqual(
+            result.shownError,
+            "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 새로 로그인하면 원본을 auth.json.backup에 보관합니다."
+        )
     }
 
     func testAnAbsentLoginFileKeepsTheAccountRecordWaitingForLogin() async throws {
@@ -606,7 +612,10 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             before,
             try ProviderManagementStore(storageDirectory: records)
                 .accounts(forProvider: "minimax-code"),
-            model.card(for: "minimax-code")?.error.map { model.errorText($0) }
+            model.card(for: "minimax-code").flatMap { card -> String? in
+                guard card.error != nil else { return nil }
+                return model.errorText(for: card)
+            }
         )
     }
 

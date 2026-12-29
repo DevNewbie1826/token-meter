@@ -138,8 +138,8 @@ private struct KimiLiveAcceptanceHostView: View {
         guard let card = model.card(for: "kimi-code") else {
             return "unregistered"
         }
-        if let error = card.error {
-            return "error:\(model.errorText(error))"
+        if card.error != nil {
+            return "error:\(model.errorText(for: card))"
         }
         if card.rows.isEmpty {
             return "loading"
@@ -153,15 +153,18 @@ private struct KimiLiveAcceptanceHostView: View {
 final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var managementWindow = ManagementWindowPresenter()
     weak var model: TokenMeterViewModel?
+    private var isEndingQuit = false
 
     /// Quits only after every helper has ended and every token that has
     /// arrived is stored.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
+        if isEndingQuit { return .terminateLater }
         guard model.hasOpenOperations else {
             model.saveUnsavedLogins()
             return .terminateNow
         }
+        isEndingQuit = true
         // Ending the helpers can take seconds; the user must see at once that
         // the app is going.
         sender.windows.forEach { $0.orderOut(nil) }
@@ -206,7 +209,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
             let model = TokenMeterApp.makeModel(scope: "settings")
             let showsLiveUsage = environment["TOKEN_METER_QA_LIVE_USAGE"] == "1"
             let presenter = managementWindow
-            let openManagement = { presenter.show(model: model) }
+            let openManagement = { [weak presenter] in _ = presenter?.show(model: model) }
             // Only the content differs from the shipped app; the window opens
             // and comes to the front through the production presenter.
             presenter.show(model: model) {
@@ -240,7 +243,8 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
                 queue: .main
             ) { [weak self] _ in
                 guard let self else { return }
-                MainActor.assumeIsolated { self.managementWindow.returnToFront() }
+                let raised = MainActor.assumeIsolated { self.managementWindow.returnToFront() }
+                guard raised else { return }
                 distributed.postNotificationName(
                     Notification.Name("dev.herdr.token-meter.qa.front-ready"),
                     object: nil,
@@ -347,6 +351,7 @@ protocol CredentialStoreProtocol: Sendable {
     func save(credential: BridgeCredential, for accountRef: String) throws -> Int
     func load(for accountRef: String) throws -> StoredCredential?
     func delete(for accountRef: String) throws
+    func damagedLoginFile(for accountRef: String) -> DamagedLoginFile?
 }
 
 extension AuthFileCredentialStore: CredentialStoreProtocol {}

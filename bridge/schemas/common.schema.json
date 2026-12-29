@@ -131,6 +131,7 @@
         "partialPayload",
         "upstreamError",
         "dependencyUnavailable",
+        "callbackPortInUse",
         "internalError"
       ]
     },
