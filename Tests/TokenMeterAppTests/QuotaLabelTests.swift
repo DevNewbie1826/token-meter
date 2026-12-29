@@ -1,4 +1,4 @@
-// Quota label rendering contracts (Nekos lane).
+// Quota label rendering contracts.
 //
 // The view seam under test is the real `QuotaRowView` body: rows arrive
 // through the public decoder -> projector path and the rendered SwiftUI
@@ -55,8 +55,8 @@ final class QuotaLabelTests: XCTestCase {
         let envelope: [String: Any] = [
             "schemaVersion": "1.3.0",
             "requestId": testRequestId,
-            "providerId": "nekos",
-            "connectorId": "nekos",
+            "providerId": "thefarmer",
+            "connectorId": "thefarmer",
             "accountRef": testAccountRef,
             "status": "ok",
             "completedAtMs": nowMs,
@@ -98,10 +98,10 @@ final class QuotaLabelTests: XCTestCase {
     }
 
     func testRenderedPercentageWhenFinitePayloadExceedsIntegerRange() throws {
-        // Given: the bridge divides finite Nekos used_percent by 100.
+        // Given: the bridge divides a finite used percentage by 100.
         let usedPercent = 1e308
         let rows = try projectedRows([
-            window(id: "nekos:cost_usd:weekly:global", fraction: usedPercent / 100),
+            window(id: "weekly:global", fraction: usedPercent / 100),
         ])
         let row = try XCTUnwrap(rows.first)
         // When: evaluate the actual SwiftUI body after decoding and projection.

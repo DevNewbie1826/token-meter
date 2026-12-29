@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { loginZai, zaiAuth, zaiConnector } from "../src/providers/zai";
+import { loginZai, refreshZaiCredential, zaiAuth, zaiConnector } from "../src/providers/zai";
 import { BridgeError } from "../src/protocol";
 import credits from "../fixtures/zai/credits.json";
 import mixed from "../fixtures/zai/mixed.json";
 import precision from "../fixtures/zai/precision.json";
-import type { BridgeRequest, UsageWindow } from "../src/protocol";
+import type { BridgeCredential, BridgeRequest, UsageWindow } from "../src/protocol";
 import type { AuthEvent, AuthEvents } from "../src/dispatch";
 import { buildLoginRequest, buildUsageRequest, expectNoModelFields, mockFetcher, waitForCount } from "./helpers";
+import type { RecordedCall } from "./helpers";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -180,11 +181,11 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
 ];
 
-function zaiUsageRequest(overrides: { readonly providerId?: string } = {}): BridgeRequest {
+function zaiUsageRequest(overrides: { readonly providerId?: string; readonly credential?: BridgeCredential } = {}): BridgeRequest {
   return buildUsageRequest({
     providerId: overrides.providerId ?? "zai",
     connectorId: "zai",
-    credential: { kind: "apiKey", secret: RAW_KEY },
+    credential: overrides.credential ?? { kind: "apiKey", secret: RAW_KEY },
   });
 }
 
@@ -472,6 +473,7 @@ describe("zaiConnector — typed error paths", () => {
 // ---------------------------------------------------------------------------
 
 const VALIDATION_URL = "https://api.z.ai/api/coding/paas/v4/chat/completions";
+const API_KEY_DASHBOARD_URL = "https://z.ai/manage-apikey/apikey-list";
 
 describe("zaiAuth — apiKey method", () => {
   test("validates the pasted key with the exact OMP request and returns an apiKey credential", async () => {
@@ -512,9 +514,11 @@ describe("zaiAuth — apiKey method", () => {
     expect(result.credential).toEqual({ kind: "apiKey", secret: RAW_KEY });
     expect(result.accountLabel).toBeUndefined();
 
-    const pasteHint = collector.received().find((event) => event.type === "pasteHint");
-    expect(pasteHint).toBeDefined();
-    expect(collector.received().some((event) => event.type === "waiting")).toBe(true);
+    expect(collector.received().find((event) => event.type === "pasteHint")).toEqual({
+      type: "pasteHint",
+      detail: `대시보드(${API_KEY_DASHBOARD_URL})에서 API 키를 복사해 입력해 주세요.`,
+    });
+    expect(collector.received()).toContainEqual({ type: "waiting", detail: "API 키를 확인하는 중…" });
   });
 
   test("rejects a missing pasted key with invalidRequest before any upstream call", async () => {
@@ -554,8 +558,15 @@ const KEYS_URL = "https://api.z.ai/api/biz/v1/organization/org-2/projects/proj-b
 const OAUTH_ACCESS_TOKEN = "zai-oauth-access-unit";
 const BIZ_TOKEN = "zai-biz-token-unit";
 const API_KEY_ID = "ak_1234567890abcdef";
-const SECRET_KEY = "sk_secret_unit_value";
+const PROJECT_TOKEN = "pat_unit_project_token";
+const PROJECT_TOKEN_URL = `${KEYS_URL}/${API_KEY_ID}/access_tokens`;
 const AUTH_CODE = "zai-auth-code-unit";
+const BROWSER_HINT =
+  "브라우저에서 Z.ai 로그인을 마친 뒤 최종 zcode:// 주소를 state 값까지 포함해 붙여넣어 주세요. Token Meter는 시스템 URL 처리기를 등록하지 않습니다.";
+
+function projectTokenBody(accessToken: string, expiresIn: number = 3600) {
+  return { code: 200, success: true, data: { accessToken, tokenType: "Bearer", expiresIn } };
+}
 
 const TOKEN_BODY = {
   code: 0,
@@ -651,14 +662,16 @@ describe("zaiAuth — browser method", () => {
     }
   });
 
-  test("mints the durable id.secret key through the full ZCode-like flow", async () => {
+  test("issues a project access token through the full ZCode-like flow and keeps the biz token for renewal", async () => {
+    const before = Date.now();
     const { result, fetcher, collector, openedUrls, authorizeUrl, redirectUri } = await runBrowserFlow({
       [`POST ${TOKEN_URL}`]: { status: 200, body: TOKEN_BODY },
       [`POST ${BUSINESS_LOGIN_URL}`]: { status: 200, body: { code: 200, success: true, data: { access_token: BIZ_TOKEN } } },
       [`GET ${CUSTOMER_INFO_URL}`]: { status: 200, body: CUSTOMER_BODY },
       [`GET ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { list: [{ name: "scratch", apiKey: "ak_old" }, { name: "oh-my-pi", apiKey: API_KEY_ID }] } } },
-      [`GET ${KEYS_URL}/copy/${API_KEY_ID}`]: { status: 200, body: { code: 200, data: { secretKey: SECRET_KEY } } },
+      [`POST ${PROJECT_TOKEN_URL}`]: { status: 200, body: projectTokenBody(PROJECT_TOKEN) },
     });
+    const after = Date.now();
 
     // Authorize URL: chat.z.ai, ZCode client id, response_type=code, the
     // allowlisted custom redirect_uri, 32-hex state and NO PKCE challenge.
@@ -672,9 +685,14 @@ describe("zaiAuth — browser method", () => {
     expect(authorizeUrl.searchParams.has("code_challenge")).toBe(false);
     expect(openedUrls).toEqual([authorizeUrl.toString()]);
 
-    // Events: openUrl, the OMP paste-fallback hint, and progress events.
-    expect(collector.received().some((event) => event.type === "pasteHint")).toBe(true);
-    expect(collector.received().filter((event) => event.type === "waiting").length).toBeGreaterThanOrEqual(2);
+    // Events: openUrl, the Korean paste hint, and Korean progress lines.
+    expect(collector.received().find((event) => event.type === "pasteHint")).toEqual({
+      type: "pasteHint",
+      detail: BROWSER_HINT,
+    });
+    expect(
+      collector.received().flatMap((event) => (event.type === "waiting" ? [event.detail] : [])),
+    ).toEqual(["브라우저 로그인을 기다리는 중…", "인증 코드를 토큰으로 바꾸는 중…"]);
 
     // Token exchange: non-standard body (no grant_type, no code_verifier),
     // Content-Type JSON, no Authorization header.
@@ -701,24 +719,44 @@ describe("zaiAuth — browser method", () => {
     expect(loginCall.url).toBe(BUSINESS_LOGIN_URL);
     expect(JSON.parse(String(loginCall.init.body))).toEqual({ token: OAUTH_ACCESS_TOKEN });
 
-    // Customer lookup + key list + secret copy ride the biz token (Bearer),
-    // scoped to the default org/project (org-2/proj-b).
-    const [customerCall, listCall, copyCall] = [fetcher.calls[2], fetcher.calls[3], fetcher.calls[4]];
-    if (customerCall === undefined || listCall === undefined || copyCall === undefined) {
-      throw new Error("expected customer/list/copy calls");
+    // Customer lookup + key list + project token issuance ride the biz token
+    // (Bearer), scoped to the default org/project (org-2/proj-b). The retired
+    // copy/{apiKey} secret endpoint is never called.
+    const [customerCall, listCall, issueCall] = [fetcher.calls[2], fetcher.calls[3], fetcher.calls[4]];
+    if (customerCall === undefined || listCall === undefined || issueCall === undefined) {
+      throw new Error("expected customer/list/project-token calls");
     }
     expect(customerCall.url).toBe(CUSTOMER_INFO_URL);
     expect(listCall.url).toBe(KEYS_URL);
-    expect(copyCall.url).toBe(`${KEYS_URL}/copy/${API_KEY_ID}`);
-    for (const call of [customerCall, listCall, copyCall]) {
-      expect(call.method).toBe("GET");
+    expect(issueCall.url).toBe(PROJECT_TOKEN_URL);
+    expect(customerCall.method).toBe("GET");
+    expect(listCall.method).toBe("GET");
+    expect(issueCall.method).toBe("POST");
+    expect(JSON.parse(String(issueCall.init.body))).toEqual({
+      clientType: "zcode",
+      clientVersion: "4.2.1",
+    });
+    for (const call of [customerCall, listCall, issueCall]) {
       expect(new Headers(call.init.headers).get("Authorization")).toBe(`Bearer ${BIZ_TOKEN}`);
     }
 
-    // Existing "oh-my-pi" key is reused: no create POST happened.
+    // Existing "oh-my-pi" key is reused: no create POST and no copy GET.
     expect(fetcher.calls.length).toBe(5);
+    expect(fetcher.calls.some((call) => call.url.includes("/copy/"))).toBe(false);
 
-    expect(result.credential).toEqual({ kind: "apiKey", secret: `${API_KEY_ID}.${SECRET_KEY}` });
+    expect(result.credential).toEqual({
+      kind: "oauth",
+      secret: PROJECT_TOKEN,
+      oauth: {
+        access: PROJECT_TOKEN,
+        refresh: BIZ_TOKEN,
+        expiresAtMs: expect.any(Number),
+        identity: { email: "dev@example.com", accountId: "12345" },
+      },
+    });
+    if (result.credential.kind !== "oauth") throw new Error("expected an oauth credential");
+    expect(result.credential.oauth.expiresAtMs).toBeGreaterThanOrEqual(before + 3_600_000);
+    expect(result.credential.oauth.expiresAtMs).toBeLessThanOrEqual(after + 3_600_000);
     expect(result.accountLabel).toBe("dev@example.com");
   });
 
@@ -729,16 +767,34 @@ describe("zaiAuth — browser method", () => {
       [`GET ${CUSTOMER_INFO_URL}`]: { status: 200, body: CUSTOMER_BODY },
       [`GET ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { list: [] } } },
       [`POST ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { name: "oh-my-pi", apiKey: "ak_newlyminted" } } },
-      [`GET ${KEYS_URL}/copy/ak_newlyminted`]: { status: 200, body: { code: 200, data: { secretKey: "sk_created_unit" } } },
+      [`POST ${KEYS_URL}/ak_newlyminted/access_tokens`]: { status: 200, body: projectTokenBody("pat_newlyminted") },
     });
 
     const createCall = fetcher.calls.find((call) => call.method === "POST" && call.url === KEYS_URL);
     if (createCall === undefined) {
       throw new Error("expected an api key create call");
     }
-    expect(JSON.parse(String(createCall.init.body))).toEqual({ name: "oh-my-pi" });
+    expect(JSON.parse(String(createCall.init.body))).toEqual({ name: "oh-my-pi", usageScene: 1 });
     expect(new Headers(createCall.init.headers).get("Authorization")).toBe(`Bearer ${BIZ_TOKEN}`);
-    expect(result.credential).toEqual({ kind: "apiKey", secret: "ak_newlyminted.sk_created_unit" });
+    const issueCall = fetcher.calls.find((call) => call.url === `${KEYS_URL}/ak_newlyminted/access_tokens`);
+    if (issueCall === undefined) {
+      throw new Error("expected a project token call");
+    }
+    expect(issueCall.method).toBe("POST");
+    expect(JSON.parse(String(issueCall.init.body))).toEqual({
+      clientType: "zcode",
+      clientVersion: "4.2.1",
+    });
+    expect(result.credential).toEqual({
+      kind: "oauth",
+      secret: "pat_newlyminted",
+      oauth: {
+        access: "pat_newlyminted",
+        refresh: BIZ_TOKEN,
+        expiresAtMs: expect.any(Number),
+        identity: { email: "dev@example.com", accountId: "12345" },
+      },
+    });
   });
 
   test("maps an envelope failure at token exchange to upstreamError", async () => {
@@ -750,6 +806,63 @@ describe("zaiAuth — browser method", () => {
     expect(error.kind).toBe("upstreamError");
     expect(error.message).toContain("invalid authorization code");
     expect(error.message).toContain("token exchange");
+  });
+
+  test("does not create a duplicate when the oh-my-pi key has no ID", async () => {
+    const error = await bridgeErrorFrom(() =>
+      runBrowserFlow({
+        [`POST ${TOKEN_URL}`]: { status: 200, body: TOKEN_BODY },
+        [`POST ${BUSINESS_LOGIN_URL}`]: { status: 200, body: { code: 200, success: true, data: { access_token: BIZ_TOKEN } } },
+        [`GET ${CUSTOMER_INFO_URL}`]: { status: 200, body: CUSTOMER_BODY },
+        [`GET ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { list: [{ name: "oh-my-pi" }] } } },
+      }),
+    );
+    expect(error.kind).toBe("malformedPayload");
+    expect(error.message).toContain("no apiKey");
+  });
+
+  test.each([
+    ["missing accessToken", { expiresIn: 3600 }],
+    ["missing expiresIn", { accessToken: "pat_token" }],
+    ["zero expiresIn", { accessToken: "pat_token", expiresIn: 0 }],
+    ["non-numeric expiresIn", { accessToken: "pat_token", expiresIn: "3600" }],
+  ] as const)("rejects a project token response with %s", async (_label, data) => {
+    const error = await bridgeErrorFrom(() =>
+      runBrowserFlow({
+        [`POST ${TOKEN_URL}`]: { status: 200, body: TOKEN_BODY },
+        [`POST ${BUSINESS_LOGIN_URL}`]: { status: 200, body: { code: 200, success: true, data: { access_token: BIZ_TOKEN } } },
+        [`GET ${CUSTOMER_INFO_URL}`]: { status: 200, body: CUSTOMER_BODY },
+        [`GET ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { list: [{ name: "oh-my-pi", apiKey: API_KEY_ID }] } } },
+        [`POST ${PROJECT_TOKEN_URL}`]: { status: 200, body: { code: 200, data } },
+      }),
+    );
+    expect(error.kind).toBe("malformedPayload");
+    expect(error.message).toContain("accessToken or expiresIn");
+  });
+
+  test("maps a project token refused with enable=false to upstreamError", async () => {
+    const error = await bridgeErrorFrom(() =>
+      runBrowserFlow({
+        [`POST ${TOKEN_URL}`]: { status: 200, body: TOKEN_BODY },
+        [`POST ${BUSINESS_LOGIN_URL}`]: { status: 200, body: { code: 200, success: true, data: { access_token: BIZ_TOKEN } } },
+        [`GET ${CUSTOMER_INFO_URL}`]: { status: 200, body: CUSTOMER_BODY },
+        [`GET ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { list: [{ name: "oh-my-pi", apiKey: API_KEY_ID }] } } },
+        [`POST ${PROJECT_TOKEN_URL}`]: { status: 200, body: { code: 200, data: { enable: false, accessToken: PROJECT_TOKEN, expiresIn: 3600 } } },
+      }),
+    );
+    expect(error.kind).toBe("upstreamError");
+    expect(error.message).toContain("enable=false");
+  });
+
+  test("maps an envelope code 401 dead biz session to authRequired", async () => {
+    const error = await bridgeErrorFrom(() =>
+      runBrowserFlow({
+        [`POST ${TOKEN_URL}`]: { status: 200, body: TOKEN_BODY },
+        [`POST ${BUSINESS_LOGIN_URL}`]: { status: 200, body: { code: 401, msg: "session expired" } },
+      }),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).toContain("session expired");
   });
 
   test("maps a business login without an access token to malformedPayload", async () => {
@@ -867,7 +980,7 @@ describe("zaiAuth — manual paste fallback (OMP onManualCodeInput race)", () =>
     [`POST ${BUSINESS_LOGIN_URL}`]: { status: 200, body: { code: 200, success: true, data: { access_token: BIZ_TOKEN } } },
     [`GET ${CUSTOMER_INFO_URL}`]: { status: 200, body: CUSTOMER_BODY },
     [`GET ${KEYS_URL}`]: { status: 200, body: { code: 200, data: { list: [{ name: "oh-my-pi", apiKey: API_KEY_ID }] } } },
-    [`GET ${KEYS_URL}/copy/${API_KEY_ID}`]: { status: 200, body: { code: 200, data: { secretKey: SECRET_KEY } } },
+    [`POST ${PROJECT_TOKEN_URL}`]: { status: 200, body: projectTokenBody(PROJECT_TOKEN) },
   } as const;
 
   test("resolves the browser flow through a pasted redirect URL on the duplex channel", async () => {
@@ -896,12 +1009,16 @@ describe("zaiAuth — manual paste fallback (OMP onManualCodeInput race)", () =>
       `POST ${BUSINESS_LOGIN_URL}`,
       `GET ${CUSTOMER_INFO_URL}`,
       `GET ${KEYS_URL}`,
-      `GET ${KEYS_URL}/copy/${API_KEY_ID}`,
+      `POST ${PROJECT_TOKEN_URL}`,
     ]);
     const exchangeBody = JSON.parse(String(fetcher.calls[0]?.init.body)) as Record<string, string>;
     expect(exchangeBody["code"]).toBe(AUTH_CODE);
     expect(exchangeBody["state"]).toBe(state);
-    expect(result.credential).toEqual({ kind: "apiKey", secret: `${API_KEY_ID}.${SECRET_KEY}` });
+    expect(result.credential).toMatchObject({
+      kind: "oauth",
+      secret: PROJECT_TOKEN,
+      oauth: { access: PROJECT_TOKEN, refresh: BIZ_TOKEN },
+    });
   });
 
   test("re-prompts when the paste carries a mismatched state, then accepts", async () => {
@@ -966,6 +1083,186 @@ describe("zaiAuth — manual paste fallback (OMP onManualCodeInput race)", () =>
     expect(error.kind).toBe("timeout");
     expect(error.message).toContain("cancel");
     expect(redirectUri).toBe("zcode://zai-auth/callback");
+  });
+});
+
+describe("zaiConnector — project token renewal", () => {
+  const OAUTH_ACCESS_OLD = "pat_unit_old_access";
+
+  function oauthCredential(expiresAtMs: number, refresh: string | null = BIZ_TOKEN): BridgeCredential {
+    return {
+      kind: "oauth",
+      secret: OAUTH_ACCESS_OLD,
+      oauth: {
+        access: OAUTH_ACCESS_OLD,
+        ...(refresh === null ? {} : { refresh }),
+        expiresAtMs,
+        identity: { email: "dev@example.com", accountId: "12345" },
+      },
+    };
+  }
+
+  function recordingFetcher(respond: (call: RecordedCall) => Response | Promise<Response>): {
+    (url: string, init: RequestInit): Promise<Response>;
+    readonly calls: readonly RecordedCall[];
+  } {
+    const calls: RecordedCall[] = [];
+    const fetcher = async (url: string, init: RequestInit): Promise<Response> => {
+      const call: RecordedCall = { method: init.method ?? "GET", url, init };
+      calls.push(call);
+      return await respond(call);
+    };
+    return Object.assign(fetcher, { calls });
+  }
+
+  function renewalCall(call: RecordedCall): Response {
+    if (call.url === CUSTOMER_INFO_URL) return Response.json(CUSTOMER_BODY);
+    if (call.url === KEYS_URL && call.method === "GET") {
+      return Response.json({ code: 200, data: { list: [{ name: "oh-my-pi", apiKey: API_KEY_ID }] } });
+    }
+    if (call.url === PROJECT_TOKEN_URL && call.method === "POST") {
+      return Response.json(projectTokenBody(PROJECT_TOKEN));
+    }
+    throw new Error(`unexpected renewal call: ${call.method} ${call.url}`);
+  }
+
+  const RENEWED_CREDENTIAL: BridgeCredential = {
+    kind: "oauth",
+    secret: PROJECT_TOKEN,
+    oauth: {
+      access: PROJECT_TOKEN,
+      refresh: BIZ_TOKEN,
+      expiresAtMs: NOW_MS + 3_600_000,
+      identity: { email: "dev@example.com", accountId: "12345" },
+    },
+  };
+
+  test("renews a near-expiry project token from the stored biz token and returns the new credential", async () => {
+    const fetcher = recordingFetcher((call) => {
+      if (call.url === QUOTA_URL) return Response.json(QUOTA_BODY);
+      return renewalCall(call);
+    });
+    const response = await zaiConnector.fetchUsage({
+      request: zaiUsageRequest({ credential: oauthCredential(NOW_MS + 30_000) }),
+      fetcher,
+      nowMs: NOW_MS,
+    });
+
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${CUSTOMER_INFO_URL}`,
+      `GET ${KEYS_URL}`,
+      `POST ${PROJECT_TOKEN_URL}`,
+      `GET ${QUOTA_URL}`,
+    ]);
+    for (const call of fetcher.calls.slice(0, 3)) {
+      expect(new Headers(call.init.headers).get("Authorization")).toBe(`Bearer ${BIZ_TOKEN}`);
+    }
+    expect(JSON.parse(String(fetcher.calls[2]?.init.body))).toEqual({
+      clientType: "zcode",
+      clientVersion: "4.2.1",
+    });
+    expect(new Headers(fetcher.calls[3]?.init.headers).get("Authorization")).toBe(PROJECT_TOKEN);
+    expect(response.report.windows).toEqual(EXPECTED_WINDOWS);
+    expect(response.refreshedCredential).toEqual(RENEWED_CREDENTIAL);
+  });
+
+  test("does not renew a fresh project token", async () => {
+    const fetcher = recordingFetcher((call) => {
+      if (call.url === QUOTA_URL) return Response.json(QUOTA_BODY);
+      throw new Error(`unexpected call: ${call.method} ${call.url}`);
+    });
+    const response = await zaiConnector.fetchUsage({
+      request: zaiUsageRequest({ credential: oauthCredential(NOW_MS + 3_600_000) }),
+      fetcher,
+      nowMs: NOW_MS,
+    });
+    expect(fetcher.calls.map((call) => call.url)).toEqual([QUOTA_URL]);
+    expect(new Headers(fetcher.calls[0]?.init.headers).get("Authorization")).toBe(OAUTH_ACCESS_OLD);
+    expect(response.refreshedCredential).toBeUndefined();
+  });
+
+  test("renews once after a 401 mid-flow and retries the quota call with the new token", async () => {
+    const fetcher = recordingFetcher((call) => {
+      if (call.url === QUOTA_URL) {
+        const authorization = new Headers(call.init.headers).get("Authorization");
+        if (authorization === OAUTH_ACCESS_OLD) {
+          return new Response(JSON.stringify({ code: 401, msg: "expired" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        expect(authorization).toBe(PROJECT_TOKEN);
+        return Response.json(QUOTA_BODY);
+      }
+      return renewalCall(call);
+    });
+    const response = await zaiConnector.fetchUsage({
+      request: zaiUsageRequest({ credential: oauthCredential(NOW_MS + 3_600_000) }),
+      fetcher,
+      nowMs: NOW_MS,
+    });
+
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${QUOTA_URL}`,
+      `GET ${CUSTOMER_INFO_URL}`,
+      `GET ${KEYS_URL}`,
+      `POST ${PROJECT_TOKEN_URL}`,
+      `GET ${QUOTA_URL}`,
+    ]);
+    expect(response.report.windows).toEqual(EXPECTED_WINDOWS);
+    expect(response.refreshedCredential).toEqual(RENEWED_CREDENTIAL);
+  });
+
+  test("asks the service once, and for a new login when it refuses a token that cannot be renewed", async () => {
+    const fetcher = recordingFetcher(() => new Response(null, { status: 401 }));
+    const error = await bridgeErrorFrom(() =>
+      zaiConnector.fetchUsage({
+        request: zaiUsageRequest({ credential: oauthCredential(NOW_MS, null) }),
+        fetcher,
+        nowMs: NOW_MS,
+      }),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(fetcher.calls.map(({ url }) => url)).toEqual(["https://api.z.ai/api/monitor/usage/quota/limit"]);
+  });
+
+  test("renews through the refresh helper and rejects non-oauth or pre-project-token logins", async () => {
+    const rotated = await refreshZaiCredential(
+      oauthCredential(NOW_MS),
+      AbortSignal.timeout(10_000),
+      recordingFetcher((call) => renewalCall(call)),
+      NOW_MS,
+    );
+    expect(rotated).toEqual(RENEWED_CREDENTIAL);
+
+    const notOAuth = await bridgeErrorFrom(() =>
+      refreshZaiCredential({ kind: "apiKey", secret: RAW_KEY }, AbortSignal.timeout(10_000), mockFetcher([]), NOW_MS),
+    );
+    expect(notOAuth.kind).toBe("invalidRequest");
+
+    const legacy = await bridgeErrorFrom(() =>
+      refreshZaiCredential(oauthCredential(NOW_MS, null), AbortSignal.timeout(10_000), mockFetcher([]), NOW_MS),
+    );
+    expect(legacy.kind).toBe("authRequired");
+    expect(legacy.message).toContain("predate project tokens");
+  });
+
+  test("keeps the renewed credential on the error envelope when the quota call fails afterwards", async () => {
+    const fetcher = recordingFetcher((call) => {
+      if (call.url === QUOTA_URL) {
+        return new Response("{}", { status: 500, headers: { "content-type": "application/json" } });
+      }
+      return renewalCall(call);
+    });
+    const error = await bridgeErrorFrom(() =>
+      zaiConnector.fetchUsage({
+        request: zaiUsageRequest({ credential: oauthCredential(NOW_MS + 30_000) }),
+        fetcher,
+        nowMs: NOW_MS,
+      }),
+    );
+    expect(error.kind).toBe("upstreamError");
+    expect(error.refreshedCredential).toEqual(RENEWED_CREDENTIAL);
   });
 });
 

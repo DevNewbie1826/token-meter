@@ -34,8 +34,6 @@ function assertWindows(scenario: Scenario, windows: readonly UsageWindow[]) {
   } else if (scenario === "opencode-12") {
     expect(windows).toHaveLength(3);
     expect(windows[0]).toMatchObject({ used: 12, resolvedFraction: 0.12, severity: "ok", label: "5 Hour limit (rate-limited)" });
-  } else if (scenario === "nekos") {
-    expect(windows.map(w => w.resolvedFraction)).toEqual([0, 0, 18.39 / 100, 0, 33.55 / 100]);
   }
   expect(new Set(windows.map(w => w.id)).size).toBe(windows.length);
 }
@@ -77,7 +75,7 @@ test("unknown fixture routes fail even when optional provider probes tolerate er
 });
 
 test("mutation proof: upstream amounts and availability mutations are detected by identical assertions", async () => {
-  for (const scenario of ["cursor-used", "opencode-12", "zai-mixed", "xai-80", "nekos"] as const) {
+  for (const scenario of ["cursor-used", "opencode-12", "zai-mixed", "xai-80"] as const) {
     const routes = structuredClone(upstreamRoutes(scenario, Date.now()));
     // Mutate valid raw upstream fields, not imports or normalized reports.
     const encoded = JSON.stringify(routes);
@@ -85,7 +83,6 @@ test("mutation proof: upstream amounts and availability mutations are detected b
       "cursor-used": ['42.5', '41.5'],
       "opencode-12": ['"rate-limited"', '"ok"'], "zai-mixed": ['7999', '8000'],
       "xai-80": ['"creditUsagePercent":80', '"creditUsagePercent":79'],
-      "nekos": ['18.39', '19.39'],
     };
     const [before, after] = replacements[scenario]!;
     expect(encoded).toContain(before);
