@@ -321,9 +321,9 @@ struct ProviderLoginSheet: View {
     private var actionTitle: String {
         if accountRef != nil { return "다시 로그인" }
         switch method {
-        case .apiKey: "API 키 등록"
-        case .browser: "브라우저 로그인"
-        case .device: "기기 인증"
+        case .apiKey: return "API 키 등록"
+        case .browser: return "브라우저 로그인"
+        case .device: return "기기 인증"
         }
     }
 
@@ -333,11 +333,11 @@ struct ProviderLoginSheet: View {
         }
         switch method {
         case .apiKey:
-            "입력한 키는 브리지 인증 모듈로 전송되어 검증되며, 반환된 자격 증명만 auth.json 파일에 저장됩니다."
+            return "입력한 키는 브리지 인증 모듈로 전송되어 검증되며, 반환된 자격 증명만 auth.json 파일에 저장됩니다."
         case .browser:
-            "브라우저에서 OAuth 로그인을 완료하면 반환된 자격 증명만 auth.json 파일에 저장됩니다."
+            return "브라우저에서 OAuth 로그인을 완료하면 반환된 자격 증명만 auth.json 파일에 저장됩니다."
         case .device:
-            "화면에 표시된 코드를 다른 기기에서 입력하면 자격 증명이 반환됩니다."
+            return "화면에 표시된 코드를 다른 기기에서 입력하면 자격 증명이 반환됩니다."
         }
     }
 }
