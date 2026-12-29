@@ -8,9 +8,9 @@ below.
 ## Unchanged copies from oh-my-pi
 
 The quota readers under `bridge/upstream/copies/packages/ai/src/usage/` and
-the files they import are byte-for-byte copies from oh-my-pi release v19.8.15
-(commit `104132af441ab8eeff2c08f724d4a9b84228667e`), pinned by SHA-256 in
-`bridge/upstream/pin.json`:
+the files they import are byte-for-byte copies from the oh-my-pi release
+recorded in `bridge/upstream/pin.json` (release tag, commit and SHA-256 of
+every copied file):
 
 - `bridge/upstream/copies/packages/ai/src/usage.ts`
 - `bridge/upstream/copies/packages/ai/src/usage/`: `alibaba-token-plan.ts`,
@@ -37,9 +37,8 @@ are not upstream file contents.
 ## Parts derived from oh-my-pi
 
 The following parts of this repository are hand-ported or derived from
-oh-my-pi source code pinned at commits
-`8500092296621a6826b7136e840f8a59ea338958` (17.3.7) and
-`d720e81fb747132f0b6c6c0f44eafc887552ec7f`:
+oh-my-pi source code. The single pinned upstream release is recorded in
+`bridge/upstream/pin.json`:
 
 - OAuth and authentication primitives ported from oh-my-pi:
   - `bridge/src/auth/device.ts`

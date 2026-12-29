@@ -6,8 +6,7 @@
  *   bridge/src/connectors/upstream.ts (fetchUpstreamUsage). The hand-ported
  *   quota reader and its local parsing helpers are gone: one reader per
  *   provider.
- * - Auth (still ours, hand-ported from the pinned oh-my-pi checkout @
- *   8500092296621a6826b7136e840f8a59ea338958):
+ * - Auth (still ours, hand-ported from the pinned oh-my-pi checkout):
  *   packages/ai/src/registry/oauth/cursor.ts (PKCE + UUID browser login,
  *   auth polling, token refresh, JWT subject/expiry helpers).
  *

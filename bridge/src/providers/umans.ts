@@ -6,8 +6,7 @@
  * Login stays our own hand translation of
  * packages/ai/src/registry/umans.ts,
  * packages/ai/src/registry/api-key-login.ts and
- * packages/ai/src/registry/api-key-validation.ts
- * @ 8500092296621a6826b7136e840f8a59ea338958.
+ * packages/ai/src/registry/api-key-validation.ts.
  *
  * Auth is a dashboard API key from https://app.umans.ai/billing, validated
  * exactly like OMP's createApiKeyLogin with the Anthropic-compatible probe

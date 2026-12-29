@@ -2,10 +2,9 @@
  * Alibaba QwenCloud Token Plan provider: apiKey auth module plus the quota
  * connector. The quota reader is the unchanged upstream copy at
  * bridge/upstream/copies/packages/ai/src/usage/alibaba-token-plan.ts (pinned
- * v19.8.15, 104132af441ab8eeff2c08f724d4a9b84228667e), run through the shared
+ * at bridge/upstream/pin.json), run through the shared
  * fetchUpstreamUsage connection. Login, credential parse/serialize and the
- * provider facts stay ours, hand-ported from the pinned oh-my-pi checkout
- * (SHA 8500092296621a6826b7136e840f8a59ea338958):
+ * provider facts stay ours, hand-ported from the pinned oh-my-pi checkout:
  *
  *   packages/ai/src/registry/alibaba-token-plan.ts
  *     The apiKey login flow: region selection, the subscribe/auth URL, key

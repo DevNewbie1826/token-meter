@@ -13,8 +13,7 @@
  * Login and key validation stay our hand translation of
  *   packages/ai/src/registry/oauth/minimax-code.ts
  *   packages/ai/src/registry/api-key-login.ts
- *   packages/ai/src/registry/api-key-validation.ts
- * @ 8500092296621a6826b7136e840f8a59ea338958.
+ *   packages/ai/src/registry/api-key-validation.ts.
  *
  * Auth is not OAuth: open the Token Plan subscribe page and paste the API
  * key, then validate it exactly like OMP's createApiKeyLogin with a

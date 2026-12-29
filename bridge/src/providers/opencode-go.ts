@@ -1,9 +1,9 @@
 /**
  * OpenCode Go usage is read by the unchanged upstream copy
- * packages/ai/src/usage/opencode-go.ts (pin v19.8.15) through the shared
- * upstream adapter. Auth is kept from packages/ai/src/registry/oauth/opencode.ts
- * and packages/ai/src/registry/opencode-go.ts @
- * 8500092296621a6826b7136e840f8a59ea338958.
+ * packages/ai/src/usage/opencode-go.ts (pinned in bridge/upstream/pin.json)
+ * through the shared upstream adapter. Auth is kept from
+ * packages/ai/src/registry/oauth/opencode.ts and
+ * packages/ai/src/registry/opencode-go.ts.
  *
  * Auth is explicitly not OAuth: open https://opencode.ai/auth and paste the
  * API key. Usage is GET https://opencode.ai/zen/go/v1/usage with Bearer auth.
