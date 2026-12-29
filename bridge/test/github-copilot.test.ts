@@ -629,7 +629,7 @@ describe("githubCopilotAuth", () => {
     );
     expect(result).toEqual({ credential: { kind: "bearer", secret: "ghp_pasted" } });
     expect(events).toEqual([
-      { type: "pasteHint", detail: "Paste a GitHub personal access token with Copilot access." },
+      { type: "pasteHint", detail: "Copilot 권한이 있는 GitHub 개인 액세스 토큰을 입력해 주세요." },
     ]);
   });
 
