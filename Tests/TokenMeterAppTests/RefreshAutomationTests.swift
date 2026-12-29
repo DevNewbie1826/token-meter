@@ -10,14 +10,16 @@ final class RefreshAutomationTests: XCTestCase {
         clock: MutableAppTestClock,
         onTick: @escaping @MainActor () -> Void = {},
         onWake: @escaping @MainActor () -> Void = {},
-        onNetworkAvailable: @escaping @MainActor () -> Void = {}
+        onNetworkAvailable: @escaping @MainActor () -> Void = {},
+        onNetworkStatusChanged: @escaping @MainActor (Bool) -> Void = { _ in }
     ) -> RefreshAutomation {
         RefreshAutomation(
             clock: clock,
             monitorsNetwork: false,
             onTick: onTick,
             onWake: onWake,
-            onNetworkAvailable: onNetworkAvailable
+            onNetworkAvailable: onNetworkAvailable,
+            onNetworkStatusChanged: onNetworkStatusChanged
         )
     }
 
@@ -128,5 +130,51 @@ final class RefreshAutomationTests: XCTestCase {
         automation.fire()
         XCTAssertEqual(ticks, 1)
         automation.stop()
+    }
+
+    func testStoppedAutomationIgnoresPathSleepAndWakeCallbacks() {
+        let clock = MutableAppTestClock(nowMs: t0)
+        var statuses: [Bool] = []
+        var returns = 0
+        var wakes = 0
+        var ticks = 0
+        let automation = makeAutomation(
+            clock: clock,
+            onTick: { ticks += 1 },
+            onWake: { wakes += 1 },
+            onNetworkAvailable: { returns += 1 },
+            onNetworkStatusChanged: { statuses.append($0) }
+        )
+        automation.start()
+        automation.handlePath(satisfied: true)
+        automation.handlePath(satisfied: false)
+        XCTAssertEqual(statuses, [true, false])
+
+        automation.stop()
+        // Callbacks handed to the main actor just before stop can arrive after it.
+        automation.handlePath(satisfied: true)
+        automation.handlePath(satisfied: false)
+        automation.networkBecameAvailable()
+        automation.handleWillSleep()
+        automation.handleDidWake()
+        automation.fire()
+        XCTAssertEqual(
+            statuses, [true, false],
+            "a stopped automation publishes no path status"
+        )
+        XCTAssertEqual(
+            returns, 0,
+            "a stopped automation asks for no network-return refresh"
+        )
+        XCTAssertEqual(wakes, 0, "a stopped automation does not wake the refresh")
+        XCTAssertEqual(ticks, 0)
+
+        automation.start()
+        defer { automation.stop() }
+        automation.handlePath(satisfied: true)
+        automation.handlePath(satisfied: false)
+        automation.handlePath(satisfied: true)
+        XCTAssertEqual(statuses, [true, false, true, false, true])
+        XCTAssertEqual(returns, 1)
     }
 }
