@@ -317,7 +317,7 @@ describe("minimaxCodeAuth", () => {
         type: "pasteHint",
         detail: "Token Plan을 구독한 뒤 MiniMax Token Plan API 키를 복사해 입력해 주세요.",
       },
-      { type: "waiting", detail: "Validating API key..." },
+      { type: "waiting", detail: "API 키를 확인하는 중…" },
     ]);
     expect(result).toEqual({ credential: { kind: "apiKey", secret: API_KEY } });
     expect(result.accountLabel).toBeUndefined();

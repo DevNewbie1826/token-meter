@@ -79,13 +79,26 @@ type Seen = {
  * its failures only a waiting time counts. Billing needs the login name, so
  * that lookup belongs to it.
  */
+const QUOTA_ANSWER_FIELDS = ["copilot_plan", "quota_reset_date", "quota_snapshots"] as const;
+const BILLING_ANSWER_FIELDS = ["timePeriod", "usageItems", "user"] as const;
+const LOGIN_ANSWER_FIELDS = ["login"] as const;
+
 function limitCallFor(seen: Seen): (url: string) => LimitCall {
   return (url) => {
-    if (url.endsWith("/copilot_internal/user")) return { limit: "quota" };
-    if (seen.quota === "served") return { ends: [429] };
-    if (!url.endsWith("/user")) return { limit: "billing", ...(seen.quota === "refused" ? { insteadOf: "quota" } : {}) };
+    if (url.endsWith("/copilot_internal/user")) return { limit: "quota", answerFields: QUOTA_ANSWER_FIELDS };
+    if (seen.quota === "served") {
+      return { ends: [429], answerFields: [...BILLING_ANSWER_FIELDS, ...LOGIN_ANSWER_FIELDS] };
+    }
+    if (!url.endsWith("/user")) {
+      return {
+        limit: "billing",
+        answerFields: BILLING_ANSWER_FIELDS,
+        ...(seen.quota === "refused" ? { insteadOf: "quota" } : {}),
+      };
+    }
     return {
       limit: "billing",
+      answerFields: LOGIN_ANSWER_FIELDS,
       problem: (answer) => (isRecord(answer) && typeof answer["login"] === "string" ? undefined : "malformedPayload"),
     };
   };

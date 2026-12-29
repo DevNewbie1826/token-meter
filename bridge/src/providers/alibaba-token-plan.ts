@@ -84,10 +84,13 @@ const INTERNATIONAL_AUTH_URL = "https://home.qwencloud.com/billing/subscription/
 const CHINA_AUTH_URL = "https://www.aliyun.com/benefit/scene/tokenplan";
 
 /** The session lookup and the gateway behind it serve the same limits, and the last answer counts. */
+const ALIBABA_ANSWER_FIELDS = ["data", "successResponse", "code"] as const;
+
 function quotaLimitCall(url: string): LimitCall {
-  if (!url.includes("/data/api.json")) return { limit: "quota" };
+  if (!url.includes("/data/api.json")) return { limit: "quota", answerFields: ALIBABA_ANSWER_FIELDS };
   return {
     limit: "quota",
+    answerFields: ALIBABA_ANSWER_FIELDS,
     problem: (answer) => {
       if (!isRecord(answer)) return undefined;
       if (answer["code"] === "ConsoleNeedLogin") return "authRequired";
@@ -95,9 +98,9 @@ function quotaLimitCall(url: string): LimitCall {
       if (isRecord(data) && data["success"] === false && String(data["errorCode"]).endsWith(".NotAuthorised")) {
         return "permissionDenied";
       }
-      // Another refusal, or a plan without any limit: read, and nothing to show.
-      const refused = answer["successResponse"] === false || !isRecord(data) || data["success"] === false;
-      return refused || !JSON.stringify(answer).includes("Percentage") ? "noData" : undefined;
+      // Another refusal, or a plan without any limit: the shared connection
+      // tells a known shape without a limit from an unknown one.
+      return undefined;
     },
   };
 }
@@ -199,7 +202,7 @@ async function runLogin(inputs: LoginInputs, events: AuthEvents, signal: AbortSi
     throw new BridgeError("invalidRequest", "QwenCloud Token Plan login requires an API key");
   }
 
-  events.onEvent({ type: "waiting", detail: "Validating API key..." });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
   await validateApiKeyAgainstModelsEndpoint(apiKey, baseUrl, signal);
 
   events.onEvent({ type: "pasteHint", detail: COOKIE_PROMPT });
