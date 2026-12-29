@@ -612,7 +612,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             before,
             try ProviderManagementStore(storageDirectory: records)
                 .accounts(forProvider: "minimax-code"),
-            model.card(for: "minimax-code").flatMap { card in
+            model.card(for: "minimax-code").flatMap { card -> String? in
                 guard card.error != nil else { return nil }
                 return model.errorText(for: card)
             }
