@@ -557,7 +557,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertEqual(result.after, result.before)
         XCTAssertEqual(
             result.shownError,
-            "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
+            "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 새로 로그인하면 원본을 auth.json.backup에 보관합니다."
         )
     }
 
@@ -570,7 +570,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertEqual(result.after, result.before)
         XCTAssertEqual(
             result.shownError,
-            "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
+            "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 새로 로그인하면 원본을 auth.json.backup에 보관합니다."
         )
     }
 
@@ -612,7 +612,10 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             before,
             try ProviderManagementStore(storageDirectory: records)
                 .accounts(forProvider: "minimax-code"),
-            model.card(for: "minimax-code")?.error.map { model.errorText($0) }
+            model.card(for: "minimax-code").flatMap { card in
+                guard card.error != nil else { return nil }
+                return model.errorText(for: card)
+            }
         )
     }
 

@@ -51,6 +51,9 @@ public enum UserFacingText {
     ) -> String {
         switch error {
         case .missingCredential:
+            if place == .usage, let damaged = context.damagedLoginFile {
+                return damagedLoginText(damaged)
+            }
             return textByMethod(
                 place,
                 usage: "인증이 필요합니다. 다시 로그인해 주세요.",
@@ -115,6 +118,9 @@ public enum UserFacingText {
                 oauth: "프로바이더 서버가 로그인을 거절했습니다. 다시 시도해 주세요."
             )
         case .dependency:
+            if place == .usage, let damaged = context.damagedLoginFile {
+                return damagedLoginText(damaged)
+            }
             return "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
         case .callbackPortInUse:
             return textByLogin(
@@ -180,6 +186,15 @@ public enum UserFacingText {
             return usage
         case .login:
             return login
+        }
+    }
+
+    private static func damagedLoginText(_ damaged: DamagedLoginFile) -> String {
+        switch damaged {
+        case .notYetBackedUp:
+            return "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 새로 로그인하면 원본을 auth.json.backup에 보관합니다."
+        case .backedUp:
+            return "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 원본은 auth.json.backup에 보관했습니다."
         }
     }
 }

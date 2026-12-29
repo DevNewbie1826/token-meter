@@ -18,6 +18,20 @@ extension TokenMeterViewModel {
         )
     }
 
+    /// Sentence for the error on one card, including that account's damaged
+    /// login file reason when the store knows it.
+    func errorText(for card: ProviderQuotaCard) -> String {
+        guard let error = card.error else { return "" }
+        return UserFacingText.error(
+            error,
+            place: .usage,
+            context: errorTextContext(
+                rateLimitUntilMs: card.rateLimitUntilMs,
+                accountRef: card.accountRef
+            )
+        )
+    }
+
     /// Facts from the screen that change the sentence besides the error
     /// itself. Login sentences share this context so they see the same
     /// network state; `accountRef` is the account whose card is shown.
@@ -28,7 +42,7 @@ extension TokenMeterViewModel {
         TextContext(
             rateLimitUntilText: rateLimitUntilMs.map { clockText($0) },
             networkAvailable: isNetworkAvailable,
-            damagedLoginFile: nil
+            damagedLoginFile: accountRef.flatMap { damagedLoginFile(for: $0) }
         )
     }
 }

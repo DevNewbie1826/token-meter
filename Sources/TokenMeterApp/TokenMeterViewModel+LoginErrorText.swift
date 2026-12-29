@@ -5,6 +5,6 @@ import TokenMeterCore
 @MainActor
 extension TokenMeterViewModel {
     func loginErrorText(_ error: BridgeServiceError, method: AuthMethod) -> String {
-        UserFacingText.error(error, place: .login(method))
+        UserFacingText.error(error, place: .login(method), context: errorTextContext())
     }
 }

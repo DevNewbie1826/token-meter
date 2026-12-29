@@ -138,8 +138,8 @@ private struct KimiLiveAcceptanceHostView: View {
         guard let card = model.card(for: "kimi-code") else {
             return "unregistered"
         }
-        if let error = card.error {
-            return "error:\(model.errorText(error))"
+        if card.error != nil {
+            return "error:\(model.errorText(for: card))"
         }
         if card.rows.isEmpty {
             return "loading"

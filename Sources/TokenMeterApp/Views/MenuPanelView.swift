@@ -116,8 +116,8 @@ struct MenuPanelView: View {
                 .font(.caption)
             }
 
-            if let error = card.error {
-                let errorMessage = model.errorText(error, rateLimitUntilMs: card.rateLimitUntilMs)
+            if card.error != nil {
+                let errorMessage = model.errorText(for: card)
                 Label {
                     Text(errorMessage)
                         .foregroundStyle(Color.primary)

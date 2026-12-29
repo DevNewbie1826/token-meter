@@ -703,6 +703,12 @@ final class TokenMeterViewModel: ObservableObject {
         usageErrorText(error, rateLimitUntilMs: rateLimitUntilMs)
     }
 
+    /// The store's damaged-login reason for one account, if the store knows
+    /// that account's login was in a damaged file.
+    func damagedLoginFile(for accountRef: String) -> DamagedLoginFile? {
+        credentialStore.damagedLoginFile(for: accountRef)
+    }
+
     /// Short local clock text for a moment on the monotonic clock, such as a
     /// 429 retry time.
     func clockText(_ milliseconds: Int64) -> String {

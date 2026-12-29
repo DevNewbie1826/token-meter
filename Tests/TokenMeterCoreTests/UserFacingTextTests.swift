@@ -385,6 +385,26 @@ final class UserFacingTextTests: XCTestCase {
         XCTAssertNotEqual(DamagedLoginFile.notYetBackedUp, .backedUp)
     }
 
+    func testDamagedLoginFileSentencesNameTheBackup() {
+        for error: BridgeServiceError in [
+            .missingCredential,
+            .dependency("로그인 파일을 못 읽었어요"),
+        ] {
+            XCTAssertEqual(
+                text(error, .usage, damagedLoginFile: .notYetBackedUp),
+                "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 새로 로그인하면 원본을 auth.json.backup에 보관합니다."
+            )
+            XCTAssertEqual(
+                text(error, .usage, damagedLoginFile: .backedUp),
+                "로그인 파일이 손상되었습니다. 다시 로그인해 주세요. 원본은 auth.json.backup에 보관했습니다."
+            )
+            XCTAssertEqual(
+                text(error, .login(.browser), damagedLoginFile: .backedUp),
+                text(error, .login(.browser))
+            )
+        }
+    }
+
     func testManagementSentencesAreKoreanWithAction() {
         let sentences = [
             UserFacingText.Management.removalFailed,
