@@ -1,5 +1,8 @@
-import { BridgeError, MAX_RESPONSE_BYTES } from "../protocol-core";
+import { BridgeError } from "../protocol-core";
 import type { BridgeErrorKind } from "../protocol-core";
+
+/** Largest provider answer body read; a richly detailed usage answer still fits. */
+export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -74,7 +77,7 @@ export async function readAnswerText(body: ReadableStream<Uint8Array> | null, en
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) {
+      if (total > MAX_ANSWER_BYTES) {
         throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that is too large`);
       }
       chunks.push(value);
@@ -105,7 +108,7 @@ export function statusError(
   endpointLabel: string,
   kind: BridgeErrorKind = defaultStatusKind(response.status),
 ): BridgeError {
-  const retryAfterMs = kind === "rateLimited" ? retryAfterMsFrom(response) : undefined;
+  const retryAfterMs = kind === "rateLimited" ? retryAfterMsFrom(response.headers) : undefined;
   return new BridgeError(kind, `${endpointLabel} returned HTTP ${response.status}`, { retryAfterMs });
 }
 
@@ -117,8 +120,8 @@ function defaultStatusKind(status: number): BridgeErrorKind {
   return "upstreamError";
 }
 
-function retryAfterMsFrom(response: Response): number | undefined {
-  const raw = response.headers.get("retry-after");
+export function retryAfterMsFrom(headers: { get(name: string): string | null }): number | undefined {
+  const raw = headers.get("retry-after");
   if (raw === null) return undefined;
   const seconds = Number(raw);
   if (Number.isFinite(seconds)) return seconds >= 0 ? Math.round(seconds * 1000) : undefined;

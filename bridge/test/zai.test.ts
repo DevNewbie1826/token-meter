@@ -382,14 +382,12 @@ describe("zaiConnector — quota mapping", () => {
       },
     ],
     [
-      // Shared adapter ratio recovery leaves a non-finite fraction for overflow;
-      // recorded as an adapter gap in notes/p11-zai.md.
       { currentValue: 1e308, usage: 1e-308 },
       {
         id: "zai:credits:quota",
         label: "ZAI Quota Credit Quota",
         unit: "credits",
-        resolvedFraction: Infinity,
+        resolvedFraction: 1,
         severity: "exhausted",
         limit: 1e-308,
       },
@@ -401,7 +399,6 @@ describe("zaiConnector — quota mapping", () => {
         label: "ZAI Quota Credit Quota",
         unit: "credits",
         severity: "unknown",
-        remaining: -1,
       },
     ],
   ] as const)("emits impossible sole credit rows that the app decoder rejects: %j", async (amounts, expected) => {

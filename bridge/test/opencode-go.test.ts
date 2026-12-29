@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -74,7 +74,7 @@ async function bridgeErrorFrom(action: () => Promise<unknown>): Promise<BridgeEr
 }
 
 describe("opencodeGoConnector", () => {
-  test("rejects the wrong providerId and a missing credential", async () => {
+  test("rejects the wrong providerId and a missing credential before making the installation id", async () => {
     const fetcher = mockFetcher([]);
     expect(
       (await bridgeErrorFrom(() => runFetch(fetcher, usageRequest({ providerId: "other" })))).kind,
@@ -82,6 +82,14 @@ describe("opencodeGoConnector", () => {
     const { credential: _credential, ...missing } = usageRequest();
     expect((await bridgeErrorFrom(() => runFetch(fetcher, missing))).kind).toBe("missingCredential");
     expect(fetcher.calls).toHaveLength(0);
+    expect(existsSync(installationIdPath)).toBe(false);
+
+    mkdirSync(join(testRoot, "metadata"));
+    writeFileSync(installationIdPath, "broken-metadata");
+    expect(
+      (await bridgeErrorFrom(() => runFetch(fetcher, usageRequest({ providerId: "other" })))).kind,
+    ).toBe("invalidProvider");
+    expect(readFileSync(installationIdPath, "utf8")).toBe("broken-metadata");
   });
 
   test("maps 429 to rateLimited with Retry-After milliseconds", async () => {
@@ -133,7 +141,7 @@ describe("opencodeGoAuth", () => {
       expect(calls).toHaveLength(0);
       expect(events).toEqual([
         { type: "openUrl", url: AUTH_URL },
-        { type: "pasteHint", detail: "Log in and copy your API key, then paste your OpenCode Zen API key" },
+        { type: "pasteHint", detail: "로그인한 뒤 OpenCode Zen API 키를 복사해 입력해 주세요." },
       ]);
       expect(result).toEqual({ credential: { kind: "apiKey", secret: API_KEY } });
       expect(result.accountLabel).toBeUndefined();

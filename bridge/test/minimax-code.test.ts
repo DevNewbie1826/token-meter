@@ -315,7 +315,7 @@ describe("minimaxCodeAuth", () => {
       { type: "openUrl", url: AUTH_URL },
       {
         type: "pasteHint",
-        detail: "Subscribe to Token Plan and copy your API key. Paste your MiniMax Token Plan API key.",
+        detail: "Token Plan을 구독한 뒤 MiniMax Token Plan API 키를 복사해 입력해 주세요.",
       },
       { type: "waiting", detail: "Validating API key..." },
     ]);
@@ -327,6 +327,24 @@ describe("minimaxCodeAuth", () => {
   test("rejects an invalid key with authRequired and never returns a credential", async () => {
     const fetcher = mockFetcher({
       [`POST ${VALIDATION_URL}`]: { status: 401, body: { base_resp: { status_code: 1004 }, status_msg: "invalid API key" } },
+    });
+    const error = await bridgeErrorFrom(() =>
+      loginMiniMaxCode(
+        "apiKey",
+        { apiKey: API_KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(API_KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${VALIDATION_URL}`]: { status: 200, body: { base_resp: { status_code: 1004 }, status_msg: "login fail" } },
     });
     const error = await bridgeErrorFrom(() =>
       loginMiniMaxCode(

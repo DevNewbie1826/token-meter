@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { BridgeError, MAX_RESPONSE_BYTES } from "../src/protocol-core";
-import { callProviderHttp, type Fetcher } from "../src/connectors/provider-http";
+import { BridgeError } from "../src/protocol-core";
+import { MAX_ANSWER_BYTES, callProviderHttp, type Fetcher } from "../src/connectors/provider-http";
 
 const signal = new AbortController().signal;
 const response = (status: number, body: unknown = {}) =>
@@ -81,11 +81,11 @@ describe("callProviderHttp", () => {
   });
 
   test("refuses an answer body over the size limit without reading it all", async () => {
-    const chunk = new Uint8Array(256 * 1024).fill(0x20);
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
     let sent = 0;
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
-        if (sent >= 4 * MAX_RESPONSE_BYTES) { controller.close(); return; }
+        if (sent >= 4 * MAX_ANSWER_BYTES) { controller.close(); return; }
         sent += chunk.byteLength;
         controller.enqueue(chunk);
       },
@@ -94,7 +94,7 @@ describe("callProviderHttp", () => {
     const error = await errorOf(result.json());
     expect(error.kind).toBe("malformedPayload");
     expect(error.message).toBe("usage endpoint returned an answer that is too large");
-    expect(sent).toBeLessThan(2 * MAX_RESPONSE_BYTES);
+    expect(sent).toBeLessThan(2 * MAX_ANSWER_BYTES);
   });
 
   test.each([

@@ -8,8 +8,10 @@ import { syntheticUsageProvider } from "#upstream/usage/synthetic";
 import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { UpstreamAmount, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { fetchUpstreamUsage } from "../src/connectors/upstream";
+import { MAX_ANSWER_BYTES } from "../src/connectors/provider-http";
+import { minimaxCodeConnector } from "../src/providers/minimax-code";
 import type { LimitCall } from "../src/connectors/upstream";
-import { BridgeError, MAX_RESPONSE_BYTES, isRecord } from "../src/protocol";
+import { BridgeError, isRecord } from "../src/protocol";
 import type { BridgeCredential } from "../src/protocol";
 import type { Fetcher } from "../src/dispatch";
 import { buildUsageRequest } from "./helpers";
@@ -175,11 +177,11 @@ describe("upstream connection: why there is no report", () => {
   });
 
   test("an answer over the size limit is refused without reading it all", async () => {
-    const chunk = new Uint8Array(256 * 1024).fill(0x20);
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
     let sent = 0;
     const huge = () => new Response(new ReadableStream<Uint8Array>({
       pull(controller) {
-        if (sent >= 4 * MAX_RESPONSE_BYTES) { controller.close(); return; }
+        if (sent >= 4 * MAX_ANSWER_BYTES) { controller.close(); return; }
         sent += chunk.byteLength;
         controller.enqueue(chunk);
       },
@@ -195,7 +197,7 @@ describe("upstream connection: why there is no report", () => {
     const error = await failure(read({ reader, fetcher: async () => huge() }));
     expect(error.kind).toBe("malformedPayload");
     expect(error.message).toBe("Synthetic quotas returned an answer that is too large");
-    expect(sent).toBeLessThan(2 * MAX_RESPONSE_BYTES);
+    expect(sent).toBeLessThan(2 * MAX_ANSWER_BYTES);
   });
 
   test("a refused login and a missing plan inside HTTP 200 keep their reason", async () => {
@@ -214,6 +216,23 @@ describe("upstream connection: why there is no report", () => {
     expect(refused.message).not.toContain("private");
     expect((await minimax({ model_remains: [], base_resp: { status_code: 0 } })).kind).toBe("noData");
     expect((await minimax({ model_remains: [{}], base_resp: { status_code: 0 } })).kind).toBe("noData");
+  });
+
+  test("a rate limit inside HTTP 200 keeps its waiting time from the headers", async () => {
+    const error = await failure(minimaxCodeConnector.fetchUsage({
+      request: buildUsageRequest({
+        providerId: "minimax-code",
+        connectorId: "minimax-code",
+        credential: { kind: "apiKey", secret: KEY },
+        deadlineAtMs: NOW_MS + 30_000,
+      }),
+      fetcher: async () => Response.json(
+        { base_resp: { status_code: 1002, status_msg: "busy" } },
+        { headers: { "retry-after": "7" } },
+      ),
+      nowMs: NOW_MS,
+    }));
+    expect(error).toMatchObject({ kind: "rateLimited", retryAfterMs: 7_000 });
   });
 
   test("a session lookup before the limits counts until they came, also as a web page", async () => {
@@ -770,7 +789,7 @@ describe("upstream connection: login and rows", () => {
   test.each([
     [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }, { unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
     [{ used: 20, limit: 100, remaining: 101, usedFraction: 0.2 }, { unit: "requests", severity: "ok", resolvedFraction: 0.2, used: 20, limit: 100 }],
-    [{ limit: 100, remaining: 101, usedFraction: 0 }, { unit: "requests", severity: "ok", resolvedFraction: 0, limit: 100 }],
+    [{ limit: 100, remaining: 150, usedFraction: 0 }, { unit: "requests", severity: "unknown", limit: 100 }],
     [{ limit: 100, remaining: 101 }, { unit: "requests", severity: "unknown", limit: 100 }],
     [{ limit: 100, remaining: -5 }, { unit: "requests", severity: "unknown", limit: 100 }],
     [{ limit: 100, remaining: Number.POSITIVE_INFINITY }, { unit: "requests", severity: "unknown", limit: 100 }],

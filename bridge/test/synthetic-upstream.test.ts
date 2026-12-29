@@ -159,6 +159,14 @@ describe("synthetic upstream answer parity", () => {
     expect(left).toMatchObject({ unit: "usd", remaining: 6, resolvedFraction: 0.75 });
   });
 
+  test("keeps the plan's share when the older field has only a maximum", async () => {
+    const row = onlyWindow((await fetchUsage(quotasFetcher({
+      planWeeklyLimit: { percentRemaining: 25 },
+      weeklyTokenLimit: { maxCredits: "$24" },
+    }))).report.windows);
+    expect(row).toMatchObject({ unit: "usd", limit: 24, resolvedFraction: 0.75 });
+  });
+
   test("rejects unrelated providers or credentials before probing", async () => {
     const wrongProviderFetcher = quotasFetcher(PLAN_FIXTURE);
     const wrongProvider = await expectBridgeError(() =>
