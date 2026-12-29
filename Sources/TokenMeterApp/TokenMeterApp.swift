@@ -206,7 +206,7 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
             let model = TokenMeterApp.makeModel(scope: "settings")
             let showsLiveUsage = environment["TOKEN_METER_QA_LIVE_USAGE"] == "1"
             let presenter = managementWindow
-            let openManagement = { presenter.show(model: model) }
+            let openManagement = { [weak presenter] in _ = presenter?.show(model: model) }
             // Only the content differs from the shipped app; the window opens
             // and comes to the front through the production presenter.
             presenter.show(model: model) {
@@ -240,7 +240,8 @@ final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
                 queue: .main
             ) { [weak self] _ in
                 guard let self else { return }
-                MainActor.assumeIsolated { self.managementWindow.returnToFront() }
+                let raised = MainActor.assumeIsolated { self.managementWindow.returnToFront() }
+                guard raised else { return }
                 distributed.postNotificationName(
                     Notification.Name("dev.herdr.token-meter.qa.front-ready"),
                     object: nil,
