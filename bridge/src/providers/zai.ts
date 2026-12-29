@@ -80,7 +80,7 @@ function zaiLimitCall(url: string): LimitCall | undefined {
   if (url !== QUOTA_ENDPOINT) {
     return undefined;
   }
-  return { limit: "quota" };
+  return { limit: "quota", answerFields: ["success", "data", "code", "msg"] };
 }
 
 /** The percentage of the service is rounded; the amounts, when it names both, are exact. */

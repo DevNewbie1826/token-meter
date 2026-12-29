@@ -1063,11 +1063,24 @@ describe("kimi reader after the switch to the upstream copy", () => {
     ]);
   });
 
-  test("upstream answer 7: an empty plan and an answer without a limit have nothing to show", async () => {
+  test("a weekly quota that never moves is left out when the account is metered by the month", async () => {
+    const week = { limit: "100", remaining: "100", resetTime: "2026-12-31T16:49:53.194094Z" };
+    const usages = { limit_month_total: { used_ratio: 0.0173, reset_time: "2027-01-16T16:53:45Z" } };
+    const labels = async (body: unknown) => {
+      const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
+      const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
+      return response.report.windows.map((window) => window.label);
+    };
+    expect(await labels({ usage: week, usages })).toEqual(["Monthly total"]);
+    expect(await labels({ usage: { ...week, used: "3", remaining: "97" }, usages })).toEqual(["Weekly limit", "Monthly total"]);
+    expect(await labels({ usage: week })).toEqual(["Weekly limit"]);
+  });
+
+  test("upstream answer 7: an empty answer is malformedPayload, a garbled or null usage is noData, and a lone remaining is kept", async () => {
     const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),
-      "noData",
+      "malformedPayload",
     );
     for (const usage of ["garbled", null]) {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } });
