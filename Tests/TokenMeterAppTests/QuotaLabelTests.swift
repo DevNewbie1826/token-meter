@@ -161,8 +161,10 @@ final class QuotaLabelTests: XCTestCase {
         // When: inspect only the accessibility modifier, never visible Text.
         let accessibilityStrings = try renderedStrings(of: rows[0], accessibility: true)
         // Then
+        // The AX label is one joined String at runtime (VoiceOver reads it as
+        // one sentence), so match within the string, not as a whole element.
         XCTAssertTrue(
-            accessibilityStrings.contains("Daily overall"),
+            accessibilityStrings.contains { $0.contains("Daily overall") },
             "accessibility output must include the provided scope label"
         )
     }
