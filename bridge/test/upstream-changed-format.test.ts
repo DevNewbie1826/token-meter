@@ -1,7 +1,7 @@
 /**
  * A changed answer format is an error again: an empty object or an object of
  * foreign fields only is malformedPayload, while a known shape without a limit
- * stays noData. Every provider is asked through its real connector.
+ * stays noData. Each listed provider is asked through its real connector.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -125,7 +125,7 @@ async function kindOf(provider: ProviderCase, answer: unknown): Promise<string> 
   return result.report.windows.length === 0 ? "emptyReport" : "report";
 }
 
-describe("changed answer format across all 13 providers", () => {
+describe(`changed answer format across ${PROVIDERS.length} providers`, () => {
   for (const provider of PROVIDERS) {
     test.each([
       ["empty object", {}, "malformedPayload"],
