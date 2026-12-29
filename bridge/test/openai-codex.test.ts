@@ -86,7 +86,7 @@ const HAPPY_BODY = {
 const HAPPY_WINDOWS: readonly UsageWindow[] = [
   {
     id: "openai-codex:primary",
-    label: "5 hours",
+    windowSeconds: 18_000,
     unit: "percent",
     resolvedFraction: 0.425,
     severity: "ok",
@@ -98,7 +98,7 @@ const HAPPY_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "openai-codex:secondary",
-    label: "7 days",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 96.2 / 100,
     severity: "critical",
@@ -109,7 +109,8 @@ const HAPPY_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "openai-codex:spark:primary",
-    label: "5 hours (Spark)",
+    label: "Spark",
+    windowSeconds: 18_000,
     unit: "percent",
     resolvedFraction: 0.12,
     severity: "ok",
@@ -329,7 +330,7 @@ describe("openaiCodexConnector — quota mapping", () => {
     expect(flagged).toEqual([
       {
         id: "openai-codex:primary",
-        label: "5 hours",
+        windowSeconds: 18_000,
         unit: "percent",
         resolvedFraction: 1,
         severity: "exhausted",
@@ -339,7 +340,7 @@ describe("openaiCodexConnector — quota mapping", () => {
       },
       {
         id: "openai-codex:secondary",
-        label: "7 days",
+        windowSeconds: 604_800,
         unit: "percent",
         resolvedFraction: 1,
         severity: "exhausted",

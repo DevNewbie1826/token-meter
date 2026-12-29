@@ -147,7 +147,7 @@ describe("MiniMax upstream answer conformance", () => {
     const [interval, weekly, videoInterval, videoWeekly] = response.report.windows;
     expect(interval).toMatchObject({
       id: "general:4h",
-      label: "General 4 Hour",
+      windowSeconds: 14_400,
       unit: "percent",
       severity: "ok",
       used: 10,
@@ -157,7 +157,7 @@ describe("MiniMax upstream answer conformance", () => {
     });
     expect(weekly).toMatchObject({
       id: "general:7d",
-      label: "General 7 Day",
+      windowSeconds: 604_800,
       unit: "percent",
       severity: "ok",
       used: 22,
@@ -167,7 +167,8 @@ describe("MiniMax upstream answer conformance", () => {
     });
     expect(videoInterval).toMatchObject({
       id: "video:24h",
-      label: "Video 24 Hour",
+      label: "Video",
+      windowSeconds: 86_400,
       unit: "percent",
       severity: "ok",
       used: 0,
@@ -177,7 +178,8 @@ describe("MiniMax upstream answer conformance", () => {
     });
     expect(videoWeekly).toMatchObject({
       id: "video:7d",
-      label: "Video 7 Day",
+      label: "Video",
+      windowSeconds: 604_800,
       unit: "percent",
       severity: "ok",
       used: 0,

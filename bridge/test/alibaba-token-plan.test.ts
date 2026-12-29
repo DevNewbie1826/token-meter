@@ -172,7 +172,8 @@ describe("alibaba-token-plan connector — international happy path", () => {
     expect(response.report.windows.map((window) => window.id)).toEqual(["credits:5h", "credits:7d"]);
 
     const fiveHour = response.report.windows[0]!;
-    expect(fiveHour.label).toBe("5 Hour Credits");
+    expect(fiveHour.label).toBe("Credits");
+    expect(fiveHour.windowSeconds).toBe(18_000);
     expect(fiveHour.unit).toBe("percent");
     expect(fiveHour.resolvedFraction).toBeCloseTo(0.425, 12);
     expect(fiveHour.used).toBeCloseTo(42.5, 10);
@@ -181,7 +182,8 @@ describe("alibaba-token-plan connector — international happy path", () => {
     expect(fiveHour.limit).toBeUndefined();
 
     const sevenDay = response.report.windows[1]!;
-    expect(sevenDay.label).toBe("7 Day Credits");
+    expect(sevenDay.label).toBe("Credits");
+    expect(sevenDay.windowSeconds).toBe(604_800);
     expect(sevenDay.unit).toBe("percent");
     expect(sevenDay.resolvedFraction).toBeCloseTo(0.86, 12);
     expect(sevenDay.used).toBeCloseTo(86, 10);

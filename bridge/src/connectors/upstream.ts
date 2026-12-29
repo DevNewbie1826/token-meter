@@ -15,6 +15,7 @@ import type {
   ReportSourceKind,
   UsageWindow,
 } from "../protocol";
+import { periodOf } from "./period";
 import { readAnswerText, retryAfterMsFrom, statusError } from "./provider-http";
 
 /** A call that limits depend on. */
@@ -284,7 +285,13 @@ function lostWindow(_failure: unknown, index: number): UsageWindow {
  * is left out and an overflowing share is capped at used up. A row left without
  * any amount the app counts as one that could not be read.
  */
-function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow {
+function usageWindow(source: UpstreamLimit): UsageWindow {
+  const { id, label, window, amount } = source;
+  const period = periodOf(source);
+  const periodFields = {
+    ...(period.label === undefined ? {} : { label: period.label }),
+    ...(period.windowSeconds === undefined ? {} : { windowSeconds: period.windowSeconds }),
+  };
   const { used, limit, remaining, unit } = amount;
   const reset = window?.resetLabel === undefined && window?.resetsAt !== undefined ? { resetsAtMs: Math.round(window.resetsAt) } : {};
   // The app refuses a row with a negative or over-limit remaining; leave it out.
@@ -293,7 +300,7 @@ function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow 
   // Upstream makes a healthy share of less than nothing, or of 42 out of 0.
   if ((used ?? 0) < 0 || (limit ?? 0) < 0 || (limit === 0 && (used ?? 0) > 0 && (amount.usedFraction ?? 0) < 1)) {
     return {
-      id, label, unit: "unknown", severity: "unknown", ...reset,
+      id, ...periodFields, unit: "unknown", severity: "unknown", ...reset,
       ...(used === undefined ? {} : { used }),
       ...(limit === undefined ? {} : { limit }),
       ...(usableRemaining === undefined ? {} : { remaining: usableRemaining }),
@@ -315,7 +322,7 @@ function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow 
       || fractionsConsistent(Math.max(0, 1 - fraction), usableRemaining, limit));
   return {
     id,
-    label,
+    ...periodFields,
     unit: unit === "kwh" ? "unknown" : unit,
     severity: severityForFraction(fraction),
     ...(fraction === undefined ? {} : { resolvedFraction: fraction }),
