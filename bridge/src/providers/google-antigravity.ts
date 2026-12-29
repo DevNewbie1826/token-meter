@@ -1064,16 +1064,16 @@ async function discoverAntigravityProject(
     }
     return initial;
   };
-  events.onEvent({ type: "waiting", detail: "Cloud Code Assist 계정 상태를 확인하는 중입니다..." });
+  events.onEvent({ type: "waiting", detail: "Cloud Code Assist 계정 상태를 확인하는 중입니다...", step: "accountCheck" });
   const initial = await load();
   if (!initial.freeTierAllowed && initial.ineligibility !== undefined) {
     throw new BridgeError("permissionDenied", redactSecrets(initial.ineligibility, [accessToken]));
   }
   if (!initial.hasCurrentTier) {
-    events.onEvent({ type: "waiting", detail: "Antigravity 무료 등급을 준비하는 중입니다..." });
+    events.onEvent({ type: "waiting", detail: "Antigravity 무료 등급을 준비하는 중입니다...", step: "freeTier" });
     await onboardAntigravityProject(request, signal, deps);
   }
-  events.onEvent({ type: "waiting", detail: "Cloud Code Assist 프로젝트를 새로 고치는 중입니다..." });
+  events.onEvent({ type: "waiting", detail: "Cloud Code Assist 프로젝트를 새로 고치는 중입니다...", step: "projectRefresh" });
   const refreshed = await load();
   if (refreshed.projectId === undefined) throw new BridgeError("upstreamError", "Antigravity project discovery returned no project");
   return refreshed.projectId;
@@ -1223,15 +1223,15 @@ async function loginAntigravityBrowser(
     events.onEvent({ type: "openUrl", url: authorizeUrl });
     
     events.onEvent({ type: "pasteHint", detail: BROWSER_PASTE_HINT });
-    events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중입니다..." });
+    events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중입니다...", step: "browserLogin" });
 
     const code = await waitForAntigravityCallback(handle, state, events, signal);
     throwIfAntigravityCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 교환하는 중입니다..." });
+    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 교환하는 중입니다...", step: "tokenExchange" });
 
     const tokens = await exchangeAntigravityToken(code, handle.redirectUri, deps.fetcher, signal);
     throwIfAntigravityCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "사용자 정보를 가져오는 중입니다..." });
+    events.onEvent({ type: "waiting", detail: "사용자 정보를 가져오는 중입니다...", step: "userInfo" });
     const email = await getAntigravityUserEmail(tokens.access, deps.fetcher, signal);
     throwIfAntigravityCancelled(signal);
     const projectId = await discoverAntigravityProject(tokens.access, signal, events, deps);

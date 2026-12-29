@@ -15,53 +15,48 @@ final class LoginGuidanceTextTests: XCTestCase {
         }
     }
 
-    func testWaitingTextPinsKoreanSentencesAndIgnoresUnknownDetails() {
-        let cases: [(String, AuthMethod, Bool, String)] = [
-            ("Validating API key...", .apiKey, false, "API 키를 확인하는 중…"),
-            ("Validating TheFarmer API key...", .apiKey, false, "API 키를 확인하는 중…"),
-            ("API 키를 확인하는 중…", .apiKey, false, "API 키를 확인하는 중…"),
-            ("Waiting for browser authentication...", .browser, false, "브라우저 로그인을 기다리는 중…"),
-            ("Waiting for browser authorization...", .device, true, "브라우저 로그인을 기다리는 중…"),
-            ("브라우저 로그인을 기다리는 중…", .browser, false, "브라우저 로그인을 기다리는 중…"),
-            ("브라우저 승인을 기다리는 중…", .device, true, "브라우저 로그인을 기다리는 중…"),
-            ("Waiting for device authorization...", .device, true, "기기 인증을 기다리는 중…"),
-            ("Waiting for xAI device authorization...", .device, false, "기기 인증을 기다리는 중…"),
-            ("xAI 기기 인증을 기다리는 중…", .device, false, "기기 인증을 기다리는 중…"),
-            ("Initiating device authorization...", .device, false, "기기 인증을 시작하는 중…"),
-            ("기기 인증을 시작하는 중…", .device, false, "기기 인증을 시작하는 중…"),
-            ("Exchanging authorization code for tokens...", .browser, false, "인증 코드를 토큰으로 바꾸는 중…"),
-            ("인증 코드를 토큰으로 바꾸는 중…", .browser, false, "인증 코드를 토큰으로 바꾸는 중…"),
-            ("Getting user info...", .browser, false, "계정 정보를 가져오는 중…"),
-            ("Checking Cloud Code Assist account status...", .browser, false, "계정 상태를 확인하는 중…"),
-            ("Provisioning the Antigravity free tier...", .browser, false, "무료 사용 등급을 준비하는 중…"),
-            ("Refreshing Cloud Code Assist project...", .browser, false, "프로젝트 정보를 새로 불러오는 중…"),
-            ("Enter code: INVENTED-CODE-1234", .device, true, "아래 코드를 입력해 주세요."),
-            ("다음 코드를 입력해 주세요: INVENTED-CODE-1234", .device, false, "아래 코드를 입력해 주세요."),
+    func testWaitingTextMapsStableStepCodesAndFallsBackWithoutBridgeDetail() {
+        let cases: [(String?, AuthMethod, Bool, String)] = [
+            ("apiKeyValidation", .apiKey, false, "API 키를 확인하는 중…"),
+            ("browserLogin", .browser, false, "브라우저 로그인을 기다리는 중…"),
+            ("browserApproval", .device, true, "브라우저 로그인을 기다리는 중…"),
+            ("tokenExchange", .browser, false, "인증 코드를 토큰으로 바꾸는 중…"),
+            ("userInfo", .browser, false, "계정 정보를 가져오는 중…"),
+            ("accountCheck", .browser, false, "계정 상태를 확인하는 중…"),
+            ("freeTier", .browser, false, "무료 사용 등급을 준비하는 중…"),
+            ("projectRefresh", .browser, false, "프로젝트 정보를 새로 불러오는 중…"),
+            ("deviceAuthorization", .device, true, "기기 인증을 기다리는 중…"),
+            ("deviceAuthorizationStart", .device, false, "기기 인증을 시작하는 중…"),
+            ("deviceCodeEntry", .device, true, "아래 코드를 입력해 주세요."),
         ]
-        for (detail, method, codeShown, expected) in cases {
+        for (step, method, codeShown, expected) in cases {
             let output = UserFacingText.waitingText(
-                detail,
+                step: step,
                 method: method,
                 codeShown: codeShown
             )
-            XCTAssertEqual(output, expected, "detail: \(detail)")
+            XCTAssertEqual(output, expected, "step: \(String(describing: step))")
             XCTAssertTrue(hasHangul(output), "not Korean: \(output)")
         }
 
-        let invented = [
-            ("Waiting for an invented upstream step...", AuthMethod.browser, false, "브라우저 로그인을 기다리는 중…"),
-            ("Invented api key status", AuthMethod.apiKey, false, "API 키를 확인하는 중…"),
-            ("Invented device status", AuthMethod.device, false, "기기 인증을 기다리는 중…"),
-            ("Invented device status with code", AuthMethod.device, true, "아래 코드를 입력해 주세요."),
+        let fallbacks: [(String?, AuthMethod, Bool, String)] = [
+            (nil, .apiKey, false, "API 키를 확인하는 중…"),
+            (nil, .browser, false, "브라우저 로그인을 기다리는 중…"),
+            (nil, .device, false, "기기 인증을 기다리는 중…"),
+            (nil, .device, true, "아래 코드를 입력해 주세요."),
+            ("inventedFutureStep", .apiKey, false, "API 키를 확인하는 중…"),
+            ("inventedFutureStep", .browser, false, "브라우저 로그인을 기다리는 중…"),
+            ("inventedFutureStep", .device, false, "기기 인증을 기다리는 중…"),
+            ("inventedFutureStep", .device, true, "아래 코드를 입력해 주세요."),
         ]
-        for (detail, method, codeShown, expected) in invented {
+        for (step, method, codeShown, expected) in fallbacks {
             let output = UserFacingText.waitingText(
-                detail,
+                step: step,
                 method: method,
                 codeShown: codeShown
             )
             XCTAssertEqual(output, expected)
-            XCTAssertFalse(output.contains(detail), "bridge detail shown: \(output)")
+            XCTAssertFalse(output.contains("inventedFutureStep"), "raw step shown: \(output)")
         }
     }
 
@@ -112,8 +107,12 @@ final class LoginGuidanceTextTests: XCTestCase {
         bridge.initialLoginEvents = { _ in
             [
                 .pasteHint(detail: inventedPaste),
-                .waiting(detail: "Waiting for browser authentication..."),
-                .waiting(detail: inventedWaiting),
+                .waiting(detail: "Waiting for browser authentication...", step: "browserLogin"),
+                .waiting(
+                    detail: "Cloud Code Assist 계정 상태를 확인하는 중입니다...",
+                    step: "accountCheck"
+                ),
+                .waiting(detail: inventedWaiting, step: "inventedStep"),
             ]
         }
         bridge.stubLoginOutcome { request in
@@ -145,12 +144,17 @@ final class LoginGuidanceTextTests: XCTestCase {
         let browserHint = "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요."
         XCTAssertTrue(seen.contains(browserHint), "missing browser paste guidance: \(seen)")
         XCTAssertTrue(seen.contains("브라우저 로그인을 기다리는 중…"), "missing Korean waiting text: \(seen)")
+        XCTAssertTrue(seen.contains("계정 상태를 확인하는 중…"), "missing step-code waiting text: \(seen)")
         for status in seen {
             XCTAssertFalse(status.contains(inventedWaiting), "raw waiting detail shown: \(status)")
             XCTAssertFalse(status.contains(inventedPaste), "raw paste detail shown: \(status)")
             XCTAssertFalse(
                 status.contains("Waiting for browser authentication"),
                 "raw bridge waiting shown: \(status)"
+            )
+            XCTAssertFalse(
+                status.contains("계정 상태를 확인하는 중입니다"),
+                "raw bridge waiting detail shown: \(status)"
             )
         }
     }

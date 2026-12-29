@@ -153,7 +153,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             [
                 .openUrl(url: "https://device.example/verify?user_code=ABCD-EFGH"),
                 .code(code: "ABCD-EFGH", verificationUrl: "https://device.example/verify"),
-                .waiting(detail: "승인을 기다리는 중"),
+                .waiting(detail: "승인을 기다리는 중", step: "deviceAuthorization"),
             ]
         }
         bridge.stubLoginOutcome { request in

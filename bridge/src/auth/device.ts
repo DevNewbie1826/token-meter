@@ -394,7 +394,7 @@ export async function runDeviceAuthorizationFlow(
   const device = await requestDeviceAuthorization(endpoints, fetchImpl, requestTimeoutMs, options.signal);
   options.events?.onEvent({ type: "openUrl", url: device.verificationUriComplete });
   options.events?.onEvent({ type: "code", code: device.userCode, verificationUrl: device.verificationUri });
-  options.events?.onEvent({ type: "waiting", detail: "Waiting for device authorization..." });
+  options.events?.onEvent({ type: "waiting", detail: "Waiting for device authorization...", step: "deviceAuthorization" });
 
   return pollOAuthDeviceCodeFlow({
     poll: () =>

@@ -571,7 +571,7 @@ describe("device flow", () => {
         url: "https://provider.example/activate?user_code=ABCD-1234",
       },
       { type: "code", code: "ABCD-1234", verificationUrl: "https://provider.example/activate" },
-      { type: "waiting", detail: "Waiting for device authorization..." },
+      { type: "waiting", detail: "Waiting for device authorization...", step: "deviceAuthorization" },
     ]);
   });
 

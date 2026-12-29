@@ -1088,7 +1088,9 @@ describe("anthropicAuth — browser login", () => {
       type: "pasteHint",
       detail: BROWSER_PASTE_HINT_KO,
     });
-    expect(collector.received().filter((event) => event.type === "waiting").length).toBeGreaterThanOrEqual(2);
+    expect(
+      collector.received().flatMap((event) => (event.type === "waiting" ? [event.step] : [])),
+    ).toEqual(["browserLogin", "tokenExchange"]);
 
     // Token exchange: JSON authorization_code grant, Content-Type only —
     // CC omits Accept on OAuth token requests — and no Authorization header.

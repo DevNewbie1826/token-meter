@@ -629,7 +629,7 @@ describe("kimiCodeAuth", () => {
     expect(events).toEqual([
       { type: "openUrl", url: "https://auth.kimi.com/device?user_code=WDJB-MJHT" },
       { type: "code", code: "WDJB-MJHT", verificationUrl: "https://auth.kimi.com/device" },
-      { type: "waiting", detail: "Waiting for device authorization..." },
+      { type: "waiting", detail: "Waiting for device authorization...", step: "deviceAuthorization" },
     ]);
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([

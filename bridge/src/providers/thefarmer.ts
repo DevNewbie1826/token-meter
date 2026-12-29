@@ -67,7 +67,7 @@ export async function loginTheFarmer(
   if (secret === "") {
     throw new BridgeError("invalidRequest", "TheFarmer API key is required");
   }
-  events.onEvent({ type: "waiting", detail: "Validating TheFarmer API key..." });
+  events.onEvent({ type: "waiting", detail: "Validating TheFarmer API key...", step: "apiKeyValidation" });
   await readTheFarmerWindows(secret, deps.fetcher ?? platformFetch,
     AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
   return { credential: { kind: "apiKey", secret } };

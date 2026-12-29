@@ -237,7 +237,9 @@ final class T16LoginFlowTests: XCTestCase {
             )
         }
         await fulfillment(of: [earlyPrompt], timeout: 2)
+        XCTAssertTrue(model.canCancelLogin(providerId: "minimax-code"))
         model.cancelLogin(providerId: "minimax-code")
+        XCTAssertFalse(model.canCancelLogin(providerId: "minimax-code"))
 
         let emitted = await latePromptEmitted.wait(timeoutMs: 2_000)
         XCTAssertTrue(emitted, "the helper emitted the in-flight prompt event")
@@ -265,5 +267,60 @@ final class T16LoginFlowTests: XCTestCase {
         XCTAssertNil(model.progress(for: "minimax-code")?.prompt)
         XCTAssertEqual(model.authenticationErrors.count, 0)
         XCTAssertFalse(model.isRegistered("minimax-code"))
+    }
+
+    /// F7: while the bridge login is live the sheet can cancel; once the
+    /// login is being stored or its first fetch runs, no cancel button is
+    /// offered because cancellation can no longer stop it.
+    func testCancelIsAvailableOnlyWhileTheLoginCanStillBeCancelled() async throws {
+        let bridge = AppTestBridge()
+        let credentials = AppTestCredentialStore()
+        let model = TokenMeterViewModel(
+            credentialStore: credentials,
+            bridge: bridge,
+            openURL: { _ in }
+        )
+        let loginStarted = expectation(description: "login started")
+        let (loginGate, releaseLogin) = AsyncStream<Void>.makeStream()
+        bridge.loginOutcome = { request, _ in
+            loginStarted.fulfill()
+            var iterator = loginGate.makeAsyncIterator()
+            _ = await iterator.next()
+            return .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 1,
+                credential: .staticCredential(kind: .apiKey, secret: "invented-stored-key")
+            ))
+        }
+        let usageStarted = expectation(description: "first fetch started")
+        bridge.onUsageStarted = { usageStarted.fulfill() }
+        let (usageGate, releaseUsage) = AsyncStream<Void>.makeStream()
+        bridge.usageGate = { [usageGate] in
+            var iterator = usageGate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let registration = Task {
+            await model.register(
+                providerId: "synthetic",
+                method: .apiKey,
+                inputs: LoginInputs(apiKey: "invented-typed-key")
+            )
+        }
+        await fulfillment(of: [loginStarted], timeout: 2)
+        XCTAssertTrue(model.canCancelLogin(providerId: "synthetic"))
+
+        releaseLogin.yield(())
+        await fulfillment(of: [usageStarted], timeout: 2)
+        XCTAssertFalse(
+            model.canCancelLogin(providerId: "synthetic"),
+            "once login succeeded and storage/fetch is running, cancel cannot stop it"
+        )
+        XCTAssertEqual(model.progress(for: "synthetic")?.statusText, "로그인 완료")
+        XCTAssertNotNil(model.storedLoginNotice)
+
+        releaseUsage.yield(())
+        let stored = await registration.value
+        XCTAssertTrue(stored)
+        XCTAssertFalse(model.canCancelLogin(providerId: "synthetic"))
     }
 }

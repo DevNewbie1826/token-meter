@@ -298,7 +298,7 @@ async function loginDevice(
     url: verificationUriWithUserCode(device.verificationUri, device.userCode),
   });
   events.onEvent({ type: "code", code: device.userCode, verificationUrl: device.verificationUri });
-  events.onEvent({ type: "waiting", detail: `Enter code: ${device.userCode}` });
+  events.onEvent({ type: "waiting", detail: `Enter code: ${device.userCode}`, step: "deviceCodeEntry" });
 
   const accessToken = await pollForGitHubAccessToken({ device, domain, now, sleep, signal, fetcher: deps.fetcher ?? platformFetch });
 

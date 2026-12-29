@@ -29,11 +29,13 @@ public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
     /// that a crash left behind is always found again. Never the record's
     /// own accountRef.
     public let unusedRefs: [String]?
+    /// The identity the bridge reported for the last login of this account.
+    public let accountIdentity: String?
 
     public init(
         providerId: String, accountRef: String, displayName: String, credentialRevision: Int,
         notBeforeMs: Int64? = nil, refusedRevision: Int? = nil,
-        unusedRefs: [String]? = nil
+        unusedRefs: [String]? = nil, accountIdentity: String? = nil
     ) {
         self.providerId = providerId
         self.accountRef = accountRef
@@ -42,6 +44,7 @@ public struct AccountRecord: Equatable, Hashable, Codable, Sendable {
         self.notBeforeMs = notBeforeMs
         self.refusedRevision = refusedRevision
         self.unusedRefs = unusedRefs
+        self.accountIdentity = accountIdentity
     }
 }
 

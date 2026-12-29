@@ -29,13 +29,15 @@ final class MultiAccountTests: XCTestCase {
 
     private func stubLogin(
         _ bridge: AppTestBridge,
-        credential: BridgeCredential
+        credential: BridgeCredential,
+        accountLabel: String? = nil
     ) {
         bridge.stubLoginOutcome { request in
             .success(LoginSuccess(
                 providerId: request.providerId,
                 completedAtMs: 1,
-                credential: credential
+                credential: credential,
+                accountLabel: accountLabel
             ))
         }
     }
@@ -369,6 +371,187 @@ final class MultiAccountTests: XCTestCase {
         XCTAssertNil(model.reloginRequest)
         model.requestRelogin(providerId: "github-copilot", accountRef: "missing-ref")
         XCTAssertNil(model.reloginRequest)
+    }
+
+    func testReloginWithDifferentBridgeIdentityFollowsTheNewAccountLabel() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        bridge.usageHandler = { request in .report(multiAccountReport(request)) }
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata)
+
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-alice-login"),
+            accountLabel: "alice@example.test"
+        )
+        await model.register(
+            providerId: "openai-codex", method: .browser, accountLabel: "업무용")
+        let aliceRef = try XCTUnwrap(model.accountRef(for: "openai-codex"))
+        XCTAssertEqual(model.accounts(forProvider: "openai-codex").map(\.accountLabel), ["업무용"])
+
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-bob-login"),
+            accountLabel: "bob@example.test"
+        )
+        let ok = await model.register(
+            providerId: "openai-codex",
+            method: .browser,
+            accountLabel: "",
+            replacingAccountRef: aliceRef
+        )
+
+        XCTAssertTrue(ok)
+        let newRef = try XCTUnwrap(model.accountRef(for: "openai-codex"))
+        XCTAssertNotEqual(newRef, aliceRef)
+        XCTAssertEqual(
+            model.accounts(forProvider: "openai-codex").map(\.accountLabel),
+            ["bob@example.test"],
+            "a relogin of a different account must not keep the old account's label"
+        )
+        XCTAssertEqual(model.card(for: "openai-codex")?.accountName, "bob@example.test")
+        XCTAssertNil(credentials.stored(for: aliceRef))
+        let stored = try ProviderManagementStore(storageDirectory: directory)
+            .accounts(forProvider: "openai-codex")
+        XCTAssertEqual(stored.map(\.accountRef), [newRef])
+        XCTAssertEqual(stored.map(\.displayName), ["bob@example.test"])
+        XCTAssertEqual(stored.first?.accountIdentity, "bob@example.test")
+    }
+
+    func testSameAccountReloginKeepsCustomLabelAndTypedLabelWins() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        bridge.usageHandler = { request in .report(multiAccountReport(request)) }
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata)
+
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-alice-login"),
+            accountLabel: "alice@example.test"
+        )
+        await model.register(
+            providerId: "openai-codex", method: .browser, accountLabel: "업무용")
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-bob-login"),
+            accountLabel: "bob@example.test"
+        )
+        await model.register(
+            providerId: "openai-codex", method: .browser, accountLabel: "개인용")
+        let refs = model.accountRefs(forProvider: "openai-codex")
+        XCTAssertEqual(refs.count, 2)
+
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-bob-relogin"),
+            accountLabel: "bob@example.test"
+        )
+        await model.register(
+            providerId: "openai-codex",
+            method: .browser,
+            accountLabel: "",
+            replacingAccountRef: refs[1]
+        )
+        let sameAccountRefs = model.accountRefs(forProvider: "openai-codex")
+        XCTAssertEqual(sameAccountRefs[0], refs[0])
+        XCTAssertNotEqual(sameAccountRefs[1], refs[1])
+        XCTAssertEqual(
+            model.accounts(forProvider: "openai-codex").map(\.accountLabel),
+            ["업무용", "개인용"],
+            "the same account keeps its own label and place"
+        )
+
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-carol-login"),
+            accountLabel: "carol@example.test"
+        )
+        await model.register(
+            providerId: "openai-codex",
+            method: .browser,
+            accountLabel: "출장용",
+            replacingAccountRef: sameAccountRefs[1]
+        )
+        XCTAssertEqual(
+            model.accounts(forProvider: "openai-codex").map(\.accountLabel),
+            ["업무용", "출장용"],
+            "a typed name is the person's choice even when the bridge reports another identity"
+        )
+        let stored = try ProviderManagementStore(storageDirectory: directory)
+            .accounts(forProvider: "openai-codex")
+        XCTAssertEqual(stored.map(\.displayName), ["업무용", "출장용"])
+        XCTAssertEqual(
+            stored.compactMap(\.accountIdentity),
+            ["alice@example.test", "carol@example.test"]
+        )
+    }
+
+    func testNewAccountLabelHonorsTypedNameBeforeBridgeLabelAndFallback() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata)
+
+        stubLogin(
+            bridge,
+            credential: .staticCredential(kind: .apiKey, secret: "invented-kimi-key"),
+            accountLabel: "Kimi Code API key"
+        )
+        await model.register(
+            providerId: "kimi-code",
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "invented-typed-kimi-key"),
+            accountLabel: "업무용"
+        )
+        XCTAssertEqual(
+            model.accounts(forProvider: "kimi-code").map(\.accountLabel),
+            ["업무용"],
+            "the typed label wins over a bridge-provided label"
+        )
+
+        stubLogin(
+            bridge,
+            credential: .oauth(access: "invented-codex-login"),
+            accountLabel: "dev@example.test"
+        )
+        await model.register(
+            providerId: "openai-codex", method: .browser, accountLabel: "")
+        XCTAssertEqual(
+            model.accounts(forProvider: "openai-codex").map(\.accountLabel),
+            ["dev@example.test"],
+            "the bridge label fills a blank typed label"
+        )
+
+        stubLogin(bridge, credential: .oauth(access: "invented-anthropic-login"))
+        await model.register(
+            providerId: "anthropic", method: .browser, accountLabel: "   ")
+        XCTAssertEqual(
+            model.accounts(forProvider: "anthropic").map(\.accountLabel),
+            ["Anthropic"],
+            "the provider name is the last fallback"
+        )
+
+        let stored = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(
+            try stored.accounts(forProvider: "kimi-code").map(\.displayName),
+            ["업무용"]
+        )
+        XCTAssertEqual(
+            try stored.accounts(forProvider: "openai-codex").map(\.displayName),
+            ["dev@example.test"]
+        )
+        XCTAssertEqual(
+            try stored.accounts(forProvider: "anthropic").map(\.displayName),
+            ["Anthropic"]
+        )
     }
 
     func testAuthRequiredCardShowsOneReloginButtonAndCleanCardShowsNone() async throws {

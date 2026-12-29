@@ -16,7 +16,7 @@ final class BridgeLoginClientTests: XCTestCase {
             case "$prompt_response" in *'"requestId":"prompt-1"'*) ;; *) exit 4 ;; esac
             case "$prompt_response" in *'"value":"duplex-unit-value"'*) ;; *) exit 4 ;; esac
             printf '%s\n' '{"type":"pasteHint","detail":"Response received"}' >&2
-            printf '%s\n' '{"type":"waiting","detail":"Validating"}' >&2
+            printf '%s\n' '{"type":"waiting","detail":"Validating","step":"apiKeyValidation"}' >&2
             printf '%s\n' '{"type":"code","code":"ABCD","verificationUrl":"https://example.com/device"}' >&2
             printf '%s\n' '{"schemaVersion":"1.3.0","providerId":"synthetic","status":"ok","completedAtMs":1787011200123,"credential":{"kind":"apiKey","secret":"sk-live"},"accountLabel":"Team"}'
             """)
@@ -51,7 +51,7 @@ final class BridgeLoginClientTests: XCTestCase {
         }
         XCTAssertEqual(remaining, [
             .pasteHint(detail: "Response received"),
-            .waiting(detail: "Validating"),
+            .waiting(detail: "Validating", step: "apiKeyValidation"),
             .code(code: "ABCD", verificationUrl: "https://example.com/device"),
         ])
         let result = await session.result.value
@@ -201,7 +201,7 @@ final class BridgeLoginClientTests: XCTestCase {
 
         var iterator = session.events.makeAsyncIterator()
         let readyEvent = await iterator.next()
-        XCTAssertEqual(readyEvent, .waiting(detail: "ready-to-cancel"))
+        XCTAssertEqual(readyEvent, .waiting(detail: "ready-to-cancel", step: nil))
         let pidText = try String(contentsOf: pidFile, encoding: .utf8)
         let pid = try XCTUnwrap(pid_t(pidText))
 
