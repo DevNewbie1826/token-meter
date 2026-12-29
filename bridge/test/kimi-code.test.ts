@@ -1063,7 +1063,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     ]);
   });
 
-  test("upstream answer 7: an empty plan and an answer without a limit have nothing to show", async () => {
+  test("upstream answer 7: an empty answer is malformedPayload, a garbled or null usage is noData, and a lone remaining is kept", async () => {
     const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),

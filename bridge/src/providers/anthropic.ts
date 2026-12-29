@@ -488,7 +488,7 @@ export async function loginAnthropic(
     events.onEvent({ type: "openUrl", url: authorizeUrl });
     
     events.onEvent({ type: "pasteHint", detail: BROWSER_PASTE_HINT });
-    events.onEvent({ type: "waiting", detail: "Waiting for browser authentication..." });
+    events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…" });
 
     let callback: { code: string; state: string };
     try {
@@ -519,7 +519,7 @@ export async function loginAnthropic(
       throw error;
     }
     throwIfLoginCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "Exchanging authorization code for tokens..." });
+    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…" });
 
     const exchange = splitCodeFragment(callback.code, callback.state);
     const response = await callProviderHttp({

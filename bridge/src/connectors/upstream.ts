@@ -422,8 +422,9 @@ function lostWindow(_failure: unknown, index: number): UsageWindow {
 /**
  * One upstream limit as a row. The app refuses a row whose amounts contradict
  * its fraction, and upstream caps the fraction at 1 or takes it from a more
- * exact field, so amounts that disagree are left out. Impossible values pass
- * unchanged: the app counts such a row as one that could not be read.
+ * exact field, so amounts that disagree are left out: an impossible remaining
+ * is left out and an overflowing share is capped at used up. A row left without
+ * any amount the app counts as one that could not be read.
  */
 function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow {
   const { used, limit, remaining, unit } = amount;

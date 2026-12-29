@@ -641,7 +641,7 @@ export async function loginOpenAICodex(
     events.onEvent({ type: "openUrl", url: authorizeUrl });
     
     events.onEvent({ type: "pasteHint", detail: PASTE_HINT });
-    events.onEvent({ type: "waiting", detail: "Waiting for browser authentication..." });
+    events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…" });
 
     // OMP manual-input race: optional — a non-duplex client simply waits on
     // the listener. requestInput prompts ride the duplex login channel.
@@ -682,7 +682,7 @@ export async function loginOpenAICodex(
     }
 
     throwIfLoginCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "Exchanging authorization code for tokens..." });
+    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…" });
     const tokens = await exchangeCodexToken(code, pkce.verifier, REDIRECT_URI, deps.fetcher, signal);
     return codexLoginResult(tokens, inputs);
   } finally {
@@ -780,7 +780,7 @@ export async function loginOpenAICodexDevice(
   deps: OpenAICodexLoginDeps,
 ): Promise<LoginResult> {
   throwIfLoginCancelled(signal);
-  events.onEvent({ type: "waiting", detail: "Initiating device authorization..." });
+  events.onEvent({ type: "waiting", detail: "기기 인증을 시작하는 중…" });
 
   const initResponse = await postCodexDeviceRequest(
     DEVICE_USERCODE_URL,
@@ -810,8 +810,8 @@ export async function loginOpenAICodexDevice(
     url: verificationUriWithUserCode(DEVICE_AUTH_URL, userCode),
   });
   events.onEvent({ type: "code", code: userCode, verificationUrl: DEVICE_AUTH_URL });
-  events.onEvent({ type: "waiting", detail: `Enter code: ${userCode}` });
-  events.onEvent({ type: "waiting", detail: "Waiting for browser authorization..." });
+  events.onEvent({ type: "waiting", detail: `다음 코드를 입력해 주세요: ${userCode}` });
+  events.onEvent({ type: "waiting", detail: "브라우저 승인을 기다리는 중…" });
 
   const sleep = deps.sleep ?? codexDeviceSleep;
   for (let poll = 0; poll < DEVICE_MAX_POLLS; poll += 1) {
@@ -841,7 +841,7 @@ export async function loginOpenAICodexDevice(
       throw new BridgeError("malformedPayload", "Device token response missing authorization_code or code_verifier");
     }
 
-    events.onEvent({ type: "waiting", detail: "Exchanging authorization code for tokens..." });
+    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…" });
     const tokens = await exchangeCodexToken(authorizationCode, codeVerifier, DEVICE_REDIRECT_URI, deps.fetcher, signal);
     return codexLoginResult(tokens, inputs);
   }

@@ -162,7 +162,7 @@ export async function loginSynthetic(
     throw new BridgeError("invalidRequest", "Synthetic API key is required");
   }
 
-  events.onEvent({ type: "waiting", detail: "Validating API key..." });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
   try {
     // OMP `validateApiKeyAgainstModelsEndpoint`: GET models, Bearer, 15s timeout.
     const validation = await callProviderHttp({
@@ -177,7 +177,7 @@ export async function loginSynthetic(
     });
     const refusal = refusalKind(await validation.json());
     if (refusal !== undefined) {
-      throw new BridgeError(refusal, "Synthetic key validation was refused");
+      throw new BridgeError(refusal, "Synthetic 키 확인이 거부되었습니다.");
     }
   } catch (error) {
     if (signal.aborted) {

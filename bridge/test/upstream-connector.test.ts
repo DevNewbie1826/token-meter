@@ -270,7 +270,7 @@ describe("upstream connection: why there is no report", () => {
     expect(error.kind).toBe("timeout");
   });
 
-  test("a known answer without a limit has nothing to show, and an unknown one is malformed", async () => {
+  test("a known answer without a limit is noData, and an unknown or non-object answer is malformedPayload", async () => {
     expect((await failure(read({ fetcher: async () => Response.json({}) }))).kind).toBe("malformedPayload");
     expect((await failure(read({ fetcher: async () => Response.json({ unrelated: 1, other: { x: 2 } }) }))).kind).toBe("malformedPayload");
     expect((await failure(read({ fetcher: async () => Response.json({ planWeeklyLimit: {} }) }))).kind).toBe("noData");
@@ -317,7 +317,7 @@ describe("upstream connection: why there is no report", () => {
     });
   });
 
-  test("numbers, strings and nested identity reach the reader unchanged", async () => {
+  test("numbers, strings and nested identity reach the reader unchanged, and asking for a known field gives noData", async () => {
     let seen: unknown;
     const reader: UpstreamReader = {
       id: "synthetic",

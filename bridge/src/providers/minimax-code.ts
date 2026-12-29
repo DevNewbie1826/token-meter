@@ -172,7 +172,7 @@ export async function loginMiniMaxCode(
   }
 
   // OMP createApiKeyLogin -> validateOpenAICompatibleApiKey, exact request shape.
-  events.onEvent({ type: "waiting", detail: "Validating API key..." });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
   const validation = await callProviderHttp({
     call: {
       url: VALIDATION_URL,
@@ -195,7 +195,7 @@ export async function loginMiniMaxCode(
   // MiniMax answers HTTP 200 with a refusal in base_resp.
   const status = statusOf(await validation.json());
   if (status !== undefined && status !== 0) {
-    throw new BridgeError(STATUS_PROBLEMS.get(status) ?? "upstreamError", "MiniMax Token Plan key validation was refused");
+    throw new BridgeError(STATUS_PROBLEMS.get(status) ?? "upstreamError", "MiniMax Token Plan 키 확인이 거부되었습니다.");
   }
 
   return { credential: { kind: "apiKey", secret } };

@@ -74,7 +74,7 @@ async function bridgeErrorFrom(action: () => Promise<unknown>): Promise<BridgeEr
 }
 
 describe("opencodeGoConnector", () => {
-  test("rejects the wrong providerId and a missing credential before making the installation id", async () => {
+  test("rejects the wrong providerId and a missing credential before creating or changing the installation id", async () => {
     const fetcher = mockFetcher([]);
     expect(
       (await bridgeErrorFrom(() => runFetch(fetcher, usageRequest({ providerId: "other" })))).kind,

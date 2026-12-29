@@ -199,7 +199,7 @@ async function runLogin(inputs: LoginInputs, events: AuthEvents, signal: AbortSi
     throw new BridgeError("invalidRequest", "QwenCloud Token Plan login requires an API key");
   }
 
-  events.onEvent({ type: "waiting", detail: "Validating API key..." });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
   await validateApiKeyAgainstModelsEndpoint(apiKey, baseUrl, signal);
 
   events.onEvent({ type: "pasteHint", detail: COOKIE_PROMPT });
