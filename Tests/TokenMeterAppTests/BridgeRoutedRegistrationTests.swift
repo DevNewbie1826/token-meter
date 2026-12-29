@@ -299,7 +299,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         bridge.loginOutcome = { _, session in
             session.emit(.prompt(
                 requestId: "prompt-1",
-                prompt: "Paste your QwenCloud Token Plan API key",
+                prompt: "QwenCloud Token Plan API 키를 붙여넣어 주세요.",
                 inputKind: .text,
                 sensitive: true
             ))
@@ -338,7 +338,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
 
         let prompt = try XCTUnwrap(model.progress(for: "alibaba-token-plan")?.prompt)
         XCTAssertEqual(prompt.id, "prompt-1")
-        XCTAssertEqual(prompt.prompt, "Paste your QwenCloud Token Plan API key")
+        XCTAssertEqual(prompt.prompt, "QwenCloud Token Plan API 키를 붙여넣어 주세요.")
         XCTAssertEqual(prompt.inputKind, .text)
         XCTAssertEqual(prompt.sensitive, true)
 
