@@ -347,6 +347,7 @@ protocol CredentialStoreProtocol: Sendable {
     func save(credential: BridgeCredential, for accountRef: String) throws -> Int
     func load(for accountRef: String) throws -> StoredCredential?
     func delete(for accountRef: String) throws
+    func damagedLoginFile(for accountRef: String) -> DamagedLoginFile?
 }
 
 extension AuthFileCredentialStore: CredentialStoreProtocol {}
