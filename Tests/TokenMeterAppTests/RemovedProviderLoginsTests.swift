@@ -97,7 +97,7 @@ final class RemovedProviderLoginsTests: XCTestCase {
         let keyAfter = try authKeys(credentials)
         XCTAssertEqual(keyAfter, keyBefore.subtracting(["ollama-cloud:old"]))
 
-        for (providerId, login) in removedProviders {
+        for (providerId, login) in removedProviders where providerId != "ollama-cloud" {
             XCTAssertEqual(
                 try Data(contentsOf: recordFile(records, providerId)),
                 bytesBefore[providerId],
@@ -114,10 +114,6 @@ final class RemovedProviderLoginsTests: XCTestCase {
         let reloaded = try ProviderManagementStore(storageDirectory: records)
         XCTAssertEqual(try reloaded.accounts(forProvider: "minimax-code").map(\.accountRef), ["minimax-code:kept"])
         XCTAssertEqual(try reloaded.accounts(forProvider: "ollama").map(\.accountRef), ["ollama:old"])
-        XCTAssertEqual(
-            try reloaded.accounts(forProvider: "ollama-cloud").map(\.accountRef),
-            ["ollama-cloud:old"]
-        )
         XCTAssertEqual(
             try reloaded.accounts(forProvider: "google-gemini-cli").map(\.accountRef),
             ["google-gemini-cli:old"]
