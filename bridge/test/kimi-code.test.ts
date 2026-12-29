@@ -778,10 +778,10 @@ describe("Kimi amount wire conformance", () => {
     expect(response.report.windows[0]).toMatchObject({ used: 120, limit: 100, resolvedFraction: 1.2, severity: "exhausted" });
   });
   test.each([
-    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 }],
+    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
     [{ used: 0, limit: 0 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: 0, limit: 0 }],
-    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100, remaining: 101 }],
-  ] as const)("emits impossible amounts %j unchanged for the app to refuse", async (usage, expected) => {
+    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
+  ] as const)("emits impossible amounts %j without an impossible remaining for the app to refuse", async (usage, expected) => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) });
     expect(response.report.windows).toEqual([expected]);
   });

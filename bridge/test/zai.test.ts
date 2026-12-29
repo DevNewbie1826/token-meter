@@ -382,14 +382,12 @@ describe("zaiConnector — quota mapping", () => {
       },
     ],
     [
-      // Shared adapter ratio recovery leaves a non-finite fraction for overflow;
-      // recorded as an adapter gap in notes/p11-zai.md.
       { currentValue: 1e308, usage: 1e-308 },
       {
         id: "zai:credits:quota",
         label: "ZAI Quota Credit Quota",
         unit: "credits",
-        resolvedFraction: Infinity,
+        resolvedFraction: 1,
         severity: "exhausted",
         limit: 1e-308,
       },
@@ -401,15 +399,15 @@ describe("zaiConnector — quota mapping", () => {
         label: "ZAI Quota Credit Quota",
         unit: "credits",
         severity: "unknown",
-        remaining: -1,
       },
     ],
-  ] as const)("emits impossible sole credit rows that the app decoder rejects: %j", async (amounts, expected) => {
+  ] as const)("emits impossible sole credit rows the app refuses, and an overflowing share it accepts as used up: %j", async (amounts, expected) => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: {
       status: 200, body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT", ...amounts }] } },
     } });
     const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
-    // The app's decoder refuses each of these rows. As the only row that is an
+    // The app's decoder refuses each of these rows except the overflowing
+    // share, which it accepts as used up. A refused row as the only one is an
     // error of the whole answer; beside a good one it would count as unread.
     expect(response.report.windows).toEqual([expected]);
   });

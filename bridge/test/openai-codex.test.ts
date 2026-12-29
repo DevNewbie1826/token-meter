@@ -37,6 +37,7 @@ const SCOPE = "openid profile email offline_access api.connectors.read api.conne
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize";
 const REDIRECT_URI = "http://localhost:1455/auth/callback";
+const PASTE_HINT = `브라우저에서 OpenAI Codex 로그인을 마쳐 주세요. 승인 뒤에는 ${REDIRECT_URI}?code=... 주소로 이동하니, 그 주소 전체를 붙여넣어 주세요.`;
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const USER_AGENT = "omp/19.8.15";
 const ACCOUNT_ID = "acct-codex-unit";
@@ -916,6 +917,7 @@ describe("openaiCodexAuth — browser login", () => {
       "waiting",
       "waiting",
     ]);
+    expect(collector.received()[1]).toEqual({ type: "pasteHint", detail: PASTE_HINT });
     expect(collector.received()[2]).toEqual({ type: "waiting", detail: "Waiting for browser authentication..." });
     expect(collector.received()[3]).toEqual({
       type: "waiting",
@@ -1023,7 +1025,7 @@ describe("openaiCodexAuth — browser login", () => {
       onEvent: collector.events.onEvent,
       requestInput: async (prompt) => {
         expect(prompt).toEqual({
-          prompt: expect.stringContaining("paste that full redirected URL"),
+          prompt: PASTE_HINT,
           inputKind: "redirectUrl",
           sensitive: true,
         });
