@@ -608,6 +608,7 @@ describe("Copilot compatibility controls", () => {
       expect(result[0]).toBe(1);
       expect(JSON.parse(result[1]).error.kind).toBe("timeout");
       expect(result[2]).toContain('"type":"waiting"');
+      expect(result[2]).toContain('"step":"deviceCodeEntry"');
     } finally {
       if (child) { child.kill(); await child.exited; }
       await rm(directory, { recursive: true, force: true });
@@ -716,7 +717,7 @@ describe("githubCopilotAuth", () => {
     expect(events).toEqual([
       { type: "openUrl", url: "https://github.com/login/device?user_code=ABCD-1234" },
       { type: "code", code: "ABCD-1234", verificationUrl: "https://github.com/login/device" },
-      { type: "waiting", detail: "Enter code: ABCD-1234" },
+      { type: "waiting", detail: "Enter code: ABCD-1234", step: "deviceCodeEntry" },
     ]);
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([

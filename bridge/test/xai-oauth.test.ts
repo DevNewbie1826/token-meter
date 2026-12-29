@@ -922,10 +922,10 @@ describe("xaiOauthAuth", () => {
       accountLabel: "dev@x.ai",
     });
 
-    expect(events.map(event => event.type)).toEqual(["openUrl", "code", "waiting"]);
-    expect(events.slice(0, 2)).toEqual([
+    expect(events).toEqual([
       { type: "openUrl", url: "https://auth.x.ai/device?user_code=WDJB-MJHT" },
       { type: "code", code: "WDJB-MJHT", verificationUrl: "https://auth.x.ai/device" },
+      { type: "waiting", detail: "xAI 기기 인증을 기다리는 중…", step: "deviceAuthorization" },
     ]);
 
     expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([

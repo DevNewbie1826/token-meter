@@ -471,7 +471,7 @@ describe("alibaba-token-plan auth — apiKey login", () => {
       type: "openUrl",
       url: "https://home.qwencloud.com/billing/subscription/token-plan-individual",
     });
-    expect(events[1]).toEqual({ type: "waiting", detail: "API 키를 확인하는 중…" });
+    expect(events[1]).toEqual({ type: "waiting", detail: "API 키를 확인하는 중…", step: "apiKeyValidation" });
     expect(events[2]?.type).toBe("pasteHint");
     expect(events[2]?.type === "pasteHint" ? events[2].detail : "").toContain("cs-data.qwencloud.com");
   });
@@ -617,7 +617,7 @@ describe("alibaba-token-plan auth — duplex prompts", () => {
     ]);
     expect(events).toEqual([
       { type: "openUrl", url: "https://home.qwencloud.com/billing/subscription/token-plan-individual" },
-      { type: "waiting", detail: "API 키를 확인하는 중…" },
+      { type: "waiting", detail: "API 키를 확인하는 중…", step: "apiKeyValidation" },
       { type: "pasteHint", detail: COOKIE_PROMPT },
     ]);
     expect(fetchCalls).toHaveLength(1);

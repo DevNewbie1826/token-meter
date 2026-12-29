@@ -69,6 +69,7 @@ final class TokenMeterViewModel: ObservableObject {
     private struct RegisteredProviderAccount: Sendable {
         let accountRef: String
         let accountLabel: String
+        let accountIdentity: String?
         var credentialRevision: Int
         var notBeforeMs: Int64?
         var refusedRevision: Int?
@@ -83,8 +84,14 @@ final class TokenMeterViewModel: ObservableObject {
         let token: UUID
         let session: BridgeLoginSession
         let targetAccountRef: String?
+        var userAccountLabel: String?
         var cancelled = false
         var openedBrowser = false
+    }
+
+    private struct BridgeLoginAttempt {
+        let success: LoginSuccess
+        let userAccountLabel: String?
     }
 
     private static let requestTimeoutMs: Int64 = 30_000
@@ -257,14 +264,16 @@ final class TokenMeterViewModel: ObservableObject {
         managementError = nil
         authenticationErrors.removeValue(forKey: providerId)
 
-        guard let success = await performBridgeLogin(
+        guard let attempt = await performBridgeLogin(
             provider: provider,
             method: method,
             inputs: inputs,
-            targetAccountRef: replacingAccountRef
+            targetAccountRef: replacingAccountRef,
+            userAccountLabel: accountLabel
         ) else {
             return false
         }
+        let success = attempt.success
         guard success.providerId == provider.id else {
             failAuthentication(
                 providerId: provider.id,
@@ -283,7 +292,7 @@ final class TokenMeterViewModel: ObservableObject {
             provider: provider,
             credential: success.credential,
             bridgeAccountLabel: success.accountLabel,
-            userAccountLabel: accountLabel,
+            userAccountLabel: attempt.userAccountLabel,
             replacingAccountRef: replacingAccountRef
         )
     }
@@ -323,6 +332,21 @@ final class TokenMeterViewModel: ObservableObject {
             isActive: false,
             prompt: nil
         )
+    }
+
+    /// Updates the name typed for the login in flight, so a login that
+    /// started before the person finished typing uses the latest name.
+    func updatePendingAccountLabel(providerId: String, accountLabel: String?) {
+        guard var active = activeLogins[providerId], !active.cancelled else { return }
+        active.userAccountLabel = accountLabel
+        activeLogins[providerId] = active
+    }
+
+    /// The sheet offers its cancel button only while a live login can still
+    /// be stopped; a login being stored can no longer be cancelled.
+    func canCancelLogin(providerId: String) -> Bool {
+        guard let active = activeLogins[providerId] else { return false }
+        return !active.cancelled
     }
 
     /// Refreshes every account of one provider.
@@ -444,28 +468,53 @@ final class TokenMeterViewModel: ObservableObject {
             managementError = nil
             return
         }
-        var failed = false
-        for ref in refs where !removeAccount(providerId: providerId, accountRef: ref) {
-            failed = true
+        var keptRecord = false
+        var keptLogin = false
+        for ref in refs {
+            switch removeAccount(providerId: providerId, accountRef: ref) {
+            case .removed: break
+            case .recordKept: keptRecord = true
+            case .loginKept: keptLogin = true
+            }
         }
-        if failed {
+        if keptRecord {
             managementError = UserFacingText.Management.removalFailed
+        } else if keptLogin {
+            managementError = UserFacingText.Management.previousLoginDeleteFailed
+        } else {
+            managementError = nil
         }
     }
 
     /// Removes one account; the provider's other accounts stay.
     func remove(providerId: String, accountRef: String) {
-        _ = removeAccount(providerId: providerId, accountRef: accountRef)
+        switch removeAccount(providerId: providerId, accountRef: accountRef) {
+        case .removed:
+            managementError = nil
+        case .recordKept:
+            managementError = UserFacingText.Management.removalFailed
+        case .loginKept:
+            managementError = UserFacingText.Management.previousLoginDeleteFailed
+        }
     }
 
+    private enum AccountRemovalOutcome {
+        case removed
+        case recordKept
+        case loginKept
+    }
+
+    /// The record leaves before its logins: a metadata failure never leaves
+    /// a listed account without its login, and a login deletion failure
+    /// leaves only an unlisted credential behind.
     @discardableResult
-    private func removeAccount(providerId: String, accountRef: String) -> Bool {
+    private func removeAccount(providerId: String, accountRef: String) -> AccountRemovalOutcome {
         if activeLogins[providerId]?.targetAccountRef == accountRef {
             cancelLogin(providerId: providerId)
         }
         guard let account = accountEntry(providerId: providerId, accountRef: accountRef) else {
             cards.removeAll { $0.provider.id == providerId && $0.accountRef == accountRef }
-            return true
+            return .removed
         }
         let key = AccountKey(providerId: providerId, accountRef: accountRef)
         let activeRefs = Set(accountsByProvider.values.flatMap { accounts in
@@ -477,17 +526,21 @@ final class TokenMeterViewModel: ObservableObject {
             if !loginRefs.contains(ref) { loginRefs.append(ref) }
         }
         do {
-            // The logins named by this record leave before the record does.
-            for ref in loginRefs {
-                try credentialStore.delete(for: ref)
-            }
             try providerManagementStore?.removeAccount(
                 providerId: providerId,
                 accountRef: accountRef
             )
         } catch {
-            managementError = UserFacingText.Management.removalFailed
-            return false
+            return .recordKept
+        }
+
+        var loginKept = false
+        for ref in loginRefs {
+            do {
+                try credentialStore.delete(for: ref)
+            } catch {
+                loginKept = true
+            }
         }
 
         if var remaining = accountsByProvider[providerId] {
@@ -509,11 +562,10 @@ final class TokenMeterViewModel: ObservableObject {
         refreshCallCounts.removeValue(forKey: key)
         refreshingAccountKeys.remove(key)
         refreshingProviderIDs = Set(refreshingAccountKeys.map(\.providerId))
-        managementError = nil
         Task { [weak self] in
             await self?.forgetCoordinatorAccount(key)
         }
-        return true
+        return loginKept ? .loginKept : .removed
     }
 
     private func forgetCoordinatorAccount(_ key: AccountKey) async {
@@ -744,8 +796,9 @@ final class TokenMeterViewModel: ObservableObject {
         provider: ProviderCapability,
         method: AuthMethod,
         inputs: LoginInputs,
-        targetAccountRef: String?
-    ) async -> LoginSuccess? {
+        targetAccountRef: String?,
+        userAccountLabel: String?
+    ) async -> BridgeLoginAttempt? {
         let requestedAtMs = clock.nowMs()
         let session = bridge.login(request: LoginRequest(
             providerId: provider.id,
@@ -763,7 +816,8 @@ final class TokenMeterViewModel: ObservableObject {
         activeLogins[provider.id] = ActiveLogin(
             token: token,
             session: session,
-            targetAccountRef: targetAccountRef
+            targetAccountRef: targetAccountRef,
+            userAccountLabel: userAccountLabel
         )
         authenticationProgress[provider.id] = ProviderAuthenticationProgress(
             method: method,
@@ -830,7 +884,10 @@ final class TokenMeterViewModel: ObservableObject {
                 isActive: false,
                 prompt: nil
             )
-            return success
+            return BridgeLoginAttempt(
+                success: success,
+                userAccountLabel: active.userAccountLabel
+            )
         }
     }
 
@@ -853,8 +910,12 @@ final class TokenMeterViewModel: ObservableObject {
             code = value
             verificationURL = rawURL
             status = "아래 코드를 입력해 주세요."
-        case .waiting(let detail):
-            status = UserFacingText.waitingText(detail, method: method, codeShown: code != nil)
+        case .waiting(_, let step):
+            status = UserFacingText.waitingText(
+                step: step,
+                method: method,
+                codeShown: code != nil
+            )
         case .pasteHint(let detail):
             status = UserFacingText.pasteHintText(detail, method: method)
         case .prompt(let requestId, let promptText, let inputKind, let sensitive):
@@ -890,6 +951,7 @@ final class TokenMeterViewModel: ObservableObject {
             return await completeReplacement(
                 provider: provider,
                 credential: credential,
+                bridgeAccountLabel: bridgeAccountLabel,
                 userAccountLabel: userAccountLabel,
                 replacingAccountRef: replacingAccountRef
             )
@@ -912,10 +974,16 @@ final class TokenMeterViewModel: ObservableObject {
         userAccountLabel: String?
     ) async -> Bool {
         let accountRef = UUID().uuidString
-        let label = normalizedAccountLabel(bridgeAccountLabel ?? userAccountLabel, provider: provider)
+        let name = resolvedAccountName(
+            userAccountLabel: userAccountLabel,
+            bridgeAccountLabel: bridgeAccountLabel,
+            existing: nil,
+            provider: provider
+        )
         var account = RegisteredProviderAccount(
             accountRef: accountRef,
-            accountLabel: label,
+            accountLabel: name.label,
+            accountIdentity: name.identity,
             credentialRevision: 1,
             notBeforeMs: nil,
             refusedRevision: nil,
@@ -972,6 +1040,7 @@ final class TokenMeterViewModel: ObservableObject {
     private func completeReplacement(
         provider: ProviderCapability,
         credential: BridgeCredential,
+        bridgeAccountLabel: String?,
         userAccountLabel: String?,
         replacingAccountRef: String
     ) async -> Bool {
@@ -985,8 +1054,13 @@ final class TokenMeterViewModel: ObservableObject {
         }
         let existing = accounts[existingIndex]
         let newRef = UUID().uuidString
-        let typed = userAccountLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let label = typed.isEmpty ? existing.accountLabel : typed
+        let name = resolvedAccountName(
+            userAccountLabel: userAccountLabel,
+            bridgeAccountLabel: bridgeAccountLabel,
+            existing: existing,
+            provider: provider
+        )
+        let label = name.label
         let pendingBefore = deduplicated(
             existing.unusedRefs ?? [], excluding: existing.accountRef)
         let markedPending = deduplicated(
@@ -1028,6 +1102,7 @@ final class TokenMeterViewModel: ObservableObject {
         var account = RegisteredProviderAccount(
             accountRef: newRef,
             accountLabel: label,
+            accountIdentity: name.identity,
             credentialRevision: savedRevision,
             notBeforeMs: existing.notBeforeMs,
             refusedRevision: nil,
@@ -1112,34 +1187,65 @@ final class TokenMeterViewModel: ObservableObject {
     }
 
     /// Removes the stored login records and their auth.json entries of one
-    /// provider that is no longer in the catalog. Other logins stay.
+    /// provider that is no longer in the catalog. Other logins stay. The
+    /// records leave first; when the login deletion cannot start, the
+    /// records are put back so a listed login keeps its credential pair.
     func removeStoredLogins(providerId: String) {
         guard let store = providerManagementStore,
               !catalog.providers.contains(where: { $0.id == providerId }),
               let records = try? store.accounts(forProvider: providerId),
               !records.isEmpty
         else { return }
+        let activeRefs = Set(records.map(\.accountRef))
+        var loginRefs = records.map(\.accountRef)
+        var unused: [String] = []
+        for record in records {
+            unused.append(contentsOf: record.unusedRefs ?? [])
+        }
+        for ref in unused where !activeRefs.contains(ref) && !loginRefs.contains(ref) {
+            loginRefs.append(ref)
+        }
+        var removedRecords: [AccountRecord] = []
         do {
-            let activeRefs = Set(records.map(\.accountRef))
-            var loginRefs = records.map(\.accountRef)
-            var unused: [String] = []
-            for record in records {
-                unused.append(contentsOf: record.unusedRefs ?? [])
-            }
-            for ref in unused where !activeRefs.contains(ref) && !loginRefs.contains(ref) {
-                loginRefs.append(ref)
-            }
-            for ref in loginRefs {
-                try credentialStore.delete(for: ref)
-            }
             for record in records {
                 try store.removeAccount(providerId: providerId, accountRef: record.accountRef)
+                removedRecords.append(record)
             }
-            managementError = nil
         } catch {
+            restoreRemovedRecords(removedRecords, in: store)
             managementError = UserFacingText.Management.storedLoginDeleteFailed
+            reloadUnlistedProviderLogins()
+            return
+        }
+        var credentialFailure = false
+        var deletedAny = false
+        for ref in loginRefs {
+            do {
+                try credentialStore.delete(for: ref)
+                deletedAny = true
+            } catch {
+                credentialFailure = true
+                break
+            }
+        }
+        if credentialFailure {
+            if !deletedAny {
+                restoreRemovedRecords(removedRecords, in: store)
+            }
+            managementError = UserFacingText.Management.storedLoginDeleteFailed
+        } else {
+            managementError = nil
         }
         reloadUnlistedProviderLogins()
+    }
+
+    private func restoreRemovedRecords(
+        _ records: [AccountRecord],
+        in store: ProviderManagementStore
+    ) {
+        for record in records {
+            try? store.upsert(account: record)
+        }
     }
 
     private func reloadUnlistedProviderLogins() {
@@ -1233,6 +1339,7 @@ final class TokenMeterViewModel: ObservableObject {
             let updated = RegisteredProviderAccount(
                 accountRef: latest.accountRef,
                 accountLabel: latest.accountLabel,
+                accountIdentity: latest.accountIdentity,
                 credentialRevision: revision,
                 notBeforeMs: latest.notBeforeMs,
                 refusedRevision: latest.refusedRevision == latest.credentialRevision ? revision : nil,
@@ -1295,12 +1402,43 @@ final class TokenMeterViewModel: ObservableObject {
             key: AccountKey(providerId: providerId, accountRef: current.accountRef), error: error)
     }
 
-    private func normalizedAccountLabel(
-        _ accountLabel: String?,
+    private struct ResolvedAccountName {
+        let label: String
+        let identity: String?
+    }
+
+    /// One owner for what a stored account's label and identity are. A typed
+    /// name wins; otherwise a login that reports a new account follows that
+    /// identity, while a same-identity login keeps the account's own name.
+    private func resolvedAccountName(
+        userAccountLabel: String?,
+        bridgeAccountLabel: String?,
+        existing: RegisteredProviderAccount?,
         provider: ProviderCapability
-    ) -> String {
-        let trimmed = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed?.isEmpty == false ? trimmed : nil) ?? provider.displayName
+    ) -> ResolvedAccountName {
+        let typed = trimmedAccountText(userAccountLabel)
+        let bridgeIdentity = trimmedAccountText(bridgeAccountLabel)
+        let identity = bridgeIdentity ?? existing?.accountIdentity
+        let label: String
+        if let typed {
+            label = typed
+        } else if let bridgeIdentity {
+            if let existing, existing.accountIdentity == bridgeIdentity {
+                label = existing.accountLabel
+            } else {
+                label = bridgeIdentity
+            }
+        } else if let existing {
+            label = existing.accountLabel
+        } else {
+            label = provider.displayName
+        }
+        return ResolvedAccountName(label: label, identity: identity)
+    }
+
+    private func trimmedAccountText(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false ? trimmed : nil)
     }
 
     private func restoreRegisteredAccounts(from store: ProviderManagementStore) {
@@ -1317,6 +1455,7 @@ final class TokenMeterViewModel: ObservableObject {
                 let account = RegisteredProviderAccount(
                     accountRef: record.accountRef,
                     accountLabel: record.displayName,
+                    accountIdentity: record.accountIdentity,
                     credentialRevision: record.credentialRevision,
                     notBeforeMs: record.notBeforeMs,
                     refusedRevision: record.refusedRevision,
@@ -1376,7 +1515,8 @@ final class TokenMeterViewModel: ObservableObject {
                         credentialRevision: record.credentialRevision,
                         notBeforeMs: record.notBeforeMs,
                         refusedRevision: record.refusedRevision,
-                        unusedRefs: newUnused
+                        unusedRefs: newUnused,
+                        accountIdentity: record.accountIdentity
                     )
                     try? store.upsert(account: updated)
                 }
@@ -1397,7 +1537,8 @@ final class TokenMeterViewModel: ObservableObject {
             credentialRevision: account.credentialRevision,
             notBeforeMs: account.notBeforeMs,
             refusedRevision: account.refusedRevision,
-            unusedRefs: account.unusedRefs
+            unusedRefs: account.unusedRefs,
+            accountIdentity: account.accountIdentity
         ), replacing: oldRef)
     }
 
