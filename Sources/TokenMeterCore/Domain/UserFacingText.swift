@@ -167,6 +167,8 @@ public static func error(
             "갱신된 로그인 정보를 저장하지 못했습니다. 프로바이더 관리에서 다시 등록해 주세요."
         public static let refreshedLoginSaveFailed =
             "갱신된 로그인을 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요."
+        public static let reloginSubtitle =
+            "이 계정 자리의 로그인을 새로 받습니다. 직접 입력한 이름은 그대로 쓰고, 입력하지 않으면 로그인한 계정의 이름을 따르며 순서는 그대로 남습니다."
 
         public static func unreadableAccountFiles(count: Int) -> String {
             "계정 정보 파일 \(count)개를 읽지 못했습니다. 읽지 못한 프로바이더를 다시 등록해 주세요."
@@ -175,46 +177,35 @@ public static func error(
 
     // MARK: - Login progress guidance (B5)
 
-    /// Korean sentence for a login `waiting` event. The bridge detail only
-    /// selects the step; it is never shown verbatim.
+    /// Korean sentence for a login `waiting` event. The stable step code
+    /// selects the sentence; the prose detail is never shown. Unknown or
+    /// missing codes fall back to the login method.
     public static func waitingText(
-        _ detail: String,
+        step: String?,
         method: AuthMethod,
         codeShown: Bool
     ) -> String {
-        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("Enter code:")
-            || trimmed.hasPrefix("다음 코드를 입력해 주세요:") {
-            return "아래 코드를 입력해 주세요."
-        }
-        switch trimmed {
-        case "Validating API key...",
-             "Validating TheFarmer API key...",
-             "API 키를 확인하는 중…":
+        switch step ?? "" {
+        case "apiKeyValidation":
             return "API 키를 확인하는 중…"
-        case "Waiting for browser authentication...",
-             "Waiting for browser authorization...",
-             "브라우저 로그인을 기다리는 중…",
-             "브라우저 승인을 기다리는 중…":
+        case "browserLogin", "browserApproval":
             return "브라우저 로그인을 기다리는 중…"
-        case "Waiting for device authorization...",
-             "Waiting for xAI device authorization...",
-             "xAI 기기 인증을 기다리는 중…":
-            return "기기 인증을 기다리는 중…"
-        case "Initiating device authorization...",
-             "기기 인증을 시작하는 중…":
-            return "기기 인증을 시작하는 중…"
-        case "Exchanging authorization code for tokens...",
-             "인증 코드를 토큰으로 바꾸는 중…":
+        case "tokenExchange":
             return "인증 코드를 토큰으로 바꾸는 중…"
-        case "Getting user info...":
+        case "userInfo":
             return "계정 정보를 가져오는 중…"
-        case "Checking Cloud Code Assist account status...":
+        case "accountCheck":
             return "계정 상태를 확인하는 중…"
-        case "Provisioning the Antigravity free tier...":
+        case "freeTier":
             return "무료 사용 등급을 준비하는 중…"
-        case "Refreshing Cloud Code Assist project...":
+        case "projectRefresh":
             return "프로젝트 정보를 새로 불러오는 중…"
+        case "deviceAuthorization":
+            return "기기 인증을 기다리는 중…"
+        case "deviceAuthorizationStart":
+            return "기기 인증을 시작하는 중…"
+        case "deviceCodeEntry":
+            return "아래 코드를 입력해 주세요."
         default:
             switch method {
             case .apiKey:

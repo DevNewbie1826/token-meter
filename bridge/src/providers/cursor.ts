@@ -349,7 +349,7 @@ async function loginCursorApiKey(
   if (secret === "") {
     throw new BridgeError("invalidRequest", "cursor apiKey login requires inputs.apiKey");
   }
-  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…", step: "apiKeyValidation" });
   await callProviderHttp({
     call: {
       url: AUTH_USAGE_URL,
@@ -384,7 +384,7 @@ async function loginCursorBrowser(events: AuthEvents, signal: AbortSignal, deps:
 
   events.onEvent({ type: "openUrl", url: loginUrl });
   
-  events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…" });
+  events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…", step: "browserLogin" });
 
   const { accessToken, refreshToken } = await pollCursorAuth(uuid, verifier, signal, deps);
   const userId = extractCursorAccessTokenUserId(accessToken);

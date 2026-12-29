@@ -102,7 +102,7 @@ export async function loginUmans(
   }
 
   // OMP createApiKeyLogin -> validateAnthropicCompatibleApiKey, exact request shape.
-  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…", step: "apiKeyValidation" });
   const validation = await callProviderHttp({
     call: {
       url: VALIDATION_URL,

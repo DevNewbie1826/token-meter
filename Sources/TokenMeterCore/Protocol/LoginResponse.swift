@@ -16,7 +16,7 @@ public enum AuthInputKind: String, Equatable, Sendable, CaseIterable {
 public enum AuthEvent: Equatable, Sendable {
     case openUrl(url: String)
     case code(code: String, verificationUrl: String)
-    case waiting(detail: String)
+    case waiting(detail: String, step: String?)
     case pasteHint(detail: String)
     case prompt(
         requestId: String,
@@ -49,10 +49,18 @@ public enum AuthEvent: Equatable, Sendable {
                   !verificationUrl.isEmpty else { return nil }
             return .code(code: code, verificationUrl: verificationUrl)
         case "waiting":
-            guard object.count == 2,
-                  let detail = object["detail"] as? String,
+            guard let detail = object["detail"] as? String,
                   !detail.isEmpty else { return nil }
-            return .waiting(detail: detail)
+            switch object.count {
+            case 2:
+                return .waiting(detail: detail, step: nil)
+            case 3:
+                guard let step = object["step"] as? String,
+                      !step.isEmpty else { return nil }
+                return .waiting(detail: detail, step: step)
+            default:
+                return nil
+            }
         case "pasteHint":
             guard object.count == 2,
                   let detail = object["detail"] as? String,

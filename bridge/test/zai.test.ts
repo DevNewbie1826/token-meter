@@ -522,7 +522,7 @@ describe("zaiAuth — apiKey method", () => {
       type: "pasteHint",
       detail: `대시보드(${API_KEY_DASHBOARD_URL})에서 API 키를 복사해 입력해 주세요.`,
     });
-    expect(collector.received()).toContainEqual({ type: "waiting", detail: "API 키를 확인하는 중…" });
+    expect(collector.received()).toContainEqual({ type: "waiting", detail: "API 키를 확인하는 중…", step: "apiKeyValidation" });
   });
 
   test("rejects a missing pasted key with invalidRequest before any upstream call", async () => {
@@ -697,6 +697,9 @@ describe("zaiAuth — browser method", () => {
     expect(
       collector.received().flatMap((event) => (event.type === "waiting" ? [event.detail] : [])),
     ).toEqual(["브라우저 로그인을 기다리는 중…", "인증 코드를 토큰으로 바꾸는 중…"]);
+    expect(
+      collector.received().flatMap((event) => (event.type === "waiting" ? [event.step] : [])),
+    ).toEqual(["browserLogin", "tokenExchange"]);
 
     // Token exchange: non-standard body (no grant_type, no code_verifier),
     // Content-Type JSON, no Authorization header.

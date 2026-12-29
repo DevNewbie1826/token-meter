@@ -685,7 +685,9 @@ describe("cursorAuth — browser method", () => {
     expect(uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     expect(loginUrl.searchParams.get("challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(openedUrls).toEqual([]);
-    expect(collector.received().some((event) => event.type === "waiting")).toBe(true);
+    expect(
+      collector.received().flatMap((event) => (event.type === "waiting" ? [event.step] : [])),
+    ).toEqual(["browserLogin"]);
 
     // Poll: raw OMP query, GET, no Authorization header; 404 retried then 200.
     expect(fetcher.calls.length).toBe(2);

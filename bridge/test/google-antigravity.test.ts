@@ -720,7 +720,9 @@ describe("googleAntigravityAuth — browser method (existing project)", () => {
 
     // Events: openUrl, the paste fallback hint, and progress events.
     expect(collector.received().some((event) => event.type === "pasteHint")).toBe(true);
-    expect(collector.received().filter((event) => event.type === "waiting").length).toBeGreaterThanOrEqual(2);
+    expect(
+      collector.received().flatMap((event) => (event.type === "waiting" ? [event.step] : [])),
+    ).toEqual(["browserLogin", "tokenExchange", "userInfo", "accountCheck", "projectRefresh"]);
 
     // Token exchange: OMP form body (client_id, client_secret, code,
     // grant_type=authorization_code, redirect_uri).
@@ -802,7 +804,7 @@ describe("googleAntigravityAuth — browser method (existing project)", () => {
 
 describe("googleAntigravityAuth — browser method (provisioning)", () => {
   test("provisions a project through onboardUser with the exact OMP request", async () => {
-    const { result, fetcher } = await runBrowserFlow(queuedFetcher({
+    const { result, fetcher, collector } = await runBrowserFlow(queuedFetcher({
       [`POST ${TOKEN_URL}`]: [{ status: 200, body: TOKEN_BODY }],
       [`GET ${USERINFO_URL}`]: [{ status: 200, body: { email: USER_EMAIL } }],
       [`POST ${LOAD_DAILY_URL}`]: [
@@ -828,6 +830,16 @@ describe("googleAntigravityAuth — browser method (provisioning)", () => {
       kind: "oauth",
       oauth: { identity: { projectId: "proj-provisioned-9", email: USER_EMAIL } },
     });
+    expect(
+      collector.received().flatMap((event) => (event.type === "waiting" ? [event.step] : [])),
+    ).toEqual([
+      "browserLogin",
+      "tokenExchange",
+      "userInfo",
+      "accountCheck",
+      "freeTier",
+      "projectRefresh",
+    ]);
   });
 
   test("surfaces a failed loadCodeAssist on every endpoint as the mapped error", async () => {

@@ -31,10 +31,25 @@ export type PromptResponse = {
   readonly value: string;
 };
 
+export const AUTH_WAITING_STEPS = [
+  "apiKeyValidation",
+  "browserLogin",
+  "browserApproval",
+  "tokenExchange",
+  "userInfo",
+  "accountCheck",
+  "freeTier",
+  "projectRefresh",
+  "deviceAuthorization",
+  "deviceAuthorizationStart",
+  "deviceCodeEntry",
+] as const;
+export type AuthWaitingStep = (typeof AUTH_WAITING_STEPS)[number];
+
 export type AuthEvent =
   | { type: "openUrl"; url: string }
   | { type: "code"; code: string; verificationUrl: string }
-  | { type: "waiting"; detail: string }
+  | { type: "waiting"; detail: string; step?: AuthWaitingStep }
   | { type: "pasteHint"; detail: string }
   | ({ type: "prompt"; requestId: string } & AuthPrompt);
 
