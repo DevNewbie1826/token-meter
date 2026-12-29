@@ -49,10 +49,12 @@ const SCOPES = [
   "https://www.googleapis.com/auth/experimentsandconfigs",
 ].join(" ");
 
-// 12h from NOW (inside one day -> daily) and 3d from NOW (weekly).
+// Explicit daily windows reset 12h from NOW; weekly resets 3d from NOW; inferred 5h resets 5h from NOW.
 const DAILY_RESET_ISO = "2026-08-18T12:00:00Z";
+const FIVE_HOUR_RESET_ISO = "2026-08-18T05:00:00Z";
 const WEEKLY_RESET_ISO = "2026-08-21T12:00:00Z";
 const DAILY_RESET_MS = 1787054400000;
+const FIVE_HOUR_RESET_MS = 1787029200000;
 const WEEKLY_RESET_MS = 1787313600000;
 
 const ACCESS = "ag-access-unit";
@@ -117,9 +119,9 @@ function queuedFetcher(routes: Readonly<Record<string, readonly MockResponse[]>>
 }
 
 // Realistic OMP-shaped payload (packages/ai/src/usage/google-antigravity.ts
-// shapes): per-backend counters with explicit WINDOW_* ids, Google counters
-// split across two models (dedupe keeps the lower remaining), Anthropic
-// counters inferred from reset distance, and an exhausted OpenAI counter that
+// shapes): Google counters carry explicit WINDOW_* ids, Google counters split
+// across two models (dedupe keeps the lower remaining), Anthropic counters
+// infer 5h and weekly from reset distance, and an exhausted OpenAI counter
 // keeps only resetTime (OMP's observed shape).
 const USAGE_BODY = {
   models: {
@@ -144,17 +146,17 @@ const USAGE_BODY = {
     "claude-sonnet-4-6": {
       displayName: "Claude Sonnet 4.6",
       modelProvider: "MODEL_PROVIDER_ANTHROPIC",
-      // No window ids: daily/weekly inferred from reset distance within the group.
+      // No window ids: 5h and weekly inferred from reset distance within the group.
       quotaInfos: [
-        { remainingFraction: 0.125, resetTime: DAILY_RESET_ISO },
+        { remainingFraction: 0.125, resetTime: FIVE_HOUR_RESET_ISO },
         { remainingFraction: 0.0625, resetTime: WEEKLY_RESET_ISO },
       ],
     },
     "gpt-oss-120b": {
       displayName: "GPT-OSS 120B",
       modelProvider: "MODEL_PROVIDER_OPENAI",
-      // Exhausted until reset: remainingFraction omitted, resetTime kept.
-      quotaInfos: [{ resetTime: DAILY_RESET_ISO }],
+      // Exhausted until reset: remainingFraction omitted, resetTime kept (5h by distance).
+      quotaInfos: [{ resetTime: FIVE_HOUR_RESET_ISO }],
     },
   },
 };
@@ -163,15 +165,15 @@ const USAGE_BODY = {
 // remaining fraction (most-pressured first).
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
-    id: "google-antigravity:openai:default:daily",
+    id: "google-antigravity:openai:default:5h",
     label: "사용량 (OpenAI)",
-    windowSeconds: 86_400,
+    windowSeconds: 18_000,
     unit: "percent",
     resolvedFraction: 1,
     severity: "exhausted",
     used: 100,
     limit: 100,
-    resetsAtMs: DAILY_RESET_MS,
+    resetsAtMs: FIVE_HOUR_RESET_MS,
   },
   {
     id: "google-antigravity:anthropic:default:weekly",
@@ -185,15 +187,15 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     resetsAtMs: WEEKLY_RESET_MS,
   },
   {
-    id: "google-antigravity:anthropic:default:daily",
+    id: "google-antigravity:anthropic:default:5h",
     label: "사용량 (Anthropic)",
-    windowSeconds: 86_400,
+    windowSeconds: 18_000,
     unit: "percent",
     resolvedFraction: 0.875,
     severity: "warning",
     used: 87.5,
     limit: 100,
-    resetsAtMs: DAILY_RESET_MS,
+    resetsAtMs: FIVE_HOUR_RESET_MS,
   },
   {
     id: "google-antigravity:google:default:daily",
@@ -1150,7 +1152,7 @@ describe("Antigravity current summary contract", () => {
     });
     const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
     expect(response.report.windows.map(w => [w.label, w.windowSeconds, w.resolvedFraction, w.resetsAtMs])).toEqual([
-      ["사용량 (Gemini models)", 86_400, 0.25, NOW_MS + 3_600_000],
+      ["사용량 (Gemini models)", 18_000, 0.25, NOW_MS + 3_600_000],
       ["Claude and GPT models", 604_800, 0, undefined],
       ["Claude and GPT models", 18_000, 0, undefined],
     ]);
@@ -1473,12 +1475,91 @@ describe("Antigravity current control plane", () => {
   });
 });
 
+describe("Antigravity inferred quota windows", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const FIVE_HOUR_MS = 5 * 60 * 60 * 1000;
+  const TOLERANCE_MS = 5 * 60 * 1000;
+
+  async function fetchLegacyQuotaInfo(quotaInfo: Record<string, unknown>) {
+    const fetcher = mockFetcher({
+      [`POST ${SUMMARY_URL}`]: { status: 404 },
+      [`POST ${USAGE_URL}`]: { status: 200, body: { models: { google: {
+        modelProvider: "MODEL_PROVIDER_GOOGLE", quotaInfo,
+      } } } },
+    });
+    return await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
+  }
+
+  test("owner's 5h-cycle reset on the Gemini catalog path is 18000, not 86400", async () => {
+    const fourHoursSeventeenMinutes = 4 * 3_600_000 + 17 * 60_000;
+    const fetcher = mockFetcher({
+      [`POST ${SUMMARY_URL}`]: { status: 200, body: { groups: [{ displayName: "Claude and GPT models", buckets: [
+        { bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 },
+      ] }] } },
+      [`POST ${USAGE_URL}`]: { status: 200, body: { models: {
+        "gemini-3-flash": { modelProvider: "MODEL_PROVIDER_GOOGLE", quotaInfos: [
+          { remainingFraction: 0.959, resetTime: new Date(NOW_MS + fourHoursSeventeenMinutes).toISOString() },
+          { remainingFraction: 0.5, resetTime: new Date(NOW_MS + 6 * DAY_MS).toISOString() },
+        ] },
+      } } },
+    });
+    const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
+    const gemini = response.report.windows.filter(w => w.id.startsWith("google-antigravity:google:"));
+    expect(gemini.map(w => [w.id, w.label, w.windowSeconds, w.resetsAtMs])).toEqual([
+      ["google-antigravity:google:default:weekly", "사용량 (Gemini models)", 604_800, NOW_MS + 6 * DAY_MS],
+      ["google-antigravity:google:default:5h", "사용량 (Gemini models)", 18_000, NOW_MS + fourHoursSeventeenMinutes],
+    ]);
+    expect(gemini.map(w => w.windowSeconds)).not.toContain(86_400);
+  });
+
+  const spans = [
+    ["4h17m reset -> 5h", 4 * 3_600_000 + 17 * 60_000, 18_000, "5h"],
+    ["6d reset -> weekly", 6 * DAY_MS, 604_800, "weekly"],
+    ["5h+tolerance-1ms -> 5h", FIVE_HOUR_MS + TOLERANCE_MS - 1, 18_000, "5h"],
+    ["exactly 5h+tolerance -> 5h", FIVE_HOUR_MS + TOLERANCE_MS, 18_000, "5h"],
+    ["5h+tolerance+1ms -> weekly", FIVE_HOUR_MS + TOLERANCE_MS + 1, 604_800, "weekly"],
+  ] as const;
+  for (const [name, offsetMs, seconds, windowId] of spans) {
+    test(`reset distance ${name}`, async () => {
+      const response = await fetchLegacyQuotaInfo({
+        remainingFraction: 0.5, resetTime: new Date(NOW_MS + offsetMs).toISOString(),
+      });
+      expect(response.report.windows).toHaveLength(1);
+      expect(response.report.windows[0]).toMatchObject({
+        id: `google-antigravity:google:default:${windowId}`,
+        label: "사용량 (Google)",
+        windowSeconds: seconds,
+        resetsAtMs: NOW_MS + offsetMs,
+      });
+    });
+  }
+
+  test("explicit window markers stay unchanged over reset distance", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${SUMMARY_URL}`]: { status: 404 },
+      [`POST ${USAGE_URL}`]: { status: 200, body: { models: { google: {
+        modelProvider: "MODEL_PROVIDER_GOOGLE", quotaInfos: [
+          { windowId: "weekly", remainingFraction: 0.75, resetTime: new Date(NOW_MS + 3_600_000).toISOString() },
+          { windowLabel: "5h", remainingFraction: 0.5, resetTime: new Date(NOW_MS + 6 * DAY_MS).toISOString() },
+          { windowId: "daily", remainingFraction: 0.25, resetTime: new Date(NOW_MS + 3_600_000).toISOString() },
+        ],
+      } } } },
+    });
+    const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows.map(w => [w.id, w.windowSeconds])).toEqual([
+      ["google-antigravity:google:default:daily", 86_400],
+      ["google-antigravity:google:default:5h", 18_000],
+      ["google-antigravity:google:default:weekly", 604_800],
+    ]);
+  });
+});
+
 describe("Antigravity revision boundaries", () => {
   for (const [scenario, ids, fractions, resets] of [
     ["legacy-independent", ["weekly", "daily"], [0.99, 0.1], [undefined, 1787029200000]],
     ["weeklyreset", ["weekly", "daily"], [0.99, 0.1], [WEEKLY_RESET_MS, 1787029200000]],
     ["truebarephantom", ["weekly"], [0.99], [WEEKLY_RESET_MS]],
-    ["consumed-no-reset", ["daily", "weekly"], [0.99, 0.1], [undefined, WEEKLY_RESET_MS]],
+    ["consumed-no-reset", ["default", "weekly"], [0.99, 0.1], [undefined, WEEKLY_RESET_MS]],
   ] as const) {
     test(`preserves independent legacy evidence: ${scenario}`, async () => {
       const fixture = boundaryFixtures[scenario];
@@ -1551,8 +1632,10 @@ describe("Antigravity revision boundaries", () => {
     const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
     expect(response.report.windows).toHaveLength(1);
     expect(response.report.windows[0]).toMatchObject({
-      id: "google-antigravity:google:default:daily", resolvedFraction: 0, severity: "ok", used: 0, limit: 100,
+      id: "google-antigravity:google:default:default", label: "사용량 (Google)",
+      resolvedFraction: 0, severity: "ok", used: 0, limit: 100,
     });
+    expect(response.report.windows[0]?.windowSeconds).toBeUndefined();
   });
 
   test("populated amountless summary returns noData without legacy fallback", async () => {
