@@ -656,25 +656,7 @@ final class TokenMeterViewModel: ObservableObject {
         _ error: BridgeServiceError,
         rateLimitUntilMs: Int64? = nil
     ) -> String {
-        switch error {
-        case .missingCredential, .authRequired:
-            return "인증이 필요합니다. 다시 로그인해 주세요."
-        case .permissionDenied:
-            return "사용량 조회 권한이 없습니다."
-        case let .rateLimited(retryAfterMs):
-            if let rateLimitUntilMs {
-                return "요청 한도에 도달했습니다. \(clockText(rateLimitUntilMs))까지 요청하지 않습니다."
-            }
-            return retryAfterMs == nil
-                ? "요청 한도에 도달했습니다."
-                : "요청 한도에 도달했습니다. 잠시 후 다시 시도합니다."
-        case .noData:
-            return "표시할 사용량이 없습니다."
-        case .timeout:
-            return "요청 시간이 초과되었습니다."
-        default:
-            return error.wireMessage ?? "요청을 완료하지 못했습니다."
-        }
+        usageErrorText(error, rateLimitUntilMs: rateLimitUntilMs)
     }
 
     /// Short local clock text for a moment on the monotonic clock, such as a
