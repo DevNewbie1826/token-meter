@@ -13,7 +13,7 @@ final class RegistrationActionsTests: XCTestCase {
     }
 
     func testAllCatalogProvidersExposeAtLeastOneRegistrationAction() {
-        XCTAssertEqual(ProviderCatalog.locked.providers.count, 13)
+        XCTAssertEqual(ProviderCatalog.locked.providers.count, 14)
         let model = self.model
         for provider in ProviderCatalog.locked.providers {
             let actions = model.registrationActions(for: provider.id)

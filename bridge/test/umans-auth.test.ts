@@ -60,7 +60,7 @@ describe("umansAuth", () => {
 
     expect(events).toEqual([
       { type: "openUrl", url: AUTH_URL },
-      { type: "pasteHint", detail: "Create or copy your Umans API key from Dashboard → API Keys." },
+      { type: "pasteHint", detail: "Umans 대시보드의 API Keys에서 API 키를 만들거나 복사해 입력해 주세요." },
       { type: "waiting", detail: "Validating API key..." },
     ]);
     expect(result).toEqual({ credential: { kind: "apiKey", secret: API_KEY } });
@@ -71,6 +71,27 @@ describe("umansAuth", () => {
   test("rejects an invalid key with authRequired and never returns a credential", async () => {
     const fetcher = mockFetcher({
       [`POST ${VALIDATION_URL}`]: { status: 401, body: { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } } },
+    });
+    const error = await bridgeErrorFrom(() =>
+      loginUmans(
+        "apiKey",
+        { apiKey: API_KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(API_KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${VALIDATION_URL}`]: {
+        status: 200,
+        body: { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } },
+      },
     });
     const error = await bridgeErrorFrom(() =>
       loginUmans(

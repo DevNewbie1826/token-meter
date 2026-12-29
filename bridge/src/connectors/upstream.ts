@@ -15,7 +15,7 @@ import type {
   ReportSourceKind,
   UsageWindow,
 } from "../protocol";
-import { statusError } from "./provider-http";
+import { readAnswerText, retryAfterMsFrom, statusError } from "./provider-http";
 
 /** A call that limits depend on. */
 export type LimitCall = {
@@ -108,7 +108,12 @@ export async function fetchUpstreamUsage(input: {
     calls += 1;
     let response: Response;
     try {
-      response = await input.fetcher(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+      response = await input.fetcher(url, {
+        ...init,
+        // A login never travels to another host by a redirect.
+        redirect: init.redirect === "error" ? "error" : "manual",
+        signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
+      });
     } catch (error) {
       fail(callError(error, endpointLabel));
       throw error;
@@ -120,16 +125,29 @@ export async function fetchUpstreamUsage(input: {
       return new Response(null, { status: response.status, headers: response.headers });
     }
     // The reader drops the limits of an answer it cannot use without a word.
+    const peek = response.clone();
     let answer: unknown;
     try {
-      answer = await response.clone().json();
+      answer = JSON.parse(await readAnswerText(peek.body, endpointLabel));
     } catch (error) {
+      if (error instanceof BridgeError) {
+        // Too large for us to read: the reader must not read it either.
+        void peek.body?.cancel().catch(() => undefined);
+        void response.body?.cancel().catch(() => undefined);
+        fail(error);
+        return new Response(null, { status: 413 });
+      }
       fail(callError(error, endpointLabel));
       return response;
     }
     const problem = call.problem?.(answer);
     if (problem !== undefined) {
-      fail(new BridgeError(problem, `${endpointLabel} answered without usable limits`));
+      const retryAfterMs = problem === "rateLimited" ? retryAfterMsFrom(response.headers) : undefined;
+      fail(new BridgeError(
+        problem,
+        `${endpointLabel} answered without usable limits`,
+        retryAfterMs === undefined ? undefined : { retryAfterMs },
+      ));
       return response;
     }
     if (call.ends === "always") mainAnswered = true;
@@ -251,28 +269,39 @@ function lostWindow(_failure: unknown, index: number): UsageWindow {
 /**
  * One upstream limit as a row. The app refuses a row whose amounts contradict
  * its fraction, and upstream caps the fraction at 1 or takes it from a more
- * exact field, so amounts that disagree are left out. Impossible values pass
- * unchanged: the app counts such a row as one that could not be read.
+ * exact field, so amounts that disagree are left out: an impossible remaining
+ * is left out and an overflowing share is capped at used up. A row left without
+ * any amount the app counts as one that could not be read.
  */
 function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow {
   const { used, limit, remaining, unit } = amount;
   const reset = window?.resetLabel === undefined && window?.resetsAt !== undefined ? { resetsAtMs: Math.round(window.resetsAt) } : {};
+  // The app refuses a row with a negative or over-limit remaining; leave it out.
+  const usableRemaining = remaining !== undefined && Number.isFinite(remaining) && remaining >= 0
+    && (limit === undefined || remaining <= limit) ? remaining : undefined;
   // Upstream makes a healthy share of less than nothing, or of 42 out of 0.
-  if ((used ?? 0) < 0 || (limit ?? 0) < 0 || (remaining !== undefined && limit !== undefined && remaining > limit)
-    || (limit === 0 && (used ?? 0) > 0 && (amount.usedFraction ?? 0) < 1)) {
+  if ((used ?? 0) < 0 || (limit ?? 0) < 0 || (limit === 0 && (used ?? 0) > 0 && (amount.usedFraction ?? 0) < 1)) {
     return {
       id, label, unit: "unknown", severity: "unknown", ...reset,
       ...(used === undefined ? {} : { used }),
       ...(limit === undefined ? {} : { limit }),
-      ...(remaining === undefined ? {} : { remaining }),
+      ...(usableRemaining === undefined ? {} : { remaining: usableRemaining }),
     };
   }
   const ratio = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
-  const stated = resolveUsedFraction({ id, label, amount });
-  const fraction = ratio !== undefined && ratio > 1 && stated === 1 ? ratio : stated;
+  // Without a used amount the stated share can only be judged against the
+  // remaining; an unusable remaining makes the whole answer inconsistent, so no
+  // share is sent and the row reads unknown (as before the guard).
+  const shareUsable = used !== undefined || remaining === undefined || usableRemaining !== undefined;
+  const stated = shareUsable ? resolveUsedFraction({ id, label, amount }) : undefined;
+  // The app needs a finite share: recover an exact overage only from a finite
+  // ratio, and keep an overflow share at 1 (used up), as upstream caps it.
+  const exact = ratio !== undefined && Number.isFinite(ratio) && ratio > 1 && stated === 1 ? ratio : stated;
+  const fraction = exact !== undefined && !Number.isFinite(exact) ? (exact > 0 ? 1 : undefined) : exact;
   const usedFits = ratio === undefined || fraction === undefined || fractionsConsistent(fraction, ratio, 1);
-  const remainingFits = remaining === undefined || limit === undefined || limit <= 0 || fraction === undefined
-    || fractionsConsistent(Math.max(0, 1 - fraction), remaining, limit);
+  const remainingFits = usableRemaining !== undefined
+    && (limit === undefined || limit <= 0 || fraction === undefined
+      || fractionsConsistent(Math.max(0, 1 - fraction), usableRemaining, limit));
   return {
     id,
     label,
@@ -282,7 +311,7 @@ function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow 
     ...(used === undefined || !usedFits ? {} : { used }),
     // The app refuses a limit of 0, also beside an exact share.
     ...(limit === undefined || (limit === 0 && fraction !== undefined) ? {} : { limit }),
-    ...(remaining === undefined || !remainingFits ? {} : { remaining }),
+    ...(remainingFits && usableRemaining !== undefined ? { remaining: usableRemaining } : {}),
     ...reset,
   };
 }

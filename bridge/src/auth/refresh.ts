@@ -235,7 +235,6 @@ export async function waitForCallbackOrManualPaste(input: {
       throw error;
     },
   );
-  void wait.catch(() => undefined);
   const manualPaste = async (): Promise<ManualCallbackResult> => {
     for (;;) {
       let pasted: string;

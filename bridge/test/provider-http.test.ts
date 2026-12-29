@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { BridgeError } from "../src/protocol-core";
-import { callProviderHttp, type Fetcher } from "../src/connectors/provider-http";
+import { MAX_ANSWER_BYTES, callProviderHttp, type Fetcher } from "../src/connectors/provider-http";
 
 const signal = new AbortController().signal;
 const response = (status: number, body: unknown = {}) =>
@@ -26,7 +26,7 @@ describe("callProviderHttp", () => {
     expect(body.bodyUsed).toBe(true);
   });
 
-  test.each([undefined, "follow", "manual", "error"] as const)("honors redirect policy %s with real fetch", async (redirect) => {
+  test.each([undefined, "manual", "error"] as const)("does not follow a redirect with policy %s and real fetch", async (redirect) => {
     const paths: string[] = [];
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
@@ -48,20 +48,53 @@ describe("callProviderHttp", () => {
         expect(paths).toEqual(["/redirect"]);
       } else {
         const result = await pending;
-        if (redirect === "manual") {
-          expect(result.status).toBe(302);
-          expect(result.headers.get("location")).toBe("/target");
-          expect(paths).toEqual(["/redirect"]);
-        } else {
-          expect(result.status).toBe(200);
-          expect(await result.json()).toEqual({ ok: true });
-          expect(paths).toEqual(["/redirect", "/target"]);
-        }
+        expect(result.status).toBe(302);
+        expect(result.headers.get("location")).toBe("/target");
+        expect(paths).toEqual(["/redirect"]);
       }
     } finally {
       await server.stop(true);
       expect(server.pendingRequests).toBe(0);
     }
+  });
+
+  test("the default redirect policy keeps a login on its host", async () => {
+    let targetHits = 0;
+    const target = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { targetHits += 1; return Response.json({ ok: true }); } });
+    const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      return new Response(null, { status: 302, headers: { location: new URL("/target", target.url).href } });
+    } });
+    try {
+      const error = await errorOf(call(fetch, {
+        call: { url: origin.url.href, headers: { Authorization: "Bearer invented-login", Cookie: "session=invented" } },
+        signal: AbortSignal.timeout(2000),
+      }));
+      expect(error.kind).toBe("upstreamError");
+      expect(error.message).toBe("usage endpoint returned HTTP 302");
+      expect(targetHits).toBe(0);
+    } finally {
+      await origin.stop(true);
+      await target.stop(true);
+      expect(origin.pendingRequests).toBe(0);
+      expect(target.pendingRequests).toBe(0);
+    }
+  });
+
+  test("refuses an answer body over the size limit without reading it all", async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 4 * MAX_ANSWER_BYTES) { controller.close(); return; }
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    const result = await call(async () => new Response(body, { status: 200 }));
+    const error = await errorOf(result.json());
+    expect(error.kind).toBe("malformedPayload");
+    expect(error.message).toBe("usage endpoint returned an answer that is too large");
+    expect(sent).toBeLessThan(2 * MAX_ANSWER_BYTES);
   });
 
   test.each([

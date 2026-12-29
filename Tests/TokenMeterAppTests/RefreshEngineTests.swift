@@ -167,11 +167,14 @@ final class RefreshEngineTests: XCTestCase {
     }
 
     func testANewLoginDuringAFetchIsNotTouchedByTheOldAnswer() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
         let credentials = AppTestCredentialStore()
         let bridge = AppTestBridge()
         stubLogins(bridge)
         let clock = MutableAppTestClock(nowMs: t0)
-        let model = makeModel(credentials: credentials, bridge: bridge, clock: clock)
+        let model = makeModel(credentials: credentials, bridge: bridge, metadata: metadata, clock: clock)
         await model.register(providerId: "anthropic", method: .browser)
         let account = try XCTUnwrap(model.accountRef(for: "anthropic"))
 
@@ -194,17 +197,28 @@ final class RefreshEngineTests: XCTestCase {
         bridge.stubLoginOutcome { request in
             .success(LoginSuccess(providerId: request.providerId, completedAtMs: 2, credential: again))
         }
-        await model.register(providerId: "anthropic", method: .browser)
+        await model.register(
+            providerId: "anthropic", method: .browser, replacingAccountRef: account)
         XCTAssertNil(model.card(for: "anthropic")?.error)
         bridge.usageHandler = { _ in .failure(.credentialUpdated(late, underlying: .authRequired)) }
         release.yield(())
         await old.value
 
         let newRef = try XCTUnwrap(model.accountRef(for: "anthropic"))
+        XCTAssertNotEqual(newRef, account, "every new login has its own ref")
+        XCTAssertEqual(model.accountRefs(forProvider: "anthropic"), [newRef])
         XCTAssertTrue(credentials.stored(for: newRef)?.credential == again, "the new login stays")
-        XCTAssertNil(credentials.stored(for: account), "nothing of the old login stays")
+        XCTAssertNil(credentials.stored(for: account), "the replaced login is gone")
         XCTAssertNil(model.card(for: "anthropic")?.error)
         XCTAssertEqual(model.card(for: "anthropic")?.rows.count, 1)
+        let record = try ProviderManagementStore(storageDirectory: directory)
+            .accounts(forProvider: "anthropic").first
+        XCTAssertEqual(record?.accountRef, newRef)
+        XCTAssertNil(
+            record?.refusedRevision,
+            "the old fetch's refused login is not remembered on the new login"
+        )
+        XCTAssertNil(record?.unusedRefs, "the replaced login was deleted and its name cleared")
     }
 
     func testTheCardOfANewLoginShowsNothingOfTheAccountBefore() async throws {
@@ -215,6 +229,7 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(
             providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"), accountLabel: "A")
         XCTAssertEqual(model.card(for: "synthetic")?.rows.count, 1)
+        let oldRef = try XCTUnwrap(model.accountRef(for: "synthetic"))
 
         let (gate, release) = AsyncStream<Void>.makeStream()
         bridge.usageGate = { [gate] in
@@ -226,7 +241,8 @@ final class RefreshEngineTests: XCTestCase {
         bridge.usageHandler = { _ in .failure(.transport("offline")) }
         let again = Task {
             await model.register(
-                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"), accountLabel: "B")
+                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"),
+                accountLabel: "B", replacingAccountRef: oldRef)
         }
         await fulfillment(of: [started], timeout: 2)
         let waiting = try XCTUnwrap(model.card(for: "synthetic"))
@@ -236,13 +252,16 @@ final class RefreshEngineTests: XCTestCase {
 
         release.yield(())
         await again.value
+        let newRef = try XCTUnwrap(model.accountRef(for: "synthetic"))
+        XCTAssertNotEqual(newRef, oldRef)
+        XCTAssertEqual(model.accountRefs(forProvider: "synthetic"), [newRef])
         let failed = try XCTUnwrap(model.card(for: "synthetic"))
         XCTAssertEqual(failed.rows, [])
         XCTAssertNil(failed.lastSuccessAtMs)
         XCTAssertEqual(failed.error, .transport("offline"))
     }
 
-    func testAWaitingTimeHoldsForANewLoginToo() async throws {
+    func testAWaitingTimeHoldsForAReloginToo() async throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let bridge = AppTestBridge()
@@ -254,7 +273,9 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
         let old = try XCTUnwrap(model.accountRef(for: "synthetic"))
 
-        await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+        await model.register(
+            providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"),
+            replacingAccountRef: old)
 
         XCTAssertEqual(bridge.usageRequests.count, 1)
         XCTAssertEqual(model.card(for: "synthetic")?.rateLimitUntilMs, t0 + 60_000)
@@ -316,13 +337,42 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(
             model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
 
-        // When the clean-up fails too, the new login stays in the file, but
-        // never under the name of the account.
+        // Even when clean-up would fail, the record goes first: no login is
+        // saved when the record cannot be written.
         credentials.failsDeleting = true
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
+        XCTAssertEqual(credentials.storedRefs, [])
+        XCTAssertEqual(
+            model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
         XCTAssertEqual(model.accountRef(for: "synthetic"), account)
-        XCTAssertEqual(credentials.storedRefs.count, 1)
-        XCTAssertNil(credentials.stored(for: account))
+    }
+
+    func testFirstLoginRecordIsTakenBackWhenSavingTheLoginFails() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credentials = AppTestCredentialStore()
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let metadata = try ProviderManagementStore(storageDirectory: directory)
+        let model = makeModel(
+            credentials: credentials, bridge: bridge, metadata: metadata,
+            clock: MutableAppTestClock(nowMs: t0))
+        credentials.failsSaving = true
+
+        let stored = await model.register(
+            providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
+
+        XCTAssertFalse(stored)
+        XCTAssertFalse(model.isRegistered("synthetic"))
+        XCTAssertTrue(model.cards.isEmpty)
+        XCTAssertEqual(credentials.storedRefs, [])
+        XCTAssertEqual(
+            model.managementError, "auth.json에 자격 증명을 저장하지 못했습니다.")
+        XCTAssertTrue(
+            try ProviderManagementStore(storageDirectory: directory)
+                .accounts(forProvider: "synthetic").isEmpty,
+            "the record written first is taken back"
+        )
     }
 
     func testQuittingWritesARenewedLoginThatCouldNotBeWrittenBefore() async throws {
@@ -395,6 +445,40 @@ final class RefreshEngineTests: XCTestCase {
             model.card(for: "github-copilot")?.nextRefreshAtMs,
             t0 + RefreshCoordinator.defaultRefreshIntervalMs
         )
+    }
+
+    func testTheModelAnnouncesTheStoredLoginBeforeTheFirstFetchFinishes() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let model = makeModel(bridge: bridge, clock: MutableAppTestClock(nowMs: t0))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGate = { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let fetchStarted = expectation(description: "first fetch started")
+        bridge.onUsageStarted = { fetchStarted.fulfill() }
+        let stored = expectation(description: "stored login announced while the fetch waits")
+        var fired = false
+        var cancellable: AnyCancellable?
+        cancellable = model.$storedLoginNotice.sink { notice in
+            guard !fired, notice?.providerId == "synthetic" else { return }
+            fired = true
+            stored.fulfill()
+        }
+        let registration = Task {
+            await model.register(
+                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
+        }
+        await fulfillment(of: [fetchStarted], timeout: 2)
+        await fulfillment(of: [stored], timeout: 2)
+        XCTAssertNotNil(
+            model.accountRef(for: "synthetic"),
+            "the login is stored while its first fetch is still running"
+        )
+        release.yield(())
+        await registration.value
+        cancellable?.cancel()
     }
 
     // MARK: - Rule 4 + D8: 401 suspends and removes old values as current

@@ -334,7 +334,7 @@ async function loginCursorApiKey(
   signal: AbortSignal,
   deps: CursorLoginDeps,
 ): Promise<LoginResult> {
-  events.onEvent({ type: "pasteHint", detail: "Paste your Cursor access token or API key." });
+  events.onEvent({ type: "pasteHint", detail: "Cursor 액세스 토큰이나 API 키를 붙여넣어 주세요." });
   throwIfCursorLoginCancelled(signal);
   const secret = inputs.apiKey?.trim() ?? "";
   if (secret === "") {

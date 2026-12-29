@@ -12,6 +12,7 @@
 // copied to a 0600 backup next to it (`auth.json.backup`); the first backup
 // is never overwritten and later different damage goes to
 // `auth.json.backup-2`.
+import Darwin
 import Foundation
 
 public struct StoredCredential: Equatable, Sendable {
@@ -85,7 +86,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public static let documentSchemaVersion = "1.0.0"
 
     public let fileURL: URL
-    private let lock = NSLock()
+    let lock = NSLock()
 
     /// First backup path used before an unreadable auth.json is replaced by a
     /// save. It is never overwritten; later different damage goes to
@@ -112,12 +113,12 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         try? Self.prepareDirectory(at: self.fileURL.deletingLastPathComponent())
     }
 
-    private struct Document: Codable, Equatable {
+    struct Document: Codable, Equatable {
         let schemaVersion: String
         var credentials: [String: Envelope]
     }
 
-    private struct Envelope: Codable, Equatable {
+    struct Envelope: Codable, Equatable {
         let schemaVersion: String
         let credential: BridgeCredential
         let revision: Int
@@ -145,27 +146,48 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         // first copy; an unreadable file that cannot be backed up is never
         // overwritten.
         var document: Document
+        var noteBeforeDamage: DamagedLoginsNote?
+        var damagedCopyInFirstBackup = false
+        var firstBackupExistedBeforeDamage = false
         do {
             document = try loadDocument()
         } catch let error as AuthFileCredentialStoreError where error.isDamaged {
+            noteBeforeDamage = readDamagedLoginsNote()
+            firstBackupExistedBeforeDamage = FileManager.default.fileExists(
+                atPath: backupFileURL.path
+            )
             try backUpDamagedStore()
+            damagedCopyInFirstBackup = damagedBytesAreInFirstBackup()
             document = Document(
                 schemaVersion: Self.documentSchemaVersion,
                 credentials: [:]
             )
         }
+        let revision: Int
         if credential == .none {
             document.credentials.removeValue(forKey: accountRef)
-            try persist(document)
-            return 0
+            revision = 0
+        } else {
+            revision = (document.credentials[accountRef]?.revision ?? 0) + 1
+            document.credentials[accountRef] = Envelope(
+                schemaVersion: Self.envelopeSchemaVersion,
+                credential: credential,
+                revision: revision
+            )
         }
-        let revision = (document.credentials[accountRef]?.revision ?? 0) + 1
-        document.credentials[accountRef] = Envelope(
-            schemaVersion: Self.envelopeSchemaVersion,
-            credential: credential,
-            revision: revision
-        )
         try persist(document)
+        let storedRefs = Set(document.credentials.keys)
+        if let previousNote = noteBeforeDamage {
+            updateDamagedLoginsNoteAfterReplacement(
+                previous: previousNote,
+                storedRefs: storedRefs,
+                accountRef: accountRef,
+                damagedCopyInFirstBackup: damagedCopyInFirstBackup,
+                firstBackupExistedBefore: firstBackupExistedBeforeDamage
+            )
+        } else {
+            syncDamagedLoginsNote(withStoredRefs: storedRefs, removing: accountRef)
+        }
         return revision
     }
 
@@ -175,7 +197,9 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public func load(for accountRef: String) throws -> StoredCredential? {
         lock.lock()
         defer { lock.unlock() }
-        guard let envelope = try loadDocument().credentials[accountRef] else { return nil }
+        let document = try loadDocument()
+        syncDamagedLoginsNote(withStoredRefs: Set(document.credentials.keys))
+        guard let envelope = document.credentials[accountRef] else { return nil }
         return StoredCredential(
             credential: envelope.credential,
             revision: envelope.revision
@@ -188,8 +212,13 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var document = try loadDocument()
-        guard document.credentials.removeValue(forKey: accountRef) != nil else { return }
-        try persist(document)
+        if document.credentials.removeValue(forKey: accountRef) != nil {
+            try persist(document)
+        }
+        syncDamagedLoginsNote(
+            withStoredRefs: Set(document.credentials.keys),
+            removing: accountRef
+        )
     }
 
     // MARK: - Internals
@@ -235,7 +264,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         try Self.prepareDirectory(at: fileURL.deletingLastPathComponent())
     }
 
-    private func loadDocument() throws -> Document {
+    func loadDocument() throws -> Document {
         try ensureStorageDirectory()
         let path = fileURL.path
         guard FileManager.default.fileExists(atPath: path) else {
@@ -384,15 +413,15 @@ enum OwnerOnlyStoreFile {
         }
     }
 
-    /// Writes through a sibling temporary file, sets 0600 before publishing,
-    /// then atomically replaces/moves it into place and re-asserts 0600.
+    /// Writes through a sibling temporary file created with 0600 permissions
+    /// from the moment it exists, then atomically replaces/moves it into place
+    /// and re-asserts 0600.
     static func writeAtomically(_ data: Data, to destination: URL) throws {
         let fileManager = FileManager.default
         let temporary = destination.deletingLastPathComponent()
             .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
-            try data.write(to: temporary, options: .withoutOverwriting)
-            try setOwnerOnlyPermissions(at: temporary)
+            try writeNewOwnerOnlyFile(data, to: temporary)
             if fileManager.fileExists(atPath: destination.path) {
                 _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
             } else {
@@ -401,6 +430,25 @@ enum OwnerOnlyStoreFile {
             try setOwnerOnlyPermissions(at: destination)
         } catch {
             try? fileManager.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    /// Creates a new file with 0600 permissions at creation time (no window
+    /// with wider permissions) and writes `data` into it; never replaces an
+    /// existing file.
+    static func writeNewOwnerOnlyFile(_ data: Data, to url: URL) throws {
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+        guard descriptor >= 0 else {
+            let code = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: nil)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            try? handle.close()
             throw error
         }
     }
