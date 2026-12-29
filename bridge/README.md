@@ -66,7 +66,8 @@ unspecified. Actual usage windows retain independent units and amounts:
 - Anthropic: percent quotas and USD monthly extra usage.
 - Cursor: USD, requests, or percent, including used-only amounts.
 - Google Antigravity: percent quotas or remaining-only amounts with unknown unit.
-- Synthetic: percent weekly quota, plus request and USD windows from earlier answers.- Z.ai: token, request, and genuine credit windows.
+- Synthetic: percent weekly quota, plus request and USD windows from earlier answers.
+- Z.ai: token, request, and genuine credit windows.
 
 Declared windows are descriptive, not an exhaustive restriction on dynamic
 provider windows. No aggregate or conversion is invented from this metadata.

@@ -55,7 +55,7 @@ const CALLBACK_PORT = 51121;
 const CALLBACK_PATH = "/oauth-callback";
 
 const BROWSER_PASTE_HINT =
-  "Complete the sign-in in your browser. If the browser cannot reach this machine, paste the final redirect URL or authorization code when prompted.";
+  "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요.";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/cloud-platform",
@@ -106,7 +106,7 @@ function isAbortError(error: unknown): boolean {
 
 function throwIfAntigravityCancelled(signal: AbortSignal): void {
   if (signal.aborted) {
-    throw new BridgeError("timeout", "Antigravity login was cancelled");
+    throw new BridgeError("timeout", "Antigravity 로그인이 시간 안에 끝나지 않았습니다. 다시 시도해 주세요.");
   }
 }
 
@@ -574,7 +574,7 @@ export async function refreshAntigravityCredential(
   signal: AbortSignal,
 ): Promise<OAuthCredential> {
   if (credential.kind !== "oauth" || credential.oauth.refresh === undefined) {
-    throw new BridgeError("authRequired", "Antigravity token refresh requires an OAuth credential with a refresh token");
+    throw new BridgeError("authRequired", "Antigravity 갱신에 필요한 로그인 정보가 없습니다. 다시 로그인해 주세요.");
   }
   const normalized: OAuthCredential = {
     ...credential,
@@ -884,11 +884,11 @@ export type AntigravityLoginDeps = {
 
 const defaultAntigravitySleep = (ms: number, signal?: AbortSignal): Promise<void> => {
   if (signal === undefined) return Bun.sleep(ms);
-  if (signal.aborted) return Promise.reject(new BridgeError("timeout", "Antigravity login was cancelled"));
+  if (signal.aborted) return Promise.reject(new BridgeError("timeout", "Antigravity 로그인이 시간 안에 끝나지 않았습니다. 다시 시도해 주세요."));
   return new Promise<void>((resolve, reject) => {
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(new BridgeError("timeout", "Antigravity login was cancelled"));
+      reject(new BridgeError("timeout", "Antigravity 로그인이 시간 안에 끝나지 않았습니다. 다시 시도해 주세요."));
     };
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort);
@@ -1029,7 +1029,7 @@ async function exchangeAntigravityToken(
   const refresh = typeof data["refresh_token"] === "string" ? data["refresh_token"] : "";
   if (refresh === "") {
     // Login message kept from the original port.
-    throw new BridgeError("authRequired", "No refresh token received. Please try again.");
+    throw new BridgeError("authRequired", "새 로그인 정보를 받지 못했습니다. 다시 시도해 주세요.");
   }
   const expiresIn = data["expires_in"];
   if (typeof expiresIn !== "number" || !Number.isFinite(expiresIn)) {
@@ -1171,12 +1171,12 @@ async function loginAntigravityBrowser(
 function remapAntigravityLoginError(error: unknown, signal: AbortSignal): unknown {
   if (error instanceof BridgeError) {
     if (error.kind === "timeout" && signal.aborted) {
-      throw new BridgeError("timeout", "Antigravity login was cancelled");
+      throw new BridgeError("timeout", "Antigravity 로그인이 시간 안에 끝나지 않았습니다. 다시 시도해 주세요.");
     }
     throw error;
   }
   if (isAbortError(error)) {
-    throw new BridgeError("timeout", "Antigravity login was cancelled");
+    throw new BridgeError("timeout", "Antigravity 로그인이 시간 안에 끝나지 않았습니다. 다시 시도해 주세요.");
   }
   throw error;
 }
@@ -1193,7 +1193,7 @@ export async function loginAntigravity(
     throw new BridgeError("invalidRequest", `provider "google-antigravity" does not offer login method "${method}"`);
   }
   if (signal.aborted) {
-    throw new BridgeError("timeout", "Antigravity login was cancelled");
+    throw new BridgeError("timeout", "Antigravity 로그인이 시간 안에 끝나지 않았습니다. 다시 시도해 주세요.");
   }
   try {
     return await loginAntigravityBrowser(events, signal, deps);

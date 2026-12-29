@@ -844,7 +844,7 @@ describe("googleAntigravityAuth — browser method (provisioning)", () => {
       }),
     );
     expect(error.kind).toBe("authRequired");
-    expect(error.message).toBe("No refresh token received. Please try again.");
+    expect(error.message).toBe("새 로그인 정보를 받지 못했습니다. 다시 시도해 주세요.");
   });
 
   test("maps an aborted login signal to a timeout BridgeError with a cancelled message", async () => {
@@ -862,7 +862,7 @@ describe("googleAntigravityAuth — browser method (provisioning)", () => {
 
     const error = await bridgeErrorFrom(() => loginPromise);
     expect(error.kind).toBe("timeout");
-    expect(error.message).toContain("cancel");
+    expect(error.message).toContain("로그인이 시간 안에 끝나지");
     expect(fetcher.calls.length).toBe(0);
   });
 });
@@ -1111,7 +1111,7 @@ describe("googleAntigravityAuth — manual paste fallback (OMP onManualCodeInput
     expect(pastes.pendingResponses()).toBe(0);
     const error = await bridgeErrorFrom(() => loginPromise);
     expect(error.kind).toBe("timeout");
-    expect(error.message).toContain("cancel");
+    expect(error.message).toContain("로그인이 시간 안에 끝나지");
     await expectLoopbackClosed(redirectUri);
   });
 });
