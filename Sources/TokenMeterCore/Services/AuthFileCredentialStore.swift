@@ -147,10 +147,14 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         var document: Document
         var noteBeforeDamage: DamagedLoginsNote?
         var damagedCopyInFirstBackup = false
+        var firstBackupExistedBeforeDamage = false
         do {
             document = try loadDocument()
         } catch let error as AuthFileCredentialStoreError where error.isDamaged {
             noteBeforeDamage = readDamagedLoginsNote()
+            firstBackupExistedBeforeDamage = FileManager.default.fileExists(
+                atPath: backupFileURL.path
+            )
             try backUpDamagedStore()
             damagedCopyInFirstBackup = damagedBytesAreInFirstBackup()
             document = Document(
@@ -177,7 +181,8 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
                 previous: previousNote,
                 storedRefs: storedRefs,
                 accountRef: accountRef,
-                damagedCopyInFirstBackup: damagedCopyInFirstBackup
+                damagedCopyInFirstBackup: damagedCopyInFirstBackup,
+                firstBackupExistedBefore: firstBackupExistedBeforeDamage
             )
         } else {
             syncDamagedLoginsNote(withStoredRefs: storedRefs, removing: accountRef)

@@ -128,4 +128,25 @@ final class DamagedLoginReasonTests: XCTestCase {
         XCTAssertNil(store.damagedLoginFile(for: first))
         XCTAssertNil(store.damagedLoginFile(for: second))
     }
+
+    func testARemovedFirstBackupDropsAnOldLossInsteadOfNamingANewCopy() throws {
+        let (store, directory) = makeStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let kept = "minimax-code:kept"
+        let lost = "synthetic:lost"
+
+        XCTAssertEqual(try store.save(secret: "invented-kept", for: kept), 1)
+        XCTAssertEqual(try store.save(secret: "invented-lost", for: lost), 1)
+        try Data("{first-damage".utf8).write(to: store.fileURL)
+        XCTAssertEqual(try store.save(secret: "invented-kept-again", for: kept), 1)
+        XCTAssertEqual(store.damagedLoginFile(for: lost), .backedUp)
+
+        try FileManager.default.removeItem(at: store.backupFileURL)
+        XCTAssertNil(store.damagedLoginFile(for: lost))
+
+        try Data("{second-damage".utf8).write(to: store.fileURL)
+        XCTAssertEqual(try store.save(secret: "invented-kept-third", for: kept), 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.backupFileURL.path))
+        XCTAssertNil(store.damagedLoginFile(for: lost))
+    }
 }

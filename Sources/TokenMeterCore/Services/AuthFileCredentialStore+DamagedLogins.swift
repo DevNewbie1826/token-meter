@@ -85,9 +85,12 @@ extension AuthFileCredentialStore {
         previous: DamagedLoginsNote,
         storedRefs: Set<String>,
         accountRef: String,
-        damagedCopyInFirstBackup: Bool
+        damagedCopyInFirstBackup: Bool,
+        firstBackupExistedBefore: Bool
     ) {
-        var lost = Set(previous.lostRefs)
+        // If the first backup was missing before this replacement, an older
+        // lost login's copy is gone; only bytes in the new first backup count.
+        var lost: Set<String> = firstBackupExistedBefore ? Set(previous.lostRefs) : []
         if damagedCopyInFirstBackup {
             lost.formUnion(Set(previous.storedRefs).subtracting(storedRefs))
         }
