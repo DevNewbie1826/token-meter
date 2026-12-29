@@ -19,6 +19,7 @@ const AUG_1_MS = Date.parse("2026-08-01T00:00:00.000Z");
 const SEP_1_MS = Date.parse("2026-09-01T00:00:00.000Z");
 
 const AUTH_USAGE_URL = "https://api2.cursor.sh/auth/usage";
+const CURSOR_PASTE_HINT = "Cursor 액세스 토큰이나 API 키를 붙여넣어 주세요.";
 const USAGE_SUMMARY_URL = "https://cursor.com/api/usage-summary";
 const REFRESH_URL = "https://api2.cursor.sh/auth/exchange_user_api_key";
 const LOGIN_URL = "https://cursor.com/loginDeepControl";
@@ -812,7 +813,10 @@ describe("cursorAuth — apiKey method", () => {
 
     expect(result.credential).toEqual({ kind: "bearer", secret: ACCESS_TOKEN });
     expect(result.accountLabel).toBeUndefined();
-    expect(collector.received().some((event) => event.type === "pasteHint")).toBe(true);
+    expect(collector.received().find((event) => event.type === "pasteHint")).toEqual({
+      type: "pasteHint",
+      detail: CURSOR_PASTE_HINT,
+    });
   });
 
   test("rejects a missing pasted key with invalidRequest before any upstream call", async () => {

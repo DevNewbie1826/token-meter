@@ -53,7 +53,7 @@ import type { ProviderDefinition } from "./definition";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
-import { callProviderHttp, failureText, statusError } from "../connectors/provider-http";
+import { callProviderHttp, failureText } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
@@ -114,14 +114,14 @@ function isXaiEndpoint(url: string, field: string, isHostAllowed: (host: string)
   try {
     parsed = new URL(url);
   } catch {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   if (parsed.protocol !== "https:") {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   const host = parsed.hostname.toLowerCase();
   if (host === "" || !isHostAllowed(host)) {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   return url;
 }

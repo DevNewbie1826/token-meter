@@ -394,8 +394,9 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
 
   test("lets the service judge a login past its named end, and refuses a rejected billing login", async () => {
     const nowMs = Date.now();
-    const past = await read(billingFetch(weeklyPayload()).fetch, oauthCredential({ expiresAtMs: nowMs - 1 }), nowMs);
-    expect(past.report.windows).toEqual((await read(billingFetch(weeklyPayload()).fetch)).report.windows);
+    const payload = weeklyPayload();
+    const past = await read(billingFetch(payload).fetch, oauthCredential({ expiresAtMs: nowMs - 1 }), nowMs);
+    expect(past.report.windows).toEqual((await read(billingFetch(payload).fetch)).report.windows);
 
     const calls: string[] = [];
     const refusing: Fetcher = async (url) => {
