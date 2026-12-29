@@ -81,8 +81,8 @@ enum ProviderLoginFieldPolicy {
     ///
     /// Every present input must be a non-empty string on the wire
     /// (`field "inputs.<k>" must be a non-empty string`), so blank values
-    /// are omitted. For Alibaba an omitted cookie prompts the duplex flow,
-    /// where an empty response is the explicit skip.
+    /// are omitted. For Alibaba an omitted cookie beside a given API key
+    /// skips quota reporting; only a login without an API key asks for it.
     static func loginInputs(from values: [ProviderLoginFieldKind: String]) -> LoginInputs {
         func trimmedNonEmpty(_ kind: ProviderLoginFieldKind) -> String? {
             guard let raw = values[kind] else { return nil }
@@ -129,6 +129,11 @@ extension ProviderCapability {
 
     func registrationMethod(for method: AuthMethod) -> ProviderRegistrationMethod? {
         registrationMethods.first { $0.authMethod == method }
+    }
+
+    /// The method used when a card asks to log an account in again.
+    var primaryRegistrationMethod: ProviderRegistrationMethod? {
+        registrationMethods.first
     }
 
     /// A credential is acceptable when its kind is declared by the

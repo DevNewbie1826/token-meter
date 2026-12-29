@@ -18,6 +18,8 @@ final class ManagementWindowPresenterTests: XCTestCase {
         init(_ desk: Desk) { self.desk = desk }
         func setActivationPolicy(_ policy: NSApplication.ActivationPolicy) -> Bool {
             desk.policy = policy
+            let name = policy == .regular ? "regular" : policy == .accessory ? "accessory" : "other"
+            desk.calls.append("policy:\(name)")
             return true
         }
         func unhideWithoutActivation() { desk.calls.append("unhide") }
@@ -58,7 +60,9 @@ final class ManagementWindowPresenterTests: XCTestCase {
     func testOpeningPutsTheWindowInFrontBeforeActivatingAndGivesItTheKeyboard() {
         presenter.show(model: makeModel())
 
-        XCTAssertEqual(desk.calls, ["unhide", "front", "activate", "front", "key"])
+        XCTAssertEqual(
+            desk.calls,
+            ["unhide", "front", "policy:regular", "activate", "front", "key"])
         XCTAssertEqual(desk.policy, .regular)
     }
 
@@ -85,14 +89,48 @@ final class ManagementWindowPresenterTests: XCTestCase {
         XCTAssertTrue(desk.calls.contains("front"))
     }
 
+    func testReturningToTheFrontWhileOpenRaisesAndFocusesTheSameWindow() {
+        let model = makeModel()
+        presenter.show(model: model)
+        desk.calls = []
+
+        let raised = presenter.returnToFront()
+
+        XCTAssertTrue(raised)
+        XCTAssertEqual(desk.windowsMade, 1)
+        XCTAssertEqual(
+            desk.calls,
+            ["unhide", "front", "policy:regular", "activate", "front", "key"])
+        XCTAssertEqual(desk.policy, .regular)
+    }
+
+    func testReturningToTheFrontWhenClosedReportsThatItDidNotRaise() {
+        let model = makeModel()
+        presenter.show(model: model)
+        close()
+        desk.calls = []
+
+        let raised = presenter.returnToFront()
+
+        XCTAssertFalse(raised)
+        XCTAssertEqual(desk.calls, [])
+        XCTAssertEqual(desk.policy, .accessory)
+    }
+
     func testClosingMakesItAnAccessoryAppAgainAndReopeningReusesTheWindow() {
         let model = makeModel()
         presenter.show(model: model)
+        desk.calls = []
 
         close()
+        XCTAssertEqual(desk.calls, ["policy:accessory"])
         XCTAssertEqual(desk.policy, .accessory)
 
+        desk.calls = []
         presenter.show(model: model)
+        XCTAssertEqual(
+            desk.calls,
+            ["unhide", "front", "policy:regular", "activate", "front", "key"])
         XCTAssertEqual(desk.policy, .regular)
         XCTAssertEqual(desk.windowsMade, 1)
     }
