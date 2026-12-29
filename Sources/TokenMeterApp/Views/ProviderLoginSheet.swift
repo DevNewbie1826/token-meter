@@ -14,18 +14,18 @@ struct ProviderLoginFieldView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary)
             editor
                 .accessibilityIdentifier("provider-field-\(providerID)-\(field.kind.rawValue)")
             if field.kind == .cookieHeader {
                 Text("DevTools → Network에서 api.json 요청의 Cookie 헤더 전체를 붙여넣으세요. 비워 두면 건너뜁니다.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
             if field.kind == .apiKey && field.isOptional {
                 Text("키는 선택 사항입니다. 비워 두면 로컬 무인증 연결을 사용합니다.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
         }
     }
@@ -101,7 +101,7 @@ struct ProviderLoginSheet: View {
                 .font(.title3.bold())
             Text(subtitle)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary)
 
             if isRunning {
                 progressSection
@@ -112,7 +112,7 @@ struct ProviderLoginSheet: View {
             if let error = model.authenticationErrors[provider.id] {
                 Label(model.errorText(error), systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.primary)
             }
 
             HStack {
@@ -179,14 +179,14 @@ struct ProviderLoginSheet: View {
                 }
                 Text(progress?.statusText ?? "인증을 준비하는 중…")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
 
             if let code = progress?.code {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("인증 코드")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary)
                     Text(code)
                         .font(.title2.monospaced().bold())
                         .textSelection(.enabled)
