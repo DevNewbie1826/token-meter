@@ -204,21 +204,24 @@ describe("githubCopilotConnector", () => {
     expect(response.report.windows).toEqual([
       {
         id: "copilot:premium",
-        label: "Premium Requests (monthly)",
+        label: "Premium Requests",
+        windowSeconds: 2_592_000,
         unit: "requests",
         used: 45,
         severity: "unknown",
       },
       {
         id: "copilot:model:GPT-5",
-        label: "Model GPT-5 (monthly)",
+        label: "GPT-5",
+        windowSeconds: 2_592_000,
         unit: "requests",
         used: 25,
         severity: "unknown",
       },
       {
         id: "copilot:model:Claude Sonnet 4.5",
-        label: "Model Claude Sonnet 4.5 (monthly)",
+        label: "Claude Sonnet 4.5",
+        windowSeconds: 2_592_000,
         unit: "requests",
         used: 20,
         severity: "unknown",
@@ -379,6 +382,7 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
       {
         id: "copilot:premium",
         label: "Premium Requests",
+        windowSeconds: 2_592_000,
         unit: "requests",
         resolvedFraction: 180 / 300,
         severity: "ok",
@@ -390,6 +394,7 @@ describe("githubCopilotConnector — oauth quota route (OMP /copilot_internal/us
       {
         id: "copilot:completions",
         label: "Completions",
+        windowSeconds: 2_592_000,
         unit: "requests",
         resolvedFraction: 500 / 2000,
         severity: "ok",

@@ -90,7 +90,8 @@ describe("umans upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "umans:requests",
-        label: "Requests (rolling 5h)",
+        label: "Requests",
+        windowSeconds: 18_000,
         unit: "requests",
         resolvedFraction: 0.24,
         severity: "ok",
@@ -118,6 +119,7 @@ describe("umans upstream answers after the switch", () => {
       {
         id: "umans:requests:soft",
         label: "Requests (soft cap)",
+        windowSeconds: 18_000,
         unit: "requests",
         resolvedFraction: 2.5,
         severity: "exhausted",
@@ -128,6 +130,7 @@ describe("umans upstream answers after the switch", () => {
       {
         id: "umans:requests:hard",
         label: "Requests (burst ceiling)",
+        windowSeconds: 18_000,
         unit: "requests",
         resolvedFraction: 2.5,
         severity: "exhausted",
@@ -158,7 +161,8 @@ describe("umans upstream answers after the switch", () => {
       expect(response.report.windows).toEqual([
         {
           id: "umans:requests",
-          label: "Requests (rolling 5h)",
+          label: "Requests",
+          windowSeconds: 18_000,
           unit: "requests",
           resolvedFraction: fraction,
           severity,

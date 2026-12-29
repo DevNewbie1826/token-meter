@@ -81,7 +81,8 @@ describe("provider registration", () => {
     expect(response.report.windows).toEqual([
       {
         id: "copilot:premium",
-        label: "Premium Requests (monthly)",
+        label: "Premium Requests",
+        windowSeconds: 2_592_000,
         unit: "requests",
         used: 45,
         severity: "unknown",

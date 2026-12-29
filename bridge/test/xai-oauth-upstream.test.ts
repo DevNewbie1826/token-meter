@@ -178,15 +178,15 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
 
     expect(response.report.windows).toEqual([
       {
-        id: "xai-oauth:credits:1w", label: "SuperGrok Weekly Credits", unit: "percent",
+        id: "xai-oauth:credits:1w", label: "SuperGrok Credits", windowSeconds: 604_800, unit: "percent",
         resolvedFraction: 0.18, severity: "ok", used: 18, limit: 100, remaining: 82, resetsAtMs: reset,
       },
       {
-        id: "xai-oauth:product:grokbuild:1w", label: "Grok Build (Weekly)", unit: "percent",
+        id: "xai-oauth:product:grokbuild:1w", label: "Grok Build", windowSeconds: 604_800, unit: "percent",
         resolvedFraction: 0.16, severity: "ok", used: 16, limit: 100, remaining: 84, resetsAtMs: reset,
       },
       {
-        id: "xai-oauth:product:api:1w", label: "API (Weekly)", unit: "percent",
+        id: "xai-oauth:product:api:1w", label: "API", windowSeconds: 604_800, unit: "percent",
         resolvedFraction: 0.02, severity: "ok", used: 2, limit: 100, remaining: 98, resetsAtMs: reset,
       },
     ]);
@@ -266,7 +266,7 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     const response = await read(fetch);
     expect(response.report.windows).toEqual([
       {
-        id: "xai-oauth:credits:1w", label: "SuperGrok Weekly Credits", unit: "percent",
+        id: "xai-oauth:credits:1w", label: "SuperGrok Credits", windowSeconds: 604_800, unit: "percent",
         resolvedFraction: 0, severity: "ok", used: 0, limit: 100, remaining: 100,
         resetsAtMs: Date.parse(currentPeriod.end),
       },
@@ -309,7 +309,8 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     expect(response.report.windows).toEqual([
       {
         id: "xai-oauth:included:1mo",
-        label: "SuperGrok Monthly Included",
+        label: "SuperGrok Included",
+        windowSeconds: 2_678_400,
         unit: "unknown",
         resolvedFraction: 10548 / 15000,
         severity: "ok",
@@ -340,7 +341,8 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     expect(overLimit.report.windows).toHaveLength(1);
     expect(overLimit.report.windows[0]).toMatchObject({
       id: "xai-oauth:included:1mo",
-      label: "SuperGrok Monthly Included",
+      label: "SuperGrok Included",
+      windowSeconds: 2_592_000,
       unit: "unknown",
       used: 9624,
       limit: 9516,
@@ -377,15 +379,15 @@ describe("xai-oauth upstream answer: weekly and monthly shapes", () => {
     expect(billingCalls(calls).map((call) => call.url)).toEqual([CREDITS_URL, MONTHLY_URL]);
     expect(response.report.windows).toEqual([
       {
-        id: "xai-oauth:credits:1w", label: "SuperGrok Weekly Credits", unit: "percent",
+        id: "xai-oauth:credits:1w", label: "SuperGrok Credits", windowSeconds: 604_800, unit: "percent",
         resolvedFraction: 0.02, severity: "ok", used: 2, limit: 100, remaining: 98, resetsAtMs: weeklyReset,
       },
       {
-        id: "xai-oauth:product:api:1w", label: "API (Weekly)", unit: "percent",
+        id: "xai-oauth:product:api:1w", label: "API", windowSeconds: 604_800, unit: "percent",
         resolvedFraction: 0.02, severity: "ok", used: 2, limit: 100, remaining: 98, resetsAtMs: weeklyReset,
       },
       {
-        id: "xai-oauth:included:1mo", label: "SuperGrok Monthly Included", unit: "unknown",
+        id: "xai-oauth:included:1mo", label: "SuperGrok Included", windowSeconds: 2_678_400, unit: "unknown",
         resolvedFraction: 10548 / 15000, severity: "ok", used: 10548, limit: 15000, remaining: 4452,
         resetsAtMs: Date.parse("2026-08-01T00:00:00+00:00"),
       },
