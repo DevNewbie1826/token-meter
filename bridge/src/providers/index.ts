@@ -17,7 +17,6 @@ import { cursorAuth, cursorConnector, providerDefinition as cursorDefinition } f
 import { githubCopilotAuth, githubCopilotConnector, providerDefinition as githubCopilotDefinition } from "./github-copilot";
 import { kimiCodeAuth, kimiCodeConnector, providerDefinition as kimiCodeDefinition } from "./kimi-code";
 import { minimaxCodeAuth, minimaxCodeConnector, providerDefinition as minimaxCodeDefinition } from "./minimax-code";
-import { nekosAuth, nekosConnector, providerDefinition as nekosDefinition } from "./nekos";
 import { openaiCodexAuth, openaiCodexConnector, providerDefinition as openaiCodexDefinition } from "./openai-codex";
 import { opencodeGoAuth, opencodeGoConnector, providerDefinition as opencodeGoDefinition } from "./opencode-go";
 import { syntheticAuth, syntheticConnector, providerDefinition as syntheticDefinition } from "./synthetic";
@@ -39,7 +38,6 @@ const PROVIDER_MODULES: readonly ProviderModule[] = [
   { definition: githubCopilotDefinition, connector: githubCopilotConnector, auth: githubCopilotAuth },
   { definition: kimiCodeDefinition, connector: kimiCodeConnector, auth: kimiCodeAuth },
   { definition: minimaxCodeDefinition, connector: minimaxCodeConnector, auth: minimaxCodeAuth },
-  { definition: nekosDefinition, connector: nekosConnector, auth: nekosAuth },
   { definition: openaiCodexDefinition, connector: openaiCodexConnector, auth: openaiCodexAuth },
   { definition: opencodeGoDefinition, connector: opencodeGoConnector, auth: opencodeGoAuth },
   { definition: syntheticDefinition, connector: syntheticConnector, auth: syntheticAuth },

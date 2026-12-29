@@ -1,4 +1,4 @@
-// Quota label propagation contracts (Nekos lane).
+// Quota label propagation contracts.
 //
 // The wire `usageWindow` object has always permitted an optional `label`
 // string, but the Swift decoder accepted and silently discarded it. These
