@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { once } from "node:events";
 import { anthropicAuth, anthropicConnector, fetchAnthropicUsage, loginAnthropic, refreshAnthropicCredential } from "../src/providers/anthropic";
 import { BridgeError } from "../src/protocol";
-import type { BridgeRequest, OAuthCredential, UsageWindow } from "../src/protocol";
+import type { BridgeCredential, BridgeRequest, OAuthCredential, UsageWindow } from "../src/protocol";
 import type { AuthEvent, AuthEvents, AuthPrompt } from "../src/dispatch";
 import { pkceChallengeFromVerifier } from "../src/auth/pkce";
+import { withRotationScope } from "../src/auth/refresh";
 import { buildUsageRequest, expectLoopbackClosed, expectNoModelFields, mockFetcher, waitForCount } from "./helpers";
 import type { Fetcher } from "../src/dispatch";
 
@@ -491,7 +492,13 @@ describe("anthropicConnector — typed error paths", () => {
 
 const ROTATED_ACCESS = "anthropic-access-rotated";
 const ROTATED_REFRESH = "anthropic-refresh-rotated";
+const ISSUED_REFRESH = "anthropic-refresh-issued";
 const REFRESH_BODY = { access_token: ROTATED_ACCESS, refresh_token: ROTATED_REFRESH, expires_in: 28800 };
+const HALF_ANSWER_BODIES = [
+  ["refresh token only", { refresh_token: ISSUED_REFRESH, expires_in: 28800 }],
+  ["empty access token", { access_token: "", refresh_token: ISSUED_REFRESH, expires_in: 28800 }],
+  ["non-string access token", { access_token: 42, refresh_token: ISSUED_REFRESH }],
+] as const;
 
 describe("anthropicConnector — OAuth rotation", () => {
   test("pre-rotates an expiring token before the upstream call and returns refreshedCredential", async () => {
@@ -552,6 +559,125 @@ describe("anthropicConnector — OAuth rotation", () => {
     });
     expect(response.report.windows).toEqual(EXPECTED_WINDOWS);
     expect(JSON.stringify(response)).not.toContain(REFRESH);
+  });
+
+  test.each(HALF_ANSWER_BODIES)(
+    "a 200 renewal with %s is upstreamError and keeps the issued refresh token",
+    async (_label, body) => {
+      const fetcher = mockFetcher({
+        [`POST ${TOKEN_URL}`]: { status: 200, body },
+        [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_BODY },
+      });
+      const credential = oauthCredential({
+        refresh: REFRESH,
+        refreshEndpoint: TOKEN_URL,
+        clientId: CLIENT_ID,
+        expiresAtMs: NOW_MS + 30_000,
+        identity: { accountId: "acct_9f3e2d1c", orgId: "org_1a2b3c" },
+      });
+      const notices: BridgeCredential[] = [];
+
+      const error = await bridgeErrorFrom(() =>
+        withRotationScope(
+          { deadlineAtMs: Date.now() + 30_000, onRotated: (rotated) => notices.push(rotated) },
+          () =>
+            anthropicConnector.fetchUsage({
+              request: anthropicUsageRequest({ credential }),
+              fetcher,
+              nowMs: NOW_MS,
+            }),
+        ),
+      );
+
+      const preserved: OAuthCredential = {
+        kind: "oauth",
+        secret: ACCESS,
+        oauth: {
+          access: ACCESS,
+          refresh: ISSUED_REFRESH,
+          expiresAtMs: NOW_MS + 30_000,
+          refreshEndpoint: TOKEN_URL,
+          clientId: CLIENT_ID,
+          identity: { accountId: "acct_9f3e2d1c", orgId: "org_1a2b3c" },
+        },
+      };
+      expect(error.kind).toBe("upstreamError");
+      expect(error.message).toContain("Anthropic token refresh");
+      expect(error.message).toContain("no usable access token");
+      expect(error.message).not.toContain(ACCESS);
+      expect(error.message).not.toContain(REFRESH);
+      expect(error.message).not.toContain(ISSUED_REFRESH);
+      expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`POST ${TOKEN_URL}`]);
+      expect(error.refreshedCredential).toEqual(preserved);
+      expect(notices).toEqual([preserved]);
+    },
+  );
+
+  test("a 200 renewal with a non-object JSON body is upstreamError without a rotation", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${TOKEN_URL}`]: { status: 200, body: [] },
+      [`GET ${USAGE_URL}`]: { status: 200, body: USAGE_BODY },
+    });
+    const credential = oauthCredential({
+      refresh: REFRESH,
+      refreshEndpoint: TOKEN_URL,
+      clientId: CLIENT_ID,
+      expiresAtMs: NOW_MS + 30_000,
+    });
+    const notices: BridgeCredential[] = [];
+
+    const error = await bridgeErrorFrom(() =>
+      withRotationScope(
+        { deadlineAtMs: Date.now() + 30_000, onRotated: (rotated) => notices.push(rotated) },
+        () =>
+          anthropicConnector.fetchUsage({
+            request: anthropicUsageRequest({ credential }),
+            fetcher,
+            nowMs: NOW_MS,
+          }),
+      ),
+    );
+
+    expect(error.kind).toBe("upstreamError");
+    expect(error.message).toContain("Anthropic token refresh");
+    expect(error.message).toContain("non-object body");
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([`POST ${TOKEN_URL}`]);
+    expect(error.refreshedCredential).toBeUndefined();
+    expect(notices).toEqual([]);
+  });
+
+  test("a half answer after a mid-flow 401 is upstreamError, keeps the issued refresh token, and does not retry usage", async () => {
+    let usageCalls = 0;
+    const fetcher = mockFetcher([
+      { when: (method, url) => method === "GET" && url === USAGE_URL && ++usageCalls === 1, respond: { status: 401, body: {} } },
+      { when: (method, url) => method === "GET" && url === USAGE_URL, respond: { status: 200, body: USAGE_BODY } },
+      { when: `POST ${TOKEN_URL}`, respond: { status: 200, body: { refresh_token: ISSUED_REFRESH, expires_in: 28800 } } },
+    ]);
+
+    const error = await bridgeErrorFrom(() =>
+      anthropicConnector.fetchUsage({
+        request: anthropicUsageRequest({ credential: freshRotatableCredential() }),
+        fetcher,
+        nowMs: NOW_MS,
+      }),
+    );
+
+    expect(error.kind).toBe("upstreamError");
+    expect(fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${USAGE_URL}`,
+      `POST ${TOKEN_URL}`,
+    ]);
+    expect(error.refreshedCredential).toEqual({
+      kind: "oauth",
+      secret: ACCESS,
+      oauth: {
+        access: ACCESS,
+        refresh: ISSUED_REFRESH,
+        expiresAtMs: NOW_MS + 3_600_000,
+        refreshEndpoint: TOKEN_URL,
+        clientId: CLIENT_ID,
+      },
+    });
   });
 
   test("skips rotation when the token is missing expiry but has no refresh material", async () => {
@@ -778,6 +904,29 @@ describe("refreshAnthropicCredential", () => {
         refreshEndpoint: TOKEN_URL,
         clientId: CLIENT_ID,
         identity: { accountId: "acct_9f3e2d1c", email: "dev@example.com", orgId: "org_1a2b3c" },
+      },
+    });
+  });
+
+  test("a 200 refresh without a usable access token is upstreamError and keeps the issued refresh token", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${TOKEN_URL}`]: { status: 200, body: { refresh_token: ISSUED_REFRESH, expires_in: 28800 } },
+    });
+
+    const error = await bridgeErrorFrom(() =>
+      refreshAnthropicCredential(freshRotatableCredential(), fetcher, new AbortController().signal),
+    );
+
+    expect(error.kind).toBe("upstreamError");
+    expect(error.refreshedCredential).toEqual({
+      kind: "oauth",
+      secret: ACCESS,
+      oauth: {
+        access: ACCESS,
+        refresh: ISSUED_REFRESH,
+        expiresAtMs: NOW_MS + 3_600_000,
+        refreshEndpoint: TOKEN_URL,
+        clientId: CLIENT_ID,
       },
     });
   });
