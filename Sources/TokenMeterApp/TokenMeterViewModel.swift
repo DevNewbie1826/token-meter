@@ -78,6 +78,7 @@ final class TokenMeterViewModel: ObservableObject {
     private var activeLogins: [String: ActiveLogin] = [:]
     private var openOperations = 0
     private(set) var isQuitting = false
+    @Published private(set) var isNetworkAvailable = true
 
     /// The single owner of due times, single-flight and backoff.
     private lazy var refreshCoordinator = RefreshCoordinator(
@@ -532,7 +533,10 @@ final class TokenMeterViewModel: ObservableObject {
                 monitorsNetwork: monitorsNetwork,
                 onTick: { [weak self] in self?.refreshDueProviders() },
                 onWake: { [weak self] in self?.refreshAfterEvent() },
-                onNetworkAvailable: { [weak self] in self?.refreshAfterEvent() }
+                onNetworkAvailable: { [weak self] in self?.refreshAfterEvent() },
+                onNetworkStatusChanged: { [weak self] available in
+                    self?.isNetworkAvailable = available
+                }
             )
         }
         refreshAutomation?.start()

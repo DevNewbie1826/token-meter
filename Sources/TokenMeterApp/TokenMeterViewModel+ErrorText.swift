@@ -27,6 +27,7 @@ extension TokenMeterViewModel {
     ) -> TextContext {
         TextContext(
             rateLimitUntilText: rateLimitUntilMs.map { clockText($0) },
+            networkAvailable: isNetworkAvailable,
             damagedLoginFile: nil
         )
     }
