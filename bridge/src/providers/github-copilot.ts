@@ -3,7 +3,7 @@
  *
  * Usage reader: unchanged upstream copy
  * `packages/ai/src/usage/github-copilot.ts` through `fetchUpstreamUsage`.
- * Login stays ours from OMP d720e81fb747132f0b6c6c0f44eafc887552ec7f:
+ * Login stays ours from the pinned OMP checkout:
  * official Copilot CLI OAuth app, form-encoded device/token requests, OAuth
  * headers and cadence. OAuth uses refresh ?? access directly, including former
  * OpenCode-app tokens; no expiry-triggered exchange or forced migration. Newly
@@ -465,7 +465,7 @@ async function pollDeviceToken(
 }
 
 /**
- * `normalizeDomain` from packages/catalog/src/wire/github-copilot.ts @ 8500092.
+ * `normalizeDomain` from packages/catalog/src/wire/github-copilot.ts.
  * Enterprise host is optional; blank input is github.com.
  */
 function resolveGitHubDomain(enterpriseHost: string | undefined): string {

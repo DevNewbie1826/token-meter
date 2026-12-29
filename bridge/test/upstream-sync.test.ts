@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
+import pin from "../upstream/pin.json";
 import {
   APPLY_HINT,
   SHIM_LINKS,
@@ -161,7 +162,7 @@ describe("sync-upstream --check", () => {
     const base = tempDir("tm-up-check-");
     const root = makeFullUpstream(base);
     const { target } = makeGitTarget(base);
-    applyUpstream({ tag: "v19.8.15", upstreamRoot: root, commit: "1".repeat(40), released: "2026-12-27", targetDir: target });
+    applyUpstream({ tag: pin.tag, upstreamRoot: root, commit: "1".repeat(40), released: pin.released, targetDir: target });
 
     writeFileSync(join(root, "packages/ai/src/usage/zai.ts"), `${readFileSync(join(root, "packages/ai/src/usage/zai.ts"), "utf8")}\n// edit\n`);
     writeFileSync(join(root, "packages/ai/src/usage/extra-kimi.ts"), "export const extra = 1;\n");
@@ -172,7 +173,7 @@ describe("sync-upstream --check", () => {
     writeFileSync(join(root, "packages/ai/test/zai-usage.test.ts"), `${readFileSync(join(root, "packages/ai/test/zai-usage.test.ts"), "utf8")}\n// answer edit\n`);
     rmSync(join(root, "packages/ai/src/usage/synthetic.ts"));
 
-    const result = checkAgainstRoot(target, root, "v19.8.15");
+    const result = checkAgainstRoot(target, root, pin.tag);
     const byId = (id: string) => result.providers.find(provider => provider.provider === id)!;
     expect(result.providers).toHaveLength(12);
     expect(byId("zai").quota.changed).toContain("packages/ai/src/usage/zai.ts");

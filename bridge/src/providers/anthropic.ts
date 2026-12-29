@@ -7,9 +7,9 @@
  * reset-credit, profile and fast-mode calls carry no limit and are not asked.
  *
  * Browser login and token refresh stay ours, hand-ported from the pinned
- * oh-my-pi checkout @ 8500092296621a6826b7136e840f8a59ea338958:
+ * oh-my-pi checkout:
  * - packages/ai/src/registry/oauth/anthropic.ts        (browser OAuth login + refresh)
- * Authentication fingerprints updated from d720e81fb747132f0b6c6c0f44eafc887552ec7f:
+ * Authentication fingerprints follow the pinned oh-my-pi catalog rules:
  * - packages/catalog/src/compat/rules/auth/anthropic.kdl (refresh header template)
  * - packages/ai/src/registry/engine/refresh.ts          (SDK template substitution)
  * - packages/ai/src/providers/claude-code-fingerprint.ts (CLI 2.1.257, SDK 0.112.1)

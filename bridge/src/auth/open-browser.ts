@@ -1,6 +1,6 @@
 /**
  * Best-effort default-browser opener, ported from the darwin branch of OMP
- * packages/coding-agent/src/utils/open.ts @ 8500092.
+ * packages/coding-agent/src/utils/open.ts.
  *
  * Kept from the OMP source: spawn `open <url>` with all stdio ignored, never
  * throw (the caller still has the URL as a copy fallback).

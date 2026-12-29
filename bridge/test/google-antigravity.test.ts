@@ -21,7 +21,7 @@ import { buildLoginRequest, buildUsageRequest, expectLoopbackClosed, expectNoMod
 
 const NOW_MS = 1787011200500; // 2026-08-18T00:00:00.500Z
 
-// Base64 verbatim from OMP packages/ai/src/registry/oauth/google-antigravity.ts @ 8500092,
+// Base64 verbatim from the pinned OMP packages/ai/src/registry/oauth/google-antigravity.ts,
 // matching the bridge src representation (bridge/src/providers/google-antigravity.ts).
 const CLIENT_ID = atob(
   "MTA3MTAwNjA2MDU5MS10bWhzc2luMmgyMWxjcmUyMzV2dG9sb2poNGc0MDNlcC5hcHBzLmdvb2dsZXVzZXJjb250ZW50" +

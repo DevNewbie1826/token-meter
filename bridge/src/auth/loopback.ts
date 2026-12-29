@@ -1,6 +1,6 @@
 /**
  * Loopback OAuth callback capture on 127.0.0.1, ported from OMP
- * packages/ai/src/registry/oauth/callback-server.ts @ 8500092.
+ * packages/ai/src/registry/oauth/callback-server.ts.
  *
  * Kept from the OMP flow:
  * - Bind the preferred port, fall back to a random free port on EADDRINUSE

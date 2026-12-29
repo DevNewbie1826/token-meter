@@ -1,8 +1,7 @@
 /**
  * Kimi Code provider module: device-flow login and token refresh stay ours
- * (hand-ported from the pinned oh-my-pi checkout @
- * 8500092296621a6826b7136e840f8a59ea338958, packages/ai/src/registry/oauth/
- * kimi.ts), while the quota reader is the unchanged upstream copy at
+ * (hand-ported from the pinned oh-my-pi checkout, packages/ai/src/registry/
+ * oauth/kimi.ts), while the quota reader is the unchanged upstream copy at
  * bridge/upstream/copies/packages/ai/src/usage/kimi.ts, called through the one
  * shared connection in src/connectors/upstream.ts.
  *
@@ -10,7 +9,7 @@
  * - Auth: RFC 8628 device flow against https://auth.kimi.com/api/oauth/
  *   device_authorization + /token with client id
  *   17e5f671-d194-4dfb-9706-5516cb48c098 (verbatim), form-urlencoded bodies,
- *   the KimiCLI/17.3.7 + X-Msh-* install headers (platform kimi_cli, version,
+ *   the pinned KimiCLI version + X-Msh-* install headers (platform kimi_cli, version,
  *   device name/model/os-version, install device id), the 15-min/5-s device
  *   flow defaults, and the 5-minute OAUTH_EXPIRY_SKEW_MS applied when minting
  *   absolute expiries. Account id is parsed from the access-token JWT
@@ -34,6 +33,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import pin from "../../upstream/pin.json" with { type: "json" };
 import { DeviceFlowCancelledError, DeviceFlowFailedError, runDeviceAuthorizationFlow } from "../auth/device";
 import type { FetchLike } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
@@ -54,10 +54,10 @@ import { kimiUsageProvider } from "#upstream/usage/kimi";
 const PROVIDER_ID = "kimi-code";
 const CONNECTOR_VERSION = "kimi-code-1";
 
-/** Fixed Kimi Code OAuth client id, verbatim from OMP registry/oauth/kimi.ts @ 8500092. */
+/** Fixed Kimi Code OAuth client id, verbatim from the pinned OMP registry/oauth/kimi.ts. */
 const CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098";
-/** OMP packages/ai/package.json version @ 8500092 (login/refresh KimiCLI UA + X-Msh-Version). */
-const KIMI_CLI_VERSION = "17.3.7";
+/** OMP packages/ai/package.json version at the pinned release (login/refresh KimiCLI UA + X-Msh-Version). */
+const KIMI_CLI_VERSION: string = pin.version;
 const DEVICE_AUTHORIZATION_URL = "https://auth.kimi.com/api/oauth/device_authorization";
 const TOKEN_URL = "https://auth.kimi.com/api/oauth/token";
 /** Allowed usage base URL (the projection appends "usages"). */

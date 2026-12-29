@@ -1,8 +1,6 @@
 /**
  * OpenAI Codex (ChatGPT subscription OAuth) provider: login and token renewal
- * stay ours, hand-ported from the pinned oh-my-pi checkout
- * @ 8500092296621a6826b7136e840f8a59ea338958 (with identity fallback from
- * d720e81fb747132f0b6c6c0f44eafc887552ec7f):
+ * stay ours, hand-ported from the pinned oh-my-pi checkout:
  *
  * - packages/ai/src/registry/oauth/openai-codex.ts  (client id, authorize
  *   and token endpoints, PKCE browser flow with the fixed loopback listener
@@ -13,8 +11,8 @@
  *   bind policy and callback-vs-manual-input race)
  * - packages/catalog/src/wire/codex.ts (originator "pi")
  *
- * Quota reading is the unchanged upstream copy at bridge/upstream/pin.json
- * (currently v19.8.15, user agent omp/19.8.15) through the shared
+ * Quota reading is the unchanged upstream copy pinned in
+ * bridge/upstream/pin.json through the shared
  * fetchUpstreamUsage connection:
  * - GET {base}/wham/usage is the only call whose limits the report depends on
  *   (limitCall limit "usage").

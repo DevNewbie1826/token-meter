@@ -1,6 +1,6 @@
 /**
  * PKCE (RFC 7636) code verifier/challenge generation, ported verbatim from OMP
- * packages/ai/src/registry/oauth/pkce.ts @ 8500092.
+ * packages/ai/src/registry/oauth/pkce.ts.
  *
  * Algorithm: verifier = base64url(96 random bytes); challenge =
  * base64url(SHA-256(verifier)) using the S256 method. The challenge half is
