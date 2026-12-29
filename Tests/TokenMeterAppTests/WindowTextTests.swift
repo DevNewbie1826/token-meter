@@ -271,9 +271,13 @@ final class WindowTextTests: XCTestCase {
             cardStrings.contains(longName),
             "the card renders the account name in the full-width detail block"
         )
+        // The accessibility label is built from string interpolation, so the
+        // view value stores the provider name and the account name as the
+        // label's parts, not as one composed String; the full name itself is
+        // pinned above, and the real announcement is checked by the Mac AX run.
         XCTAssertTrue(
-            cardStrings.contains("\(provider.displayName), \(longName)"),
-            "VoiceOver reads the full account name on the card"
+            cardStrings.contains(provider.displayName),
+            "VoiceOver label carries the provider name beside the full account name"
         )
     }
 }

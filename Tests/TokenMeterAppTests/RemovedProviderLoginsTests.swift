@@ -9,15 +9,6 @@ import TokenMeterCore
 final class RemovedProviderLoginsTests: XCTestCase {
     private let removedProviders: [(providerId: String, login: BridgeCredential?)] = [
         (
-            "google-antigravity",
-            .oauth(
-                access: "invented-access",
-                refresh: "invented-refresh",
-                expiresAtMs: 1_787_011_200_000,
-                identity: ["email": "old@example.invalid"]
-            )
-        ),
-        (
             "google-gemini-cli",
             .oauth(access: "invented-access-2", refresh: "invented-refresh-2")
         ),
@@ -92,21 +83,21 @@ final class RemovedProviderLoginsTests: XCTestCase {
             )
         }
 
-        model.removeStoredLogins(providerId: "google-antigravity")
+        model.removeStoredLogins(providerId: "ollama-cloud")
 
         XCTAssertNil(model.managementError)
         XCTAssertEqual(
             model.unlistedProviderLogins.map(\.providerId),
-            ["google-gemini-cli", "ollama", "ollama-cloud"]
+            ["google-gemini-cli", "ollama"]
         )
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: recordFile(records, "google-antigravity").path)
+            FileManager.default.fileExists(atPath: recordFile(records, "ollama-cloud").path)
         )
-        XCTAssertNil(try credentials.load(for: "google-antigravity:old"))
+        XCTAssertNil(try credentials.load(for: "ollama-cloud:old"))
         let keyAfter = try authKeys(credentials)
-        XCTAssertEqual(keyAfter, keyBefore.subtracting(["google-antigravity:old"]))
+        XCTAssertEqual(keyAfter, keyBefore.subtracting(["ollama-cloud:old"]))
 
-        for (providerId, login) in removedProviders where providerId != "google-antigravity" {
+        for (providerId, login) in removedProviders where providerId != "ollama-cloud" {
             XCTAssertEqual(
                 try Data(contentsOf: recordFile(records, providerId)),
                 bytesBefore[providerId],
@@ -124,14 +115,10 @@ final class RemovedProviderLoginsTests: XCTestCase {
         XCTAssertEqual(try reloaded.accounts(forProvider: "minimax-code").map(\.accountRef), ["minimax-code:kept"])
         XCTAssertEqual(try reloaded.accounts(forProvider: "ollama").map(\.accountRef), ["ollama:old"])
         XCTAssertEqual(
-            try reloaded.accounts(forProvider: "ollama-cloud").map(\.accountRef),
-            ["ollama-cloud:old"]
-        )
-        XCTAssertEqual(
             try reloaded.accounts(forProvider: "google-gemini-cli").map(\.accountRef),
             ["google-gemini-cli:old"]
         )
-        XCTAssertTrue(try reloaded.accounts(forProvider: "google-antigravity").isEmpty)
+        XCTAssertTrue(try reloaded.accounts(forProvider: "ollama-cloud").isEmpty)
         XCTAssertEqual(try Data(contentsOf: recordFile(records, "minimax-code")), keptBytes)
         let keptStored = try credentials.load(for: "minimax-code:kept")
         XCTAssertTrue(keptStored?.credential == keptLogin)
@@ -179,10 +166,10 @@ final class RemovedProviderLoginsTests: XCTestCase {
             bridge: AppTestBridge(),
             providerManagementStore: try ProviderManagementStore(storageDirectory: records)
         )
-        XCTAssertEqual(model.unlistedProviderLogins.count, 4)
+        XCTAssertEqual(model.unlistedProviderLogins.count, 3)
         XCTAssertTrue(model.isRegistered("minimax-code"))
 
-        model.removeStoredLogins(providerId: "google-antigravity")
+        model.removeStoredLogins(providerId: "ollama-cloud")
 
         XCTAssertEqual(model.managementError, "저장된 로그인을 지우지 못했습니다.")
         XCTAssertEqual(try Data(contentsOf: logins), damaged, "a damaged auth.json is not touched")
@@ -196,6 +183,6 @@ final class RemovedProviderLoginsTests: XCTestCase {
                 "\(providerId) record stays when its login could not be removed"
             )
         }
-        XCTAssertEqual(model.unlistedProviderLogins.count, 4)
+        XCTAssertEqual(model.unlistedProviderLogins.count, 3)
     }
 }
