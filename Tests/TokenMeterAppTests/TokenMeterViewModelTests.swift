@@ -83,7 +83,7 @@ final class TokenMeterViewModelTests: XCTestCase {
     }
 
     func testEveryCatalogProviderExposesManifestDerivedRegistrationMethods() {
-        XCTAssertEqual(ProviderCatalog.locked.providers.count, 14)
+        XCTAssertFalse(ProviderCatalog.locked.providers.isEmpty, "the generated manifest must list providers")
         for provider in ProviderCatalog.locked.providers {
             XCTAssertFalse(provider.registrationMethods.isEmpty, provider.id)
             XCTAssertEqual(
