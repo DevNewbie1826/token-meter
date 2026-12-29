@@ -153,15 +153,18 @@ private struct KimiLiveAcceptanceHostView: View {
 final class TokenMeterAppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var managementWindow = ManagementWindowPresenter()
     weak var model: TokenMeterViewModel?
+    private var isEndingQuit = false
 
     /// Quits only after every helper has ended and every token that has
     /// arrived is stored.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
+        if isEndingQuit { return .terminateLater }
         guard model.hasOpenOperations else {
             model.saveUnsavedLogins()
             return .terminateNow
         }
+        isEndingQuit = true
         // Ending the helpers can take seconds; the user must see at once that
         // the app is going.
         sender.windows.forEach { $0.orderOut(nil) }
