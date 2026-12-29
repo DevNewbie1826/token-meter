@@ -359,6 +359,76 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(store.storedProviderIDs(), ["anthropic"])
     }
 
+    func testUpsertReplacingKeepsTheReplacedAccountsPosition() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try ProviderManagementStore(storageDirectory: directory)
+        let accounts = ["a", "b", "c"].map {
+            AccountRecord(
+                providerId: "openai-codex", accountRef: $0,
+                displayName: $0.uppercased(), credentialRevision: 1
+            )
+        }
+        for account in accounts { try store.upsert(account: account) }
+
+        let replacement = AccountRecord(
+            providerId: "openai-codex", accountRef: "new-b", displayName: "B again",
+            credentialRevision: 1, unusedRefs: ["b"]
+        )
+        try store.upsert(account: replacement, replacing: "b")
+        XCTAssertEqual(
+            try store.accounts(forProvider: "openai-codex").map(\.accountRef),
+            ["a", "new-b", "c"],
+            "the replacement takes the replaced account's place"
+        )
+
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(
+            try reloaded.accounts(forProvider: "openai-codex"),
+            [accounts[0], replacement, accounts[2]]
+        )
+    }
+
+    func testUnusedRefsIsOptionalAndVersion100DecodingIgnoresIt() throws {
+        struct Version100Account: Decodable, Equatable {
+            let providerId: String
+            let accountRef: String
+            let displayName: String
+            let credentialRevision: Int
+        }
+        struct Version100Document: Decodable {
+            let accounts: [Version100Account]
+        }
+
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("openai-codex.json")
+
+        // A record written before this field existed decodes as nil.
+        let oldDocument = Data("""
+        {"accounts":[{"accountRef":"old","credentialRevision":1,"displayName":"Old","providerId":"openai-codex"}]}
+        """.utf8)
+        try oldDocument.write(to: file)
+        let oldStore = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(try oldStore.accounts(forProvider: "openai-codex").first?.unusedRefs, nil)
+
+        // A record with the field still decodes with the four 1.0.0 fields.
+        let account = AccountRecord(
+            providerId: "openai-codex", accountRef: "new", displayName: "New",
+            credentialRevision: 1, unusedRefs: ["old"]
+        )
+        try oldStore.upsert(account: account)
+        let data = try Data(contentsOf: file)
+        let decoded = try JSONDecoder().decode(Version100Document.self, from: data)
+        XCTAssertEqual(decoded.accounts.last, Version100Account(
+            providerId: "openai-codex", accountRef: "new",
+            displayName: "New", credentialRevision: 1
+        ))
+        let reloaded = try ProviderManagementStore(storageDirectory: directory)
+        XCTAssertEqual(try reloaded.accounts(forProvider: "openai-codex").last?.unusedRefs, ["old"])
+    }
+
     func testDamagedAccountFileDoesNotHideHealthyAccountsAndNamesTheFile() throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
