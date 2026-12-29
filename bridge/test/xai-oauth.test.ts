@@ -45,7 +45,8 @@ const WEEKLY_PAYLOAD = {
 const WEEKLY_WINDOWS: readonly UsageWindow[] = [
   {
     id: "xai-oauth:credits:1w",
-    label: "SuperGrok Weekly Credits",
+    label: "SuperGrok Credits",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 0.42,
     severity: "ok",
@@ -56,7 +57,8 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "xai-oauth:product:grokbuild:1w",
-    label: "Grok Build (Weekly)",
+    label: "Grok Build",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 0.1,
     severity: "ok",
@@ -67,7 +69,8 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "xai-oauth:product:api:1w",
-    label: "API (Weekly)",
+    label: "API",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 0,
     severity: "ok",
@@ -78,7 +81,8 @@ const WEEKLY_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "xai-oauth:product:deepsearch:1w",
-    label: "DeepSearch (Weekly)",
+    label: "DeepSearch",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 0.875,
     severity: "warning",
@@ -125,7 +129,8 @@ const MONTHLY_PAYLOAD = {
 const MONTHLY_WINDOWS: readonly UsageWindow[] = [
   {
     id: "xai-oauth:included:1mo",
-    label: "SuperGrok Monthly Included",
+    label: "SuperGrok Included",
+    windowSeconds: 2_678_400,
     // xAI does not label the unit (OMP keeps "unknown" here).
     unit: "unknown",
     resolvedFraction: 0.25,
@@ -452,7 +457,8 @@ describe("xaiOauthConnector", () => {
     expect(response.report.windows).toEqual([
       {
         id: "xai-oauth:credits:1w",
-        label: "SuperGrok Weekly Credits",
+        label: "SuperGrok Credits",
+        windowSeconds: 604_800,
         unit: "percent",
         resolvedFraction: 0,
         severity: "ok",

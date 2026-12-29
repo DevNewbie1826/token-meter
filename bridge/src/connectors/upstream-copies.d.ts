@@ -18,6 +18,9 @@ export type UpstreamLimit = {
   readonly id: string;
   readonly label: string;
   readonly window?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly durationMs?: number;
     readonly resetsAt?: number;
     /** Set when resetsAt is only a step of regeneration, not a full reset. */
     readonly resetLabel?: string;

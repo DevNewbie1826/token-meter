@@ -33,7 +33,7 @@ function assertWindows(scenario: Scenario, windows: readonly UsageWindow[]) {
     expect(windows[0]?.limit).toBeUndefined();
   } else if (scenario === "opencode-12") {
     expect(windows).toHaveLength(3);
-    expect(windows[0]).toMatchObject({ used: 12, resolvedFraction: 0.12, severity: "ok", label: "5 Hour limit (rate-limited)" });
+    expect(windows[0]).toMatchObject({ used: 12, resolvedFraction: 0.12, severity: "ok", label: "rate-limited", windowSeconds: 18_000 });
   }
   expect(new Set(windows.map(w => w.id)).size).toBe(windows.length);
 }

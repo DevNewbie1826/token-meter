@@ -106,7 +106,8 @@ const QUOTA_BODY = {
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "zai:tokens:5h",
-    label: "ZAI 5 Hours Token Quota",
+    label: "ZAI Token",
+    windowSeconds: 18_000,
     unit: "tokens",
     resolvedFraction: 0.25,
     severity: "ok",
@@ -117,7 +118,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "zai:tokens:1w",
-    label: "ZAI Weekly Token Quota",
+    label: "ZAI Token",
+    windowSeconds: 604_800,
     unit: "tokens",
     resolvedFraction: 0.2,
     severity: "ok",
@@ -128,7 +130,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "zai:tokens:1mo",
-    label: "ZAI Monthly Token Quota",
+    label: "ZAI Token",
+    windowSeconds: 2_592_000,
     unit: "tokens",
     resolvedFraction: 0.2,
     severity: "ok",
@@ -139,7 +142,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "zai:requests:5h",
-    label: "ZAI Request Quota",
+    label: "ZAI Request",
+    windowSeconds: 18_000,
     unit: "requests",
     resolvedFraction: 0.15,
     severity: "ok",
@@ -150,7 +154,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "zai:requests:1d",
-    label: "ZAI Request Quota",
+    label: "ZAI Request",
+    windowSeconds: 86_400,
     unit: "requests",
     resolvedFraction: 1,
     severity: "exhausted",
@@ -160,7 +165,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "zai:requests:1w",
-    label: "ZAI Request Quota",
+    label: "ZAI Request",
+    windowSeconds: 604_800,
     unit: "requests",
     resolvedFraction: 0.9,
     severity: "warning",
