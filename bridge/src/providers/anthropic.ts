@@ -106,7 +106,7 @@ const REFRESH_USER_AGENT = "anthropic-sdk-typescript/0.112.1 userOAuthProvider";
 const REFRESH_BETA = "oauth-2025-04-20";
 
 const BROWSER_PASTE_HINT =
-  "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소나 인증 코드를 붙여넣어 주세요.";
+  "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요.";
 
 // Shared small helpers (OMP pi-catalog toNumber).
 

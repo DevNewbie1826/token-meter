@@ -23,7 +23,7 @@ const TOKEN_URL = "https://api.anthropic.com/v1/oauth/token";
 const BOOTSTRAP_URL = "https://api.anthropic.com/api/claude_cli/bootstrap";
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
 const BROWSER_PASTE_HINT_KO =
-  "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소나 인증 코드를 붙여넣어 주세요.";
+  "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요.";
 
 const CLAUDE_BETA = "oauth-2025-04-20";
 const CLAUDE_USER_AGENT = "claude-cli/2.1.336 (external, cli)";
