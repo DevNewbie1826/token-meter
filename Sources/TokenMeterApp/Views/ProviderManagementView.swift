@@ -11,7 +11,7 @@ struct ProviderManagementView: View {
                 Text("프로바이더 관리")
                     .font(.title2.bold())
                 Text("카탈로그에 등록된 \(model.catalog.providers.count)개 프로바이더입니다. 모델 목록은 가져오지 않습니다.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
 
             List(model.catalog.providers, id: \.id) { provider in
@@ -21,7 +21,7 @@ struct ProviderManagementView: View {
                             .font(.body.weight(.medium))
                         Text(provider.id)
                             .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.primary)
                     }
 
                     Spacer()
@@ -29,9 +29,7 @@ struct ProviderManagementView: View {
                 }
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(
-                    "\(provider.displayName), 모델 목록 없음"
-                )
+                .accessibilityLabel(provider.managementRowAccessibilityLabel)
             }
 
             if !model.unlistedProviderLogins.isEmpty {
@@ -53,8 +51,13 @@ struct ProviderManagementView: View {
             }
 
             if let managementError = model.managementError {
-                Label(managementError, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                Label {
+                    Text(managementError)
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.red)
+                }
             }
         }
         .padding(20)
@@ -160,9 +163,10 @@ private struct ProviderManageSheet: View {
                 .font(.title3.bold())
             if let card = model.card(for: provider.id), accounts.count == 1 {
                 Text(card.accountName)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("등록된 자격 증명으로 사용량을 조회합니다.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
             if accounts.isEmpty {
                 Text("등록된 계정이 없습니다.")
@@ -174,6 +178,8 @@ private struct ProviderManageSheet: View {
                     }) ?? 0
                     if accounts.count > 1 {
                         Text(account.accountLabel)
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     HStack(spacing: 8) {
                         ForEach(model.registrationActions(for: provider.id)) { action in
@@ -210,7 +216,13 @@ private struct ProviderManageSheet: View {
                 }
             }
             if let managementError = model.managementError {
-                Label(managementError, systemImage: "exclamationmark.triangle.fill")
+                Label {
+                    Text(managementError)
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.red)
+                }
             }
             HStack {
                 Spacer()

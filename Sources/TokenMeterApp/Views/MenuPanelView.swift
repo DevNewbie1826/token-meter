@@ -57,7 +57,7 @@ struct MenuPanelView: View {
             Spacer()
             if let version {
                 Text(verbatim: version)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
                     .accessibilityLabel("버전 \(version)")
             }
         }
@@ -69,18 +69,8 @@ struct MenuPanelView: View {
     func providerCard(_ card: ProviderQuotaCard) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(card.provider.displayName)
-                        .font(.headline)
-                    Text(card.accountName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let lastSuccess = card.lastSuccessAtMs {
-                        Text(verbatim: "마지막 성공 \(model.clockText(lastSuccess))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(card.provider.displayName)
+                    .font(.headline)
                 Spacer()
                 Button {
                     Task {
@@ -93,6 +83,7 @@ struct MenuPanelView: View {
                     ) {
                         ProgressView()
                             .controlSize(.small)
+                            .accessibilityLabel("새로고침 중")
                     } else {
                         Label("수동 새로고침", systemImage: "arrow.clockwise")
                     }
@@ -104,6 +95,8 @@ struct MenuPanelView: View {
                 freshnessLabel(card)
             }
 
+            cardDetail(for: card)
+
             ForEach(card.rows, id: \.limitId) { row in
                 QuotaRowView(
                     row: row,
@@ -113,17 +106,27 @@ struct MenuPanelView: View {
 
             if card.skippedLimits > 0 {
                 let skipped = "읽지 못한 한도 \(card.skippedLimits)개"
-                Label(skipped, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                Label {
+                    Text(skipped)
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.orange)
+                }
+                .font(.caption)
             }
 
             if let error = card.error {
                 let errorMessage = model.errorText(error, rateLimitUntilMs: card.rateLimitUntilMs)
-                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .accessibilityLabel("오류. \(errorMessage)")
+                Label {
+                    Text(errorMessage)
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.orange)
+                }
+                .font(.caption)
+                .accessibilityLabel("오류. \(errorMessage)")
             }
 
             if card.error?.suspendsUntilCredentialChange == true {
@@ -164,21 +167,37 @@ struct MenuPanelView: View {
         case .fresh:
             // The limit that could not be read may be the one that is used up.
             let isComplete = card.skippedLimits == 0
-            Label("최신", systemImage: isComplete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(isComplete ? Color.green : Color.orange)
-                .font(.caption.weight(.semibold))
+            Label {
+                Text("최신").foregroundStyle(Color.primary)
+            } icon: {
+                Image(systemName: isComplete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(isComplete ? Color.green : Color.orange)
+            }
+            .font(.caption.weight(.semibold))
         case .stale:
-            Label("오래됨", systemImage: "arrow.clockwise.circle.fill")
-                .foregroundStyle(.orange)
-                .font(.caption.weight(.semibold))
+            Label {
+                Text("오래됨").foregroundStyle(Color.primary)
+            } icon: {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .foregroundStyle(Color.orange)
+            }
+            .font(.caption.weight(.semibold))
         case .expired:
-            Label("만료됨", systemImage: "xmark.circle.fill")
-                .foregroundStyle(.red)
-                .font(.caption.weight(.semibold))
+            Label {
+                Text("만료됨").foregroundStyle(Color.primary)
+            } icon: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(Color.red)
+            }
+            .font(.caption.weight(.semibold))
         case nil:
-            Label("알 수 없음", systemImage: "questionmark.circle")
-                .foregroundStyle(.secondary)
-                .font(.caption.weight(.semibold))
+            Label {
+                Text("알 수 없음").foregroundStyle(Color.primary)
+            } icon: {
+                Image(systemName: "questionmark.circle")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption.weight(.semibold))
         }
     }
 }
