@@ -157,16 +157,24 @@ public static func error(
     public enum Management {
         public static let removalFailed =
             "등록 정보와 자격 증명을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요."
+        public static let removalLoginDeleteFailed =
+            "계정은 제거했지만 저장된 로그인을 지우지 못했습니다. 저장 공간과 파일 권한을 확인해 주세요."
         public static let credentialSaveFailed =
             "로그인 정보를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
         public static let accountSaveFailed =
             "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
+        public static let accountUpdateSaveFailed =
+            "계정 정보를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요."
         public static let previousLoginDeleteFailed =
             "이전 로그인을 지우지 못했습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
         public static let credentialMetadataSaveFailed =
             "갱신된 로그인 정보를 저장하지 못했습니다. 프로바이더 관리에서 다시 등록해 주세요."
         public static let refreshedLoginSaveFailed =
             "갱신된 로그인을 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요."
+        public static let reloginAccountNotFound =
+            "다시 로그인할 계정을 찾지 못했습니다. 프로바이더 관리에서 계정을 다시 선택해 주세요."
+        public static let storedLoginDeleteFailed =
+            "저장된 로그인을 지우지 못했습니다. 잠시 후 다시 시도해 주세요."
         public static let reloginSubtitle =
             "이 계정 자리의 로그인을 새로 받습니다. 직접 입력한 이름은 그대로 쓰고, 입력하지 않으면 로그인한 계정의 이름을 따르며 순서는 그대로 남습니다."
 

@@ -257,7 +257,7 @@ final class TokenMeterViewModel: ObservableObject {
         }
         if let replacingAccountRef,
            accountEntry(providerId: provider.id, accountRef: replacingAccountRef) == nil {
-            managementError = "다시 로그인할 계정을 찾지 못했습니다."
+            managementError = UserFacingText.Management.reloginAccountNotFound
             return false
         }
 
@@ -478,9 +478,9 @@ final class TokenMeterViewModel: ObservableObject {
             }
         }
         if keptRecord {
-            managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
+            managementError = UserFacingText.Management.removalFailed
         } else if keptLogin {
-            managementError = "이전 로그인을 auth.json에서 지우지 못했습니다."
+            managementError = UserFacingText.Management.removalLoginDeleteFailed
         } else {
             managementError = nil
         }
@@ -492,9 +492,9 @@ final class TokenMeterViewModel: ObservableObject {
         case .removed:
             managementError = nil
         case .recordKept:
-            managementError = "등록 정보와 자격 증명을 삭제하지 못했습니다."
+            managementError = UserFacingText.Management.removalFailed
         case .loginKept:
-            managementError = "이전 로그인을 auth.json에서 지우지 못했습니다."
+            managementError = UserFacingText.Management.removalLoginDeleteFailed
         }
     }
 
@@ -992,7 +992,7 @@ final class TokenMeterViewModel: ObservableObject {
         do {
             try persistAccount(providerID: provider.id, account: account)
         } catch {
-            managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
+            managementError = UserFacingText.Management.accountSaveFailed
             return false
         }
         let savedRevision: Int
@@ -1004,11 +1004,11 @@ final class TokenMeterViewModel: ObservableObject {
                     providerId: provider.id,
                     accountRef: accountRef
                 )
-                managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+                managementError = UserFacingText.Management.credentialSaveFailed
             } catch {
                 // The record could not be taken back; keep it visible so the
                 // person can log in again or remove it.
-                managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+                managementError = UserFacingText.Management.credentialSaveFailed
                 appendAccount(account, provider: provider, error: .missingCredential)
             }
             return false
@@ -1018,7 +1018,7 @@ final class TokenMeterViewModel: ObservableObject {
             do {
                 try persistAccount(providerID: provider.id, account: account)
             } catch {
-                managementError = "갱신된 자격 증명 메타데이터를 저장하지 못했습니다."
+                managementError = UserFacingText.Management.credentialMetadataSaveFailed
             }
         }
         appendAccount(account, provider: provider, error: nil)
@@ -1049,7 +1049,7 @@ final class TokenMeterViewModel: ObservableObject {
                   $0.accountRef == replacingAccountRef
               })
         else {
-            managementError = "다시 로그인할 계정을 찾지 못했습니다."
+            managementError = UserFacingText.Management.reloginAccountNotFound
             return false
         }
         let existing = accounts[existingIndex]
@@ -1072,7 +1072,7 @@ final class TokenMeterViewModel: ObservableObject {
         do {
             try persistAccount(providerID: provider.id, account: markedExisting)
         } catch {
-            managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
+            managementError = UserFacingText.Management.accountSaveFailed
             return false
         }
         setAccount(markedExisting, providerId: provider.id)
@@ -1091,7 +1091,7 @@ final class TokenMeterViewModel: ObservableObject {
                 // The record keeps naming newRef; the start sweep clears it.
                 setAccount(markedExisting, providerId: provider.id)
             }
-            managementError = "auth.json에 자격 증명을 저장하지 못했습니다."
+            managementError = UserFacingText.Management.credentialSaveFailed
             return false
         }
 
@@ -1131,7 +1131,7 @@ final class TokenMeterViewModel: ObservableObject {
                 // Keep the memory in step with the record still naming newRef.
                 setAccount(markedExisting, providerId: provider.id)
             }
-            managementError = "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다."
+            managementError = UserFacingText.Management.accountSaveFailed
             return false
         }
 
@@ -1171,12 +1171,12 @@ final class TokenMeterViewModel: ObservableObject {
                 try persistAccount(providerID: provider.id, account: account)
             } catch {
                 if !deleteFailed {
-                    managementError = "계정 정보를 저장하지 못했습니다."
+                    managementError = UserFacingText.Management.accountUpdateSaveFailed
                 }
             }
         }
         if deleteFailed {
-            managementError = "이전 로그인을 auth.json에서 지우지 못했습니다."
+            managementError = UserFacingText.Management.previousLoginDeleteFailed
         }
         storedLoginNotice = StoredLoginNotice(providerId: provider.id, accountRef: newRef)
         await refreshCoordinator.remove(key: oldKey)
@@ -1213,7 +1213,7 @@ final class TokenMeterViewModel: ObservableObject {
             }
         } catch {
             restoreRemovedRecords(removedRecords, in: store)
-            managementError = "저장된 로그인을 지우지 못했습니다."
+            managementError = UserFacingText.Management.storedLoginDeleteFailed
             reloadUnlistedProviderLogins()
             return
         }
@@ -1232,7 +1232,7 @@ final class TokenMeterViewModel: ObservableObject {
             if !deletedAny {
                 restoreRemovedRecords(removedRecords, in: store)
             }
-            managementError = "저장된 로그인을 지우지 못했습니다."
+            managementError = UserFacingText.Management.storedLoginDeleteFailed
         } else {
             managementError = nil
         }
@@ -1351,12 +1351,12 @@ final class TokenMeterViewModel: ObservableObject {
             do {
                 try persistAccount(providerID: provider.id, account: updated)
             } catch {
-                managementError = "갱신된 자격 증명 메타데이터를 저장하지 못했습니다."
+                managementError = UserFacingText.Management.credentialMetadataSaveFailed
             }
             return nil
         } catch {
             unsavedCredentials[key] = refreshedCredential
-            managementError = "갱신된 로그인을 저장하지 못했습니다."
+            managementError = UserFacingText.Management.refreshedLoginSaveFailed
             return .dependency("Credential file refresh writeback failed")
         }
     }
@@ -1444,7 +1444,9 @@ final class TokenMeterViewModel: ObservableObject {
     private func restoreRegisteredAccounts(from store: ProviderManagementStore) {
         let loadErrors = store.loadErrors
         if !loadErrors.isEmpty {
-            managementError = "계정 정보 파일 \(loadErrors.count)개를 읽지 못했습니다."
+            managementError = UserFacingText.Management.unreadableAccountFiles(
+                count: loadErrors.count
+            )
         }
         sweepUnusedLogins(from: store)
         for provider in catalog.providers {

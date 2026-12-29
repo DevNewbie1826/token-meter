@@ -51,13 +51,7 @@ struct ProviderManagementView: View {
             }
 
             if let managementError = model.managementError {
-                Label {
-                    Text(managementError)
-                        .foregroundStyle(Color.primary)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.red)
-                }
+                ErrorRowView(message: managementError)
             }
         }
         .padding(20)
@@ -146,7 +140,7 @@ private enum ProviderSheet: Identifiable {
     }
 }
 
-private struct ProviderManageSheet: View {
+struct ProviderManageSheet: View {
     let provider: ProviderCapability
     @ObservedObject var model: TokenMeterViewModel
     let addAccount: (ProviderRegistrationMethod) -> Void
@@ -216,13 +210,7 @@ private struct ProviderManageSheet: View {
                 }
             }
             if let managementError = model.managementError {
-                Label {
-                    Text(managementError)
-                        .foregroundStyle(Color.primary)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.red)
-                }
+                ErrorRowView(message: managementError)
             }
             HStack {
                 Spacer()

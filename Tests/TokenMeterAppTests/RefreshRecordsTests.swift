@@ -323,7 +323,7 @@ final class RefreshRecordsTests: XCTestCase {
         XCTAssertEqual(reloaded.loadErrors.count, 1)
         let model = makeModel(credentials: credentials, metadata: reloaded)
 
-        XCTAssertEqual(model.managementError, "계정 정보 파일 1개를 읽지 못했습니다.")
+        XCTAssertEqual(model.managementError, UserFacingText.Management.unreadableAccountFiles(count: 1))
         XCTAssertEqual(model.cards.count, 6)
         XCTAssertTrue(model.isRegistered("anthropic"))
         XCTAssertFalse(model.isRegistered("cursor"))

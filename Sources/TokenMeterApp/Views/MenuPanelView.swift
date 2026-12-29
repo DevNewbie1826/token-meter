@@ -117,16 +117,7 @@ struct MenuPanelView: View {
             }
 
             if card.error != nil {
-                let errorMessage = model.errorText(for: card)
-                Label {
-                    Text(errorMessage)
-                        .foregroundStyle(Color.primary)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.orange)
-                }
-                .font(.caption)
-                .accessibilityLabel("오류. \(errorMessage)")
+                ErrorRowView(message: model.errorText(for: card))
             }
 
             if card.error?.suspendsUntilCredentialChange == true {

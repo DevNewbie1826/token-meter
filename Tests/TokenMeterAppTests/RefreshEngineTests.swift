@@ -312,7 +312,7 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertEqual(model.accountRef(for: "synthetic"), account)
         XCTAssertTrue(credentials.stored(for: account)?.credential == before)
         XCTAssertEqual(credentials.storedRefs, [account], "the new login is taken away again")
-        XCTAssertEqual(model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
+        XCTAssertEqual(model.managementError, UserFacingText.Management.accountSaveFailed)
     }
 
     func testNoLoginStaysWhenThereWasNoneAndTheRecordCannotBeWritten() async throws {
@@ -335,7 +335,7 @@ final class RefreshEngineTests: XCTestCase {
 
         XCTAssertEqual(credentials.storedRefs, [])
         XCTAssertEqual(
-            model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
+            model.managementError, UserFacingText.Management.accountSaveFailed)
 
         // Even when clean-up would fail, the record goes first: no login is
         // saved when the record cannot be written.
@@ -343,7 +343,7 @@ final class RefreshEngineTests: XCTestCase {
         await model.register(providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "b"))
         XCTAssertEqual(credentials.storedRefs, [])
         XCTAssertEqual(
-            model.managementError, "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다.")
+            model.managementError, UserFacingText.Management.accountSaveFailed)
         XCTAssertEqual(model.accountRef(for: "synthetic"), account)
     }
 
@@ -367,7 +367,7 @@ final class RefreshEngineTests: XCTestCase {
         XCTAssertTrue(model.cards.isEmpty)
         XCTAssertEqual(credentials.storedRefs, [])
         XCTAssertEqual(
-            model.managementError, "auth.json에 자격 증명을 저장하지 못했습니다.")
+            model.managementError, UserFacingText.Management.credentialSaveFailed)
         XCTAssertTrue(
             try ProviderManagementStore(storageDirectory: directory)
                 .accounts(forProvider: "synthetic").isEmpty,
@@ -421,7 +421,7 @@ final class RefreshEngineTests: XCTestCase {
         await model.refresh(providerId: "anthropic")
         XCTAssertEqual(model.card(for: "anthropic")?.error, .rateLimited(retryAfterMs: 17_000))
         XCTAssertEqual(model.card(for: "anthropic")?.rateLimitUntilMs, t0 + 17_000)
-        XCTAssertNotNil(model.managementError)
+        XCTAssertEqual(model.managementError, UserFacingText.Management.refreshedLoginSaveFailed)
 
         credentials.failsSaving = false
         bridge.usageHandler = { request in .report(engineReport(request)) }

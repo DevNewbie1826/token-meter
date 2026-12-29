@@ -129,16 +129,9 @@ struct ProviderLoginSheet: View {
             }
 
             if let error = model.authenticationErrors[provider.id] {
-                Label {
-                    Text(model.loginErrorText(error, method: method))
-                        .foregroundStyle(Color.primary)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.orange)
-                }
-                .font(.callout)
+                ErrorRowView(message: model.loginErrorText(error, method: method))
             } else if !isRunning, attemptedRun, let managementError = model.managementError {
-                Text(managementError)
+                ErrorRowView(message: managementError)
             }
 
             HStack {
