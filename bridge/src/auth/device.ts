@@ -1,8 +1,7 @@
 /**
  * RFC 8628 device authorization grant primitives, ported from OMP
  * packages/ai/src/registry/oauth/device-code.ts (the polling engine) and the
- * device-flow usage in xai-oauth.ts / kimi.ts (the HTTP request shape) @
- * 8500092.
+ * device-flow usage in xai-oauth.ts / kimi.ts (the HTTP request shape).
  *
  * Kept from the OMP sources:
  * - pollOAuthDeviceCodeFlow: poll/interval/deadline engine with a 1s minimum

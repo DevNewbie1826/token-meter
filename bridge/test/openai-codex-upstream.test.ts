@@ -5,6 +5,7 @@
  * and errors reach the app, not whether the service would still allow a use.
  */
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import pin from "../upstream/pin.json";
 import { lookupConnector } from "../src/dispatch";
 import "../src/providers/index";
 import type { Fetcher } from "../src/connectors/provider-http";
@@ -26,8 +27,8 @@ const ACCOUNT_ID = "acct-1";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const BASE_URL = "https://chatgpt.com/backend-api";
 const USAGE_URL = `${BASE_URL}/wham/usage`;
-/** Upstream USER_AGENT comes from the single pin (shim.ts -> pin.json v19.8.15). */
-const USER_AGENT = "omp/19.8.15";
+/** Upstream USER_AGENT comes from the single pin (shim.ts -> pin.json). */
+const USER_AGENT = `omp/${pin.version}`;
 
 const connector = lookupConnector("openai-codex");
 if (connector === undefined) {

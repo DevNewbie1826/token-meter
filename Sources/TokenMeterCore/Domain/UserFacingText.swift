@@ -1,10 +1,12 @@
-// User-facing Korean error text (piece P13).
+// User-facing Korean sentences (piece P13): typed errors, management
+// failures, and login progress guidance.
 //
 // Every typed error is turned into the app's own sentence: a reason followed
 // by one thing the person can do. The bridge's diagnostic message is never
 // read here, so raw English or a quoted secret cannot reach the screen.
 // Every switch is exhaustive: a new error kind or auth method must fail to
-// compile until its sentence exists.
+// compile until its sentence exists. Login waiting/paste details likewise
+// select an app-owned sentence and are never shown verbatim.
 import Foundation
 
 /// Where the sentence will be shown. The same error needs different words
@@ -168,6 +170,114 @@ public static func error(
 
         public static func unreadableAccountFiles(count: Int) -> String {
             "계정 정보 파일 \(count)개를 읽지 못했습니다. 읽지 못한 프로바이더를 다시 등록해 주세요."
+        }
+    }
+
+    // MARK: - Login progress guidance (B5)
+
+    /// Korean sentence for a login `waiting` event. The bridge detail only
+    /// selects the step; it is never shown verbatim.
+    public static func waitingText(
+        _ detail: String,
+        method: AuthMethod,
+        codeShown: Bool
+    ) -> String {
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("Enter code:")
+            || trimmed.hasPrefix("다음 코드를 입력해 주세요:") {
+            return "아래 코드를 입력해 주세요."
+        }
+        switch trimmed {
+        case "Validating API key...",
+             "Validating TheFarmer API key...",
+             "API 키를 확인하는 중…":
+            return "API 키를 확인하는 중…"
+        case "Waiting for browser authentication...",
+             "Waiting for browser authorization...",
+             "브라우저 로그인을 기다리는 중…",
+             "브라우저 승인을 기다리는 중…":
+            return "브라우저 로그인을 기다리는 중…"
+        case "Waiting for device authorization...",
+             "Waiting for xAI device authorization...",
+             "xAI 기기 인증을 기다리는 중…":
+            return "기기 인증을 기다리는 중…"
+        case "Initiating device authorization...",
+             "기기 인증을 시작하는 중…":
+            return "기기 인증을 시작하는 중…"
+        case "Exchanging authorization code for tokens...",
+             "인증 코드를 토큰으로 바꾸는 중…":
+            return "인증 코드를 토큰으로 바꾸는 중…"
+        case "Getting user info...":
+            return "계정 정보를 가져오는 중…"
+        case "Checking Cloud Code Assist account status...":
+            return "계정 상태를 확인하는 중…"
+        case "Provisioning the Antigravity free tier...":
+            return "무료 사용 등급을 준비하는 중…"
+        case "Refreshing Cloud Code Assist project...":
+            return "프로젝트 정보를 새로 불러오는 중…"
+        default:
+            switch method {
+            case .apiKey:
+                return "API 키를 확인하는 중…"
+            case .browser:
+                return "브라우저 로그인을 기다리는 중…"
+            case .device:
+                return codeShown ? "아래 코드를 입력해 주세요." : "기기 인증을 기다리는 중…"
+            }
+        }
+    }
+
+    /// Korean sentence for a login `pasteHint` event. Known bridge hints keep
+    /// their existing Korean wording; anything new gets a method-based
+    /// Korean sentence instead of the bridge detail.
+    public static func pasteHintText(
+        _ detail: String,
+        method: AuthMethod
+    ) -> String {
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요.":
+            return "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요."
+        case "브라우저에서 Z.ai 로그인을 마친 뒤 최종 zcode:// 주소를 state 값까지 포함해 붙여넣어 주세요. Token Meter는 시스템 URL 처리기를 등록하지 않습니다.":
+            return "브라우저에서 Z.ai 로그인을 마친 뒤 최종 zcode:// 주소를 state 값까지 포함해 붙여넣어 주세요. Token Meter는 시스템 URL 처리기를 등록하지 않습니다."
+        case "브라우저에서 OpenAI Codex 로그인을 마쳐 주세요. 승인 뒤에는 http://localhost:1455/auth/callback?code=... 주소로 이동하니, 그 주소 전체를 붙여넣어 주세요.":
+            return "브라우저에서 OpenAI Codex 로그인을 마쳐 주세요. 승인 뒤에는 http://localhost:1455/auth/callback?code=... 주소로 이동하니, 그 주소 전체를 붙여넣어 주세요."
+        case "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요.":
+            return "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요."
+        case "Umans 대시보드의 API Keys에서 API 키를 만들거나 복사해 입력해 주세요.":
+            return "Umans 대시보드의 API Keys에서 API 키를 만들거나 복사해 입력해 주세요."
+        case "Cursor 액세스 토큰이나 API 키를 붙여넣어 주세요.":
+            return "Cursor 액세스 토큰이나 API 키를 붙여넣어 주세요."
+        case "Token Plan을 구독한 뒤 MiniMax Token Plan API 키를 복사해 입력해 주세요.":
+            return "Token Plan을 구독한 뒤 MiniMax Token Plan API 키를 복사해 입력해 주세요."
+        case "로그인한 뒤 OpenCode Zen API 키를 복사해 입력해 주세요.":
+            return "로그인한 뒤 OpenCode Zen API 키를 복사해 입력해 주세요."
+        case "Copilot 권한이 있는 GitHub 개인 액세스 토큰을 입력해 주세요.":
+            return "Copilot 권한이 있는 GitHub 개인 액세스 토큰을 입력해 주세요."
+        case "대시보드(https://z.ai/manage-apikey/apikey-list)에서 API 키를 복사해 입력해 주세요.":
+            return "대시보드(https://z.ai/manage-apikey/apikey-list)에서 API 키를 복사해 입력해 주세요."
+        case "선택 사항(사용량 조회): 브라우저에서 Token Plan 페이지를 연 뒤 개발자 도구 → 네트워크에서 api.json 요청을 찾으세요. cs-data.qwencloud.com/data/api.json(중국은 bailian-cs.console.aliyun.com/data/api.json) 가운데 api 쿼리가 /tokenplan/personal/api/v2/usage로 끝나는 요청의 요청 헤더 → Cookie 값을 name=value; ... 전체 그대로 붙여넣으세요. 건너뛰려면 비워 두고 Enter를 누르세요.":
+            return "선택 사항(사용량 조회): 브라우저에서 Token Plan 페이지를 연 뒤 개발자 도구 → 네트워크에서 api.json 요청을 찾으세요. cs-data.qwencloud.com/data/api.json(중국은 bailian-cs.console.aliyun.com/data/api.json) 가운데 api 쿼리가 /tokenplan/personal/api/v2/usage로 끝나는 요청의 요청 헤더 → Cookie 값을 name=value; ... 전체 그대로 붙여넣으세요. 건너뛰려면 비워 두고 Enter를 누르세요."
+        default:
+            let lower = trimmed.lowercased()
+            if lower.contains("cookie") || trimmed.contains("쿠키") || trimmed.contains("api.json") {
+                return "브라우저 개발자 도구에서 요청의 Cookie 헤더 전체를 붙여넣어 주세요."
+            }
+            if lower.contains("final url")
+                || lower.contains("redirect url")
+                || lower.contains("callback url")
+                || trimmed.contains("최종 주소")
+                || trimmed.contains("주소 전체") {
+                return "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요."
+            }
+            switch method {
+            case .browser:
+                return "브라우저에서 로그인을 마쳐 주세요. 브라우저가 이 Mac에 연결되지 않으면 최종 주소 전체를 붙여넣어 주세요."
+            case .apiKey:
+                return "대시보드에서 API 키를 복사해 입력해 주세요."
+            case .device:
+                return "화면에 표시된 안내에 따라 입력해 주세요."
+            }
         }
     }
 

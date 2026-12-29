@@ -18,11 +18,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import pin from "../upstream/pin.json" with { type: "json" };
 import { LOCKED_PROVIDER_IDS, OMP_PROVIDER_IDS, REGISTRY_VERSION, listProviderCapabilities } from "../src/registry";
 import type { ProviderCapability } from "../src/registry";
 import { extractIdentifierArray, extractNamedImports, extractObjectPropertyString } from "./omp-source-reader";
 
-export const OMP_PINNED_SHA = "d720e81fb747132f0b6c6c0f44eafc887552ec7f";
+/** Pinned OMP checkout commit from the single upstream pin file. */
+export const OMP_PINNED_SHA: string = pin.commit;
 export const DISCOVERY_VERSION = "1.0.0";
 
 export const OMP_SYNC_ERROR_KINDS = [

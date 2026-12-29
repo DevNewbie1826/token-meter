@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import pin from "../upstream/pin.json";
 import { PROTOCOL_VERSION } from "../src/protocol";
 import {
   CONNECTOR_TRANSPORTS,
@@ -182,8 +183,8 @@ function assertSchema(value: unknown, schema: JsonSchema, root: JsonSchema, path
 }
 
 describe("OMP pinned source", () => {
-  test("pins the research-locked OMP commit when sync runs", () => {
-    expect(OMP_PINNED_SHA).toBe("d720e81fb747132f0b6c6c0f44eafc887552ec7f");
+  test("reads the pinned OMP commit from the single upstream pin when sync runs", () => {
+    expect(OMP_PINNED_SHA).toBe(pin.commit);
   });
 });
 

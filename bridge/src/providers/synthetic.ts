@@ -1,7 +1,7 @@
 /**
  * Synthetic provider. Login is ours: a dashboard API key validated against
  * GET /openai/v1/models (hand-ported from packages/ai/src/registry/
- * api-key-login.ts and api-key-validation.ts @ 8500092296621a6826b7136e840f8a59ea338958).
+ * api-key-login.ts and api-key-validation.ts).
  *
  * Usage is the unchanged upstream reader
  * packages/ai/src/usage/synthetic.ts at the pin in bridge/upstream/pin.json,

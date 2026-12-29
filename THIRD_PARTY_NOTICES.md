@@ -8,9 +8,9 @@ below.
 ## Unchanged copies from oh-my-pi
 
 The quota readers under `bridge/upstream/copies/packages/ai/src/usage/` and
-the files they import are byte-for-byte copies from oh-my-pi release v19.8.15
-(commit `104132af441ab8eeff2c08f724d4a9b84228667e`), pinned by SHA-256 in
-`bridge/upstream/pin.json`:
+the files they import are byte-for-byte copies from the oh-my-pi release
+recorded in `bridge/upstream/pin.json` (release tag, commit and SHA-256 of
+every copied file):
 
 - `bridge/upstream/copies/packages/ai/src/usage.ts`
 - `bridge/upstream/copies/packages/ai/src/usage/`: `alibaba-token-plan.ts`,

@@ -7,7 +7,7 @@
  * packages/ai/src/registry/oauth/xai-oauth.ts for billing URL/headers, JWT
  * subject and userinfo identity) through the shared connection in
  * ../connectors/upstream. Auth stays ours, hand-ported from OMP
- * registry/oauth/xai-oauth.ts @ 8500092 (reviewed at d720e81):
+ * registry/oauth/xai-oauth.ts (reviewed at the pinned release):
  * - GET https://auth.x.ai/.well-known/openid-configuration discovery with
  *   token_endpoint pinned to https on x.ai / *.x.ai.
  * - RFC 8628 device flow against https://auth.x.ai/oauth2/device/code with
@@ -65,7 +65,7 @@ const PROVIDER_ID = "xai-oauth";
 const CONNECTOR_VERSION = "xai-oauth-1";
 const ENDPOINT_LABEL = "xAI CLI billing";
 
-// Fixed xAI OAuth constants, verbatim from OMP registry/oauth/xai-oauth.ts @ 8500092.
+// Fixed xAI OAuth constants, verbatim from the pinned OMP registry/oauth/xai-oauth.ts.
 const XAI_OAUTH_ISSUER = "https://auth.x.ai";
 const XAI_OAUTH_DISCOVERY_URL = `${XAI_OAUTH_ISSUER}/.well-known/openid-configuration`;
 const XAI_OAUTH_DEVICE_CODE_URL = `${XAI_OAUTH_ISSUER}/oauth2/device/code`;

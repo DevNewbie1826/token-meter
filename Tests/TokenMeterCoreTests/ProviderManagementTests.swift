@@ -7,24 +7,28 @@ import XCTest
 @testable import TokenMeterCore
 
 final class ProviderManagementTests: XCTestCase {
-    private static let pinnedOMPSHA = "d720e81fb747132f0b6c6c0f44eafc887552ec7f"
+    private static let pinnedOMPSHA: String = {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let pinURL = root.appendingPathComponent("bridge/upstream/pin.json")
+        guard
+            let data = try? Data(contentsOf: pinURL),
+            let object = try? JSONSerialization.jsonObject(with: data),
+            let pin = object as? [String: Any],
+            let commit = pin["commit"] as? String
+        else {
+            fatalError("bridge/upstream/pin.json is missing commit")
+        }
+        return commit
+    }()
 
-    private static let lockedIDs = [
-        "alibaba-token-plan",
-        "anthropic",
-        "cursor",
-        "github-copilot",
-        "google-antigravity",
-        "kimi-code",
-        "minimax-code",
-        "openai-codex",
-        "opencode-go",
-        "synthetic",
-        "thefarmer",
-        "umans",
-        "xai-oauth",
-        "zai",
-    ]
+    private static func manifestProviderIDs() throws -> [String] {
+        let object = try jsonObject(from: Self.registryResourceData())
+        let providers = try XCTUnwrap(object["providers"] as? [[String: Any]])
+        return try providers.map { provider in
+            try XCTUnwrap(provider["id"] as? String)
+        }
+    }
 
     // MARK: - Registry 1.2.0 and locked provider set
 
@@ -74,21 +78,23 @@ final class ProviderManagementTests: XCTestCase {
         }
     }
 
-    func testLockedProviderIDsAreExactlyTheLockedEntries() {
+    func testLockedProviderIDsAreExactlyTheLockedEntries() throws {
         let ids = ProviderCatalog.lockedProviderIds
-        XCTAssertEqual(ids.count, Self.lockedIDs.count)
-        XCTAssertEqual(Set(ids).count, Self.lockedIDs.count, "provider ids must be unique")
+        let manifestIDs = try Self.manifestProviderIDs().sorted()
+        XCTAssertFalse(manifestIDs.isEmpty, "the generated manifest must list providers")
+        XCTAssertEqual(Set(ids).count, ids.count, "provider ids must be unique")
         XCTAssertEqual(ids, ids.sorted(), "provider ids must be stable and sorted")
-        XCTAssertEqual(ids, Self.lockedIDs)
+        XCTAssertEqual(ids, manifestIDs)
     }
 
     func testBundledRegistryResourceDecodesAsSchema120() throws {
         let decoded = try ProviderCatalog(decoding: Self.registryResourceData())
+        let manifestIDs = try Self.manifestProviderIDs()
 
         XCTAssertEqual(decoded.schemaVersion, "1.2.0")
         XCTAssertEqual(decoded.syncedFromSha, Self.pinnedOMPSHA)
-        XCTAssertEqual(decoded.providers.count, Self.lockedIDs.count)
-        XCTAssertEqual(decoded.providers.map(\.id), Self.lockedIDs)
+        XCTAssertEqual(decoded.providers.count, manifestIDs.count)
+        XCTAssertEqual(decoded.providers.map(\.id), manifestIDs)
         XCTAssertEqual(decoded, ProviderCatalog.locked)
         for provider in decoded.providers {
             XCTAssertFalse(provider.authMethods.isEmpty, "\(provider.id) must offer an auth method")
@@ -106,10 +112,11 @@ final class ProviderManagementTests: XCTestCase {
             "provider-capabilities.json must be packaged as a TokenMeterCore resource"
         )
         let decoded = try ProviderCatalog(decoding: Data(contentsOf: url))
+        let manifestIDs = try Self.manifestProviderIDs()
 
         XCTAssertEqual(decoded.schemaVersion, ProviderCatalog.registrySchemaVersion)
         XCTAssertEqual(decoded.syncedFromSha, Self.pinnedOMPSHA)
-        XCTAssertEqual(decoded.providers.map(\.id), Self.lockedIDs)
+        XCTAssertEqual(decoded.providers.map(\.id), manifestIDs)
         XCTAssertEqual(decoded, ProviderCatalog.locked, "the runtime catalog must decode the packaged resource")
     }
 
@@ -123,10 +130,11 @@ final class ProviderManagementTests: XCTestCase {
         XCTAssertEqual(authMethodsByID["zai"], [.apiKey, .browser])
     }
 
-    func testLockedCatalogCarriesDisplayNamesFromManifest() {
+    func testLockedCatalogCarriesDisplayNamesFromManifest() throws {
         let catalog = ProviderCatalog.locked
-        XCTAssertEqual(catalog.providers.count, Self.lockedIDs.count)
-        XCTAssertEqual(Set(catalog.providers.map(\.id)), Set(Self.lockedIDs))
+        let manifestIDs = try Self.manifestProviderIDs()
+        XCTAssertEqual(catalog.providers.count, manifestIDs.count)
+        XCTAssertEqual(Set(catalog.providers.map(\.id)), Set(manifestIDs))
         for provider in catalog.providers {
             XCTAssertFalse(provider.displayName.isEmpty)
         }
