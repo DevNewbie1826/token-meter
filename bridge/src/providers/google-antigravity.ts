@@ -84,6 +84,8 @@ const EXPIRY_SKEW_MS = 5 * 60 * 1000;
 const ROTATION_WINDOW_MS = 60_000;
 
 const FIVE_HOUR_MS = 5 * 60 * 60 * 1000;
+/** Clock-skew allowance before a reset distance counts as beyond the 5-hour window. */
+const FIVE_HOUR_RESET_TOLERANCE_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
@@ -255,11 +257,17 @@ function classifyWindow(id: string | undefined, label: string | undefined): Anti
   return undefined;
 }
 
-function inferWindowFromReset(resetAt: number | undefined, nowMs: number): AntigravityWindowDescriptor {
-  if (resetAt !== undefined && resetAt - nowMs > DAY_MS) {
-    return { id: "weekly", label: "Weekly", durationMs: WEEK_MS };
+function inferWindowFromReset(
+  resetAt: number | undefined,
+  nowMs: number,
+): AntigravityWindowDescriptor | undefined {
+  if (resetAt === undefined) {
+    return undefined;
   }
-  return { id: "daily", label: "Daily", durationMs: DAY_MS };
+  if (resetAt - nowMs <= FIVE_HOUR_MS + FIVE_HOUR_RESET_TOLERANCE_MS) {
+    return { id: "5h", label: "5h", durationMs: FIVE_HOUR_MS };
+  }
+  return { id: "weekly", label: "Weekly", durationMs: WEEK_MS };
 }
 
 /** OMP parseIsoTimestamp: ISO string -> epoch ms. */
@@ -303,7 +311,9 @@ function inferWindowDescriptors(
         latestReset !== undefined && entry.resetAt === latestReset
           ? { id: "weekly", label: "Weekly", durationMs: WEEK_MS }
           : inferWindowFromReset(entry.resetAt, nowMs);
-      descriptors.set(entry.info, descriptor);
+      if (descriptor !== undefined) {
+        descriptors.set(entry.info, descriptor);
+      }
     }
   }
 
@@ -486,7 +496,7 @@ function dedupeAntigravityLimits(modelInfos: readonly AntigravityModelInfo[], no
       const counterName = formatCounterName(quotaInfo);
       const counterKey = counterName?.toLowerCase() ?? "default";
       const windowId = window?.id ?? quotaInfo.windowId ?? "default";
-      // Capture before inferred daily descriptors erase the distinction between
+      // Capture before inferred descriptors erase the distinction between
       // bare autocomplete counters and explicitly identified independent windows.
       const bareFullRemaining = quotaInfo.remainingFraction === 1 && quotaInfo.resetTime === undefined &&
         quotaInfo.windowId === undefined && quotaInfo.windowLabel === undefined;
