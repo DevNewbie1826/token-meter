@@ -85,7 +85,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public static let documentSchemaVersion = "1.0.0"
 
     public let fileURL: URL
-    private let lock = NSLock()
+    let lock = NSLock()
 
     /// First backup path used before an unreadable auth.json is replaced by a
     /// save. It is never overwritten; later different damage goes to
@@ -112,12 +112,12 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         try? Self.prepareDirectory(at: self.fileURL.deletingLastPathComponent())
     }
 
-    private struct Document: Codable, Equatable {
+    struct Document: Codable, Equatable {
         let schemaVersion: String
         var credentials: [String: Envelope]
     }
 
-    private struct Envelope: Codable, Equatable {
+    struct Envelope: Codable, Equatable {
         let schemaVersion: String
         let credential: BridgeCredential
         let revision: Int
@@ -145,27 +145,43 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         // first copy; an unreadable file that cannot be backed up is never
         // overwritten.
         var document: Document
+        var noteBeforeDamage: DamagedLoginsNote?
+        var damagedCopyInFirstBackup = false
         do {
             document = try loadDocument()
         } catch let error as AuthFileCredentialStoreError where error.isDamaged {
+            noteBeforeDamage = readDamagedLoginsNote()
             try backUpDamagedStore()
+            damagedCopyInFirstBackup = damagedBytesAreInFirstBackup()
             document = Document(
                 schemaVersion: Self.documentSchemaVersion,
                 credentials: [:]
             )
         }
+        let revision: Int
         if credential == .none {
             document.credentials.removeValue(forKey: accountRef)
-            try persist(document)
-            return 0
+            revision = 0
+        } else {
+            revision = (document.credentials[accountRef]?.revision ?? 0) + 1
+            document.credentials[accountRef] = Envelope(
+                schemaVersion: Self.envelopeSchemaVersion,
+                credential: credential,
+                revision: revision
+            )
         }
-        let revision = (document.credentials[accountRef]?.revision ?? 0) + 1
-        document.credentials[accountRef] = Envelope(
-            schemaVersion: Self.envelopeSchemaVersion,
-            credential: credential,
-            revision: revision
-        )
         try persist(document)
+        let storedRefs = Set(document.credentials.keys)
+        if let previousNote = noteBeforeDamage {
+            updateDamagedLoginsNoteAfterReplacement(
+                previous: previousNote,
+                storedRefs: storedRefs,
+                accountRef: accountRef,
+                damagedCopyInFirstBackup: damagedCopyInFirstBackup
+            )
+        } else {
+            syncDamagedLoginsNote(withStoredRefs: storedRefs, removing: accountRef)
+        }
         return revision
     }
 
@@ -175,7 +191,9 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public func load(for accountRef: String) throws -> StoredCredential? {
         lock.lock()
         defer { lock.unlock() }
-        guard let envelope = try loadDocument().credentials[accountRef] else { return nil }
+        let document = try loadDocument()
+        syncDamagedLoginsNote(withStoredRefs: Set(document.credentials.keys))
+        guard let envelope = document.credentials[accountRef] else { return nil }
         return StoredCredential(
             credential: envelope.credential,
             revision: envelope.revision
@@ -188,8 +206,13 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var document = try loadDocument()
-        guard document.credentials.removeValue(forKey: accountRef) != nil else { return }
-        try persist(document)
+        if document.credentials.removeValue(forKey: accountRef) != nil {
+            try persist(document)
+        }
+        syncDamagedLoginsNote(
+            withStoredRefs: Set(document.credentials.keys),
+            removing: accountRef
+        )
     }
 
     // MARK: - Internals
