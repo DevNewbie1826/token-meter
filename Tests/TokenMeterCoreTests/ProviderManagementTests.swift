@@ -14,6 +14,7 @@ final class ProviderManagementTests: XCTestCase {
         "anthropic",
         "cursor",
         "github-copilot",
+        "google-antigravity",
         "kimi-code",
         "minimax-code",
         "openai-codex",
@@ -27,9 +28,17 @@ final class ProviderManagementTests: XCTestCase {
 
     // MARK: - Registry 1.2.0 and locked provider set
 
+    func testAntigravityDeclaresFiveHourDailyAndWeeklyWindows() throws {
+        let provider = try XCTUnwrap(ProviderCatalog.locked.providers.first { $0.id == "google-antigravity" })
+        XCTAssertEqual(provider.declaredWindows, [.fiveHour, .daily, .weekly])
+        XCTAssertEqual(provider.registrySupportTier, .excluded)
+        XCTAssertEqual(provider.pollingPolicy, .notPolled)
+        XCTAssertEqual(provider.authMethods, [.browser])
+    }
+
     func testLatestSourceMetadataPreservesIndependentMixedAmounts() throws {
         XCTAssertEqual(ProviderCatalog.ompPinnedSHA, Self.pinnedOMPSHA)
-        for id in ["anthropic", "cursor", "synthetic", "zai"] {
+        for id in ["anthropic", "cursor", "google-antigravity", "synthetic", "zai"] {
             let provider = try XCTUnwrap(ProviderCatalog.locked.providers.first { $0.id == id })
             XCTAssertEqual(provider.declaredUnit, .unknown, id)
             XCTAssertEqual(provider.pollingPolicy, .notPolled, id)

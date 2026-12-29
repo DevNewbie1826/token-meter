@@ -38,7 +38,7 @@ const LOCKED_OMP = [
   "zai",
 ] as const;
 
-const LOCKED_ALL = [...LOCKED_OMP, "thefarmer" as const].sort();
+const LOCKED_ALL = [...LOCKED_OMP, "google-antigravity", "thefarmer" as const].sort();
 
 const ALLOWED_CAPABILITY_KEYS = [
   "authMethods",
@@ -367,7 +367,8 @@ describe("separate pending discovery", () => {
   test("keeps arbitrary future discoveries separate, sorted and deterministic", () => {
     const future = { id: "future-ai", adapterSourcePath: "packages/ai/src/usage/future-ai.ts" };
     const withFuture = [...discovered, future, ...DISCOVERED_PENDING,
-      { id: "thefarmer", adapterSourcePath: "packages/ai/src/usage/thefarmer.ts" }];
+      { id: "thefarmer", adapterSourcePath: "packages/ai/src/usage/thefarmer.ts" },
+      { id: "google-antigravity", adapterSourcePath: "packages/ai/src/usage/google-antigravity.ts" }];
     const report = buildPendingDiscoveryReport({ ...input, discovered: withFuture });
     expect(report.pendingProviders.map(provider => provider.id)).toEqual(["cline-pass", "devin", "future-ai", "muse-code"]);
     expect(JSON.stringify(report)).toBe(JSON.stringify(buildPendingDiscoveryReport({ ...input, discovered: withFuture.reverse() })));

@@ -73,8 +73,11 @@ oh-my-pi source code pinned at commits
   the oh-my-pi helpers at the pinned release (not itself an upstream copy)
 
 `bridge/src/providers/thefarmer.ts` is app-owned and is not derived from
-oh-my-pi. The sync tooling under `bridge/scripts/` reads oh-my-pi source
-facts without importing or executing oh-my-pi code.
+oh-my-pi. `bridge/src/providers/google-antigravity.ts` is maintained in this
+repository as our own code: it was hand-ported from oh-my-pi at an older
+release, oh-my-pi no longer ships it, and it is neither an unchanged upstream
+copy nor synchronized from upstream. The sync tooling under `bridge/scripts/`
+reads oh-my-pi source facts without importing or executing oh-my-pi code.
 
 `bridge/scripts/sync-upstream.ts` copies the pinned release files and upstream
 test answers into `bridge/upstream/` and records their hashes in
