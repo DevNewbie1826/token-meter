@@ -1,5 +1,163 @@
-import { describe, expect, spyOn, test } from "bun:test";
-import { waitForCount } from "./helpers";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isRecord } from "../src/protocol-core";
+import { buildLoginRequest, buildUsageRequest, expectLoopbackClosed, waitForCount } from "./helpers";
+
+const bridge = join(import.meta.dir, "..");
+const cli = join(bridge, "src/cli.ts");
+const scratch = mkdtempSync(join(tmpdir(), "token-meter-helper-signals-"));
+const preload = join(scratch, "preload.ts");
+writeFileSync(preload, `import { appendFileSync } from "node:fs";
+const log = process.env["HELPER_SIGNALS_CALL_LOG"];
+globalThis.fetch = Object.assign(async (url, init) => {
+  const target = String(url instanceof Request ? url.url : url);
+  if (log !== undefined) appendFileSync(log, target + "\\n");
+  if (target.includes("/oauth/token")) return Response.json({ access_token: "invented-access-token", refresh_token: "invented-refresh-token", expires_in: 3600 });
+  process.stderr.write("unanswered\\n");
+  return await new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }));
+}, { preconnect: () => undefined });
+`);
+
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+type LineStream = {
+  nextLine(): Promise<string | undefined>;
+  close(): Promise<void>;
+};
+
+function lines(stream: ReadableStream<Uint8Array>): LineStream {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+  return {
+    async nextLine() {
+      while (!buffered.includes("\n")) {
+        const chunk = await reader.read();
+        if (chunk.value !== undefined) buffered += decoder.decode(chunk.value, { stream: true });
+        if (chunk.done) return buffered === "" ? undefined : buffered;
+      }
+      const newline = buffered.indexOf("\n");
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      return line;
+    },
+    close: () => reader.cancel(),
+  };
+}
+
+function spawnHelper(args: readonly string[], callLog: string) {
+  return Bun.spawn([process.execPath, "--preload", preload, cli, ...args], {
+    stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, HELPER_SIGNALS_CALL_LOG: callLog },
+  });
+}
+
+function callsIn(callLog: string): readonly string[] {
+  return readFileSync(callLog, "utf8").split("\n").filter(line => line !== "");
+}
+
+function loginLine(deadlineMs: number): string {
+  const now = Date.now();
+  return `${JSON.stringify(buildLoginRequest({ providerId: "anthropic", method: "browser", requestedAtMs: now, deadlineAtMs: now + deadlineMs, inputs: {} }))}\n`;
+}
+
+async function readLoginStart(stderr: LineStream): Promise<string> {
+  let redirectUri = "", promptSeen = false;
+  while (redirectUri === "" || !promptSeen) {
+    const line = await stderr.nextLine();
+    if (line === undefined) throw new Error("login helper stderr ended before openUrl and prompt");
+    if (!line.startsWith("{")) continue;
+    const event: unknown = JSON.parse(line);
+    if (!isRecord(event)) continue;
+    if (event["type"] === "openUrl" && typeof event["url"] === "string") redirectUri = new URL(event["url"]).searchParams.get("redirect_uri") ?? "";
+    if (event["type"] === "prompt") promptSeen = true;
+  }
+  return redirectUri;
+}
+
+describe("helper lifecycle on closed app pipes and ended login input", () => {
+  test("a usage helper ends with 141 when the app closes every pipe", async () => {
+    const callLog = join(scratch, `usage-${crypto.randomUUID()}.log`);
+    writeFileSync(callLog, "");
+    const now = Date.now();
+    const helper = spawnHelper(["usage", "--stdin"], callLog);
+    helper.stdin.write(`${JSON.stringify(buildUsageRequest({
+      providerId: "anthropic",
+      connectorId: "anthropic",
+      requestedAtMs: now,
+      deadlineAtMs: now + 6_500,
+      credential: {
+        kind: "oauth", secret: "test-access",
+        oauth: {
+          access: "test-access", refresh: "test-refresh", expiresAtMs: 1,
+          refreshEndpoint: "https://api.anthropic.com/v1/oauth/token", clientId: "test-client",
+          identity: { projectId: "test-project", accountId: "test-account" },
+        },
+      },
+    }))}\n`);
+    helper.stdin.end();
+    const stdout = lines(helper.stdout);
+    const stderr = lines(helper.stderr);
+
+    expect(await stderr.nextLine()).toBe("unanswered");
+    const notice: unknown = JSON.parse((await stdout.nextLine()) ?? "{}");
+    expect(notice).toMatchObject({ status: "rotated", refreshedCredential: { kind: "oauth", oauth: { refresh: "invented-refresh-token" } } });
+    const callsBeforeClose = callsIn(callLog);
+    expect(callsBeforeClose[0]).toBe("https://api.anthropic.com/v1/oauth/token");
+
+    const closedAt = performance.now();
+    await stdout.close();
+    await stderr.close();
+    const code = await helper.exited;
+    expect(performance.now() - closedAt).toBeLessThan(2_000);
+    expect(code).toBe(141);
+    expect(callsIn(callLog)).toEqual(callsBeforeClose);
+  });
+
+  test("a login whose stdin ends stops at once without calling the token endpoint", async () => {
+    const callLog = join(scratch, `login-stdin-${crypto.randomUUID()}.log`);
+    writeFileSync(callLog, "");
+    const helper = spawnHelper(["login", "--stdin"], callLog);
+    helper.stdin.write(loginLine(3_000));
+    const stdout = lines(helper.stdout);
+    const stderr = lines(helper.stderr);
+    const redirectUri = await readLoginStart(stderr);
+
+    const closedAt = performance.now();
+    helper.stdin.end();
+    const code = await helper.exited;
+    expect(performance.now() - closedAt).toBeLessThan(1_500);
+    const envelope: unknown = JSON.parse((await stdout.nextLine()) ?? "{}");
+    await stdout.close();
+    await stderr.close();
+
+    expect(code).toBe(1);
+    expect(envelope).toMatchObject({ status: "error", providerId: "anthropic", error: { kind: "transport", message: "login input ended before a prompt response was received" } });
+    expect(callsIn(callLog)).toEqual([]);
+    await expectLoopbackClosed(redirectUri);
+  });
+
+  test("a login helper ends with 141 when the app closes every pipe", async () => {
+    const callLog = join(scratch, `login-pipes-${crypto.randomUUID()}.log`);
+    writeFileSync(callLog, "");
+    const helper = spawnHelper(["login", "--stdin"], callLog);
+    helper.stdin.write(loginLine(3_000));
+    const stdout = lines(helper.stdout);
+    const stderr = lines(helper.stderr);
+    const redirectUri = await readLoginStart(stderr);
+
+    const closedAt = performance.now();
+    await stdout.close();
+    await stderr.close();
+    helper.stdin.end();
+    const code = await helper.exited;
+    expect(performance.now() - closedAt).toBeLessThan(1_500);
+    expect(code).toBe(141);
+    expect(callsIn(callLog)).toEqual([]);
+    await expectLoopbackClosed(redirectUri);
+  });
+});
 
 describe("waitForCount exact ready signals", () => {
   test("subscribes before the producer can synchronously publish readiness", async () => {
@@ -110,3 +268,4 @@ describe("waitForCount exact ready signals", () => {
     expect(removedAbort).toHaveBeenCalledTimes(1);
   });
 });
+
