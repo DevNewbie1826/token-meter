@@ -74,6 +74,7 @@ export const umansConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "Umans usage",
+      limitCall: (url) => ({ limit: url, answerFields: ["limits", "usage", "window", "plan"] }),
     });
   },
 };
@@ -102,7 +103,7 @@ export async function loginUmans(
   }
 
   // OMP createApiKeyLogin -> validateAnthropicCompatibleApiKey, exact request shape.
-  events.onEvent({ type: "waiting", detail: "Validating API key..." });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
   const validation = await callProviderHttp({
     call: {
       url: VALIDATION_URL,
@@ -124,7 +125,7 @@ export async function loginUmans(
   });
   const refusal = refusalKind(await validation.json());
   if (refusal !== undefined) {
-    throw new BridgeError(refusal, "Umans key validation was refused");
+    throw new BridgeError(refusal, "Umans 키 확인이 거부되었습니다.");
   }
 
   return { credential: { kind: "apiKey", secret } };

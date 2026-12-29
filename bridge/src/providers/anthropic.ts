@@ -69,8 +69,8 @@ import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
-import type { BridgeCredential, BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
-import { claudeUsageProvider, parseClaudeUsagePayload } from "#upstream/usage/claude";
+import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
+import { claudeUsageProvider } from "#upstream/usage/claude";
 import type { UpstreamCredential } from "#upstream/usage";
 
 // ---------------------------------------------------------------------------
@@ -262,15 +262,14 @@ export type AnthropicUsageInput = {
 };
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const ANSWER_FIELDS = [
+  "five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "limits", "extra_usage", "spend",
+  "account_id", "accountId", "user_id", "userId", "account", "user", "email", "user_email", "userEmail",
+] as const;
 
 /** Limits come from the plain usage answer; the reset, profile and fast-mode calls are not asked. */
 function limitCall(url: string): LimitCall | undefined {
-  return url === USAGE_URL ? { limit: "usage", problem: usageProblem } : undefined;
-}
-
-/** A good answer in which the reader finds no limit. */
-function usageProblem(answer: unknown): BridgeErrorKind | undefined {
-  return isRecord(answer) && parseClaudeUsagePayload(answer) === null ? "noData" : undefined;
+  return url === USAGE_URL ? { limit: "usage", answerFields: ANSWER_FIELDS } : undefined;
 }
 
 /** Identity labels the reader uses for metadata and reset-org lookup, never wire fields. */
@@ -519,7 +518,7 @@ export async function loginAnthropic(
     events.onEvent({ type: "openUrl", url: authorizeUrl });
     
     events.onEvent({ type: "pasteHint", detail: BROWSER_PASTE_HINT });
-    events.onEvent({ type: "waiting", detail: "Waiting for browser authentication..." });
+    events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…" });
 
     let callback: { code: string; state: string };
     try {
@@ -550,7 +549,7 @@ export async function loginAnthropic(
       throw error;
     }
     throwIfLoginCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "Exchanging authorization code for tokens..." });
+    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…" });
 
     const exchange = splitCodeFragment(callback.code, callback.state);
     const response = await callProviderHttp({

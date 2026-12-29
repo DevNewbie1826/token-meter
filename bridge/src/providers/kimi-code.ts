@@ -288,7 +288,7 @@ const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 const FIVE_HOUR_LIMIT_USED_UP =
   /^Usage limit reached for 5 hour\. Your limit will reset at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
 
-/** The code 1308 reset time carries no zone; Z.AI/Zhipu's documented wording means China Standard Time. */
+/** The code 1308 reset time carries no zone; the documents state the 1308 wording without a zone, and UTC+8 is a conclusion from oh-my-pi issues 11014/19408. */
 const RESET_TIME_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 function parseResetTime(day: string, time: string): number | undefined {
@@ -301,10 +301,11 @@ function parseResetTime(day: string, time: string): number | undefined {
 
 /**
  * Kimi refuses the usage request itself with 429 and code 1308 once the
- * five-hour limit is used up, and names the reset without a zone (UTC+8, as
- * Z.AI/Zhipu's code 1308 wording declares it). The upstream reader gives up on
- * every 429, so this one answer is handed to it in the form of its usual one:
- * the person sees a used-up limit and when it comes back.
+ * five-hour limit is used up, and names the reset without a zone. The
+ * documents state the 1308 wording without a zone; UTC+8 is a conclusion
+ * from oh-my-pi issues 11014/19408. The upstream reader gives up on every
+ * 429, so this one answer is handed to it in the form of its usual one: the
+ * person sees a used-up limit and when it comes back.
  */
 function withUsedUpLimit(fetcher: Fetcher): Fetcher {
   return async (url, init) => {
@@ -388,6 +389,7 @@ async function readKimiUsage(input: {
     sourceKind: "firstPartyApi",
     endpointLabel: ENDPOINT_LABEL,
     baseUrl: DEFAULT_BASE_URL,
+    limitCall: (url) => ({ limit: url, answerFields: ["usage", "totalQuota", "limits", "usages"] }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
   });

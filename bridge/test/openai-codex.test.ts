@@ -919,10 +919,10 @@ describe("openaiCodexAuth — browser login", () => {
       "waiting",
     ]);
     expect(collector.received()[1]).toEqual({ type: "pasteHint", detail: PASTE_HINT });
-    expect(collector.received()[2]).toEqual({ type: "waiting", detail: "Waiting for browser authentication..." });
+    expect(collector.received()[2]).toEqual({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…" });
     expect(collector.received()[3]).toEqual({
       type: "waiting",
-      detail: "Exchanging authorization code for tokens...",
+      detail: "인증 코드를 토큰으로 바꾸는 중…",
     });
 
     // Token exchange: form-urlencoded authorization_code grant with PKCE over
@@ -1285,12 +1285,12 @@ describe("openaiCodexAuth — device login", () => {
 
     // Events: progress, the device page URL + code, waits, exchange.
     expect(device.collector.received()).toEqual([
-      { type: "waiting", detail: "Initiating device authorization..." },
+      { type: "waiting", detail: "기기 인증을 시작하는 중…" },
       { type: "openUrl", url: `${DEVICE_AUTH_URL}?user_code=WDJB-MJHT` },
       { type: "code", code: "WDJB-MJHT", verificationUrl: DEVICE_AUTH_URL },
-      { type: "waiting", detail: "Enter code: WDJB-MJHT" },
-      { type: "waiting", detail: "Waiting for browser authorization..." },
-      { type: "waiting", detail: "Exchanging authorization code for tokens..." },
+      { type: "waiting", detail: "다음 코드를 입력해 주세요: WDJB-MJHT" },
+      { type: "waiting", detail: "브라우저 승인을 기다리는 중…" },
+      { type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…" },
     ]);
 
     expect(device.fetcher.calls.map((call) => `${call.method} ${call.url}`)).toEqual([

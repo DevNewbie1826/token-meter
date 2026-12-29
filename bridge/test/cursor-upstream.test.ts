@@ -207,15 +207,15 @@ function expectNoSecret(response: unknown, ...secrets: readonly string[]): void 
 
 describe("cursorConnector after the switch — legacy /auth/usage answers", () => {
   test.each([
-    ["null", null],
-    ["a string", "invalid"],
-    ["an array", []],
-    ["no recognized quota", { someOtherField: "hello", startOfMonth: "2026-07-01" }],
-    ["an empty object", {}],
-  ])("has nothing to show for %s", async (_name, payload) => {
+    ["null", null, "malformedPayload"],
+    ["a string", "invalid", "malformedPayload"],
+    ["an array", [], "malformedPayload"],
+    ["no recognized quota", { someOtherField: "hello", startOfMonth: "2026-07-01" }, "noData"],
+    ["an empty object", {}, "malformedPayload"],
+  ] as const)("%s gives %s", async (_name, payload, kind) => {
     const client = recorder({ [`GET ${AUTH_USAGE_URL}`]: jsonResponse(payload) });
     const error = await errorFrom(client.fetch, bearerCredential("invented-token"));
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe(kind);
   });
 
   test("emits an uncapped used-only gpt-4 bucket when maxRequestUsage is null", async () => {

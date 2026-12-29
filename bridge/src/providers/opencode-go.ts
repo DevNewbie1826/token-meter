@@ -131,7 +131,7 @@ export const opencodeGoConnector = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "OpenCode Go usage",
-      limitCall: () => ({ limit: "usage", problem: quotaProblem }),
+      limitCall: () => ({ limit: "usage", answerFields: ["usage"], problem: quotaProblem }),
     }).catch((error: unknown) => {
       // Some limits were good: the person reads why none is shown.
       if (!(error instanceof BridgeError) || error.kind !== "partialPayload") throw error;

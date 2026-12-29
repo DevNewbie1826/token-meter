@@ -40,6 +40,11 @@ export type LimitCall = {
   readonly insteadOf?: string;
   /** What is wrong in an answer with HTTP 200, such as a refused login or no plan. */
   readonly problem?: (answer: unknown) => BridgeErrorKind | undefined;
+  /**
+   * Top-level field names this answer has. A 200 answer object with none of
+   * them is malformedPayload; one with at least one and no limit is noData.
+   */
+  readonly answerFields: readonly string[];
 };
 
 export async function fetchUpstreamUsage(input: {
@@ -63,7 +68,7 @@ export async function fetchUpstreamUsage(input: {
    */
   readonly limitCall?: (url: string) => LimitCall | undefined;
 }): Promise<BridgeSuccessResponse> {
-  const { reader, request, endpointLabel, limitCall = (url: string): LimitCall => ({ limit: url }) } = input;
+  const { reader, request, endpointLabel, limitCall = (url: string): LimitCall => ({ limit: url, answerFields: [] }) } = input;
   if (request.providerId !== reader.id) {
     throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
   }
@@ -86,7 +91,8 @@ export async function fetchUpstreamUsage(input: {
   const ends: BridgeError[] = [];
   const mainFailed = Promise.withResolvers<null>();
   let mainAnswered = false;
-  let readable = false;
+  let known = false;
+  let answerObjects = 0;
   let decided: BridgeError | undefined;
   let late: BridgeError | undefined;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -152,9 +158,14 @@ export async function fetchUpstreamUsage(input: {
       return response;
     }
     if (call.ends === "always") mainAnswered = true;
-    readable ||= isRecord(answer);
     if (call.limit !== undefined) failures.delete(call.limit);
     if (call.insteadOf !== undefined) replaced.add(call.insteadOf);
+    if (!isRecord(answer)) {
+      fail(new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`));
+      return response;
+    }
+    answerObjects += 1;
+    if (call.answerFields.some((field) => Object.hasOwn(answer, field))) known = true;
     return response;
   };
 
@@ -187,7 +198,7 @@ export async function fetchUpstreamUsage(input: {
     if (late !== undefined) throw late;
     if (failure !== undefined) throw failure;
     // The service has answered well, and the reader found no limit in it.
-    if (report !== null || readable) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
+    if (known || (report !== null && answerObjects === 0)) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
     if (deadline.aborted) throw new BridgeError("timeout", `${endpointLabel} request timed out`);
     if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
     throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);
