@@ -555,7 +555,10 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         let result = try await restart { try Data("{not-json".utf8).write(to: $0) }
 
         XCTAssertEqual(result.after, result.before)
-        XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
+        XCTAssertEqual(
+            result.shownError,
+            "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
+        )
     }
 
     func testALoginFileWithoutReadPermissionKeepsTheAccountRecordAndIsShown() async throws {
@@ -565,7 +568,10 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         }
 
         XCTAssertEqual(result.after, result.before)
-        XCTAssertEqual(result.shownError, "로그인 파일을 못 읽었어요")
+        XCTAssertEqual(
+            result.shownError,
+            "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
+        )
     }
 
     func testAnAbsentLoginFileKeepsTheAccountRecordWaitingForLogin() async throws {
