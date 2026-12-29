@@ -161,8 +161,10 @@ final class QuotaLabelTests: XCTestCase {
         // When: inspect only the accessibility modifier, never visible Text.
         let accessibilityStrings = try renderedStrings(of: rows[0], accessibility: true)
         // Then
+        // The AX label is one joined String at runtime (VoiceOver reads it as
+        // one sentence), so match within the string, not as a whole element.
         XCTAssertTrue(
-            accessibilityStrings.contains("Daily overall"),
+            accessibilityStrings.contains { $0.contains("Daily overall") },
             "accessibility output must include the provided scope label"
         )
     }
@@ -228,8 +230,16 @@ final class QuotaLabelTests: XCTestCase {
             "name: \(accessibility.sorted())"
         )
         XCTAssertTrue(
+            accessibility.contains { $0.contains("42% 사용") },
+            "used share amount: \(accessibility.sorted())"
+        )
+        XCTAssertTrue(
             accessibility.contains { $0.contains("정상") },
             "state label: \(accessibility.sorted())"
+        )
+        XCTAssertTrue(
+            accessibility.contains { $0.contains("45분 후 리셋") },
+            "reset time: \(accessibility.sorted())"
         )
     }
 
@@ -239,13 +249,24 @@ final class QuotaLabelTests: XCTestCase {
         ])
         let row = try XCTUnwrap(rows.first)
         XCTAssertNil(row.fraction)
+        XCTAssertFalse(row.showsProgressBar, "no fraction must not render a progress bar")
+        let body = QuotaRowView(row: row).body
         let strings = try renderedStrings(of: row)
         XCTAssertTrue(strings.contains("opaque"), "name: \(strings.sorted())")
         XCTAssertTrue(strings.contains("3 tokens 사용"), "amount: \(strings.sorted())")
+        XCTAssertFalse(renderedParts(of: body, as: Circle.self).isEmpty, "state dot")
+        XCTAssertTrue(
+            renderedParts(of: body, as: Color.self).contains(.secondary),
+            "unknown state dot fill"
+        )
         let accessibility = try renderedStrings(of: row, accessibility: true)
         XCTAssertTrue(
             accessibility.contains { $0.contains("알 수 없음") },
             "state label: \(accessibility.sorted())"
+        )
+        XCTAssertFalse(
+            accessibility.contains { $0.contains("리셋 정보 없음") },
+            "absent reset info must stay unspoken: \(accessibility.sorted())"
         )
     }
 

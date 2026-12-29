@@ -22,6 +22,7 @@ struct QuotaRowView: View {
                     .accessibilityHidden(true)
                 Text(windowLabel)
                     .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Text(amountLabel)
                     .font(.subheadline.monospacedDigit())
@@ -48,13 +49,19 @@ struct QuotaRowView: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.primary)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            "\(windowLabel), \(amountLabel), \(severityLabel), \(resetLabel ?? "리셋 정보 없음")"
-        )
+        .accessibilityLabel(accessibilityText)
         .accessibilityIdentifier("quota-row-\(row.id)")
+    }
+
+    private var accessibilityText: String {
+        var parts = [windowLabel, amountLabel, severityLabel]
+        if let reset = resetLabel {
+            parts.append(reset)
+        }
+        return parts.joined(separator: ", ")
     }
 
     private var clampedFraction: Double {
