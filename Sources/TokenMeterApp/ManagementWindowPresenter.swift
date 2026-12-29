@@ -82,7 +82,7 @@ final class ManagementWindowPresenter: NSObject, NSWindowDelegate {
         if self.window == nil {
             self.window = window
             (window as? NSWindow)?.delegate = self
-            model.onBrowserLoginEnded = { [weak self] in self?.returnToFront() }
+            model.onBrowserLoginEnded = { [weak self] in _ = self?.returnToFront() }
         }
         if let area,
            let origin = Self.origin(for: window.frame, isOpen: isOpen, in: area) {
@@ -93,10 +93,11 @@ final class ManagementWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     /// Brings an open window back, for example after a login in the browser.
-    /// A window the user closed stays closed.
-    func returnToFront() {
-        guard isOpen, let window else { return }
+    /// A window the user closed stays closed and is not reported as raised.
+    func returnToFront() -> Bool {
+        guard isOpen, let window else { return false }
         raise(window)
+        return true
     }
 
     /// Activation finishes later than the request, and only an active app can

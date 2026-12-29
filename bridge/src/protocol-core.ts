@@ -84,6 +84,7 @@ export const BRIDGE_ERROR_KINDS = [
   "partialPayload",
   "upstreamError",
   "dependencyUnavailable",
+  "callbackPortInUse",
   "internalError",
 ] as const;
 export type BridgeErrorKind = (typeof BRIDGE_ERROR_KINDS)[number];

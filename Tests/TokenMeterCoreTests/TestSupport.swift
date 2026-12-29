@@ -480,7 +480,7 @@ func validTypedErrorPayloads() -> [(name: String, payload: String, code: String,
         "invalidRequest", "invalidProtocol", "invalidProvider", "invalidPolicy",
         "missingCredential", "authRequired", "permissionDenied", "rateLimited",
         "noData", "transport", "timeout", "malformedPayload", "partialPayload",
-        "upstreamError", "dependencyUnavailable", "internalError",
+        "upstreamError", "dependencyUnavailable", "callbackPortInUse", "internalError",
     ] {
         cases.append(("\(kind)-omitted-retry", "{\"kind\":\"\(kind)\",\"message\":\"failure\"}", kind, nil))
         cases.append(("\(kind)-whitespace-zero", "{\"kind\":\"\(kind)\",\"message\":\" \\t\\n\",\"retryAfterMs\":0}", kind, 0))
