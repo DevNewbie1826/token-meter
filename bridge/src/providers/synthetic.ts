@@ -133,6 +133,10 @@ export const syntheticConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "Synthetic quotas",
+      limitCall: (url) => ({
+        limit: url,
+        answerFields: ["planWeeklyLimit", "rollingFiveHourLimit", "weeklyTokenLimit"],
+      }),
     });
   },
 };

@@ -236,10 +236,14 @@ export type AnthropicUsageInput = {
 };
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const ANSWER_FIELDS = [
+  "five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "limits", "extra_usage", "spend",
+  "account_id", "accountId", "user_id", "userId", "account", "user", "email", "user_email", "userEmail",
+] as const;
 
 /** Limits come from the plain usage answer; the reset, profile and fast-mode calls are not asked. */
 function limitCall(url: string): LimitCall | undefined {
-  return url === USAGE_URL ? { limit: "usage" } : undefined;
+  return url === USAGE_URL ? { limit: "usage", answerFields: ANSWER_FIELDS } : undefined;
 }
 
 /** Identity labels the reader uses for metadata and reset-org lookup, never wire fields. */

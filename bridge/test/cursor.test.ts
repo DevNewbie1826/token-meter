@@ -926,7 +926,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     });
   }
   for (const [payload, kind] of [
-    [null, "malformedPayload"], [[], "malformedPayload"], ["", "malformedPayload"], [{}, "malformedPayload"], [{ requests: {} }, "malformedPayload"],
+    [null, "malformedPayload"], [[], "malformedPayload"], ["", "malformedPayload"], [{}, "malformedPayload"], [{ requests: {} }, "noData"],
     [{ requests: { used: null } }, "noData"], [{ requests: { used: "" } }, "noData"], [{ requests: { used: "NaN" } }, "noData"],
     [{ requests: { used: "Infinity" } }, "noData"], [{ requests: { used: -1 } }, "noData"],
     [{ requests: { used: 42, limit: 0 } }, "noData"], [{ requests: { used: 42, limit: -1 } }, "noData"],

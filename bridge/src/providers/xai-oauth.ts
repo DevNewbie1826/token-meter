@@ -373,8 +373,9 @@ function xaiLimitCall(url: string): LimitCall | undefined {
   }
   // A refusal at one billing address holds for both, as does its waiting time.
   const ends = [401, 403, 429];
-  if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends };
-  return { limit: "monthly", ends };
+  const answerFields = ["config"];
+  if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends, answerFields };
+  return { limit: "monthly", ends, answerFields };
 }
 
 /** Provider-local clock seam; the registered connector uses native deadlines. */

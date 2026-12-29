@@ -138,7 +138,7 @@ export const minimaxCodeConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "MiniMax Token Plan remains",
-      limitCall: () => ({ limit: "quota", problem: (answer) => {
+      limitCall: () => ({ limit: "quota", answerFields: ["base_resp", "model_remains"], problem: (answer) => {
         status = statusOf(answer);
         return quotaProblem(answer);
       } }),

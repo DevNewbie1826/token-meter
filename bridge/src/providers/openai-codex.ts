@@ -314,7 +314,10 @@ async function fetchCodexUpstreamUsage(input: {
     signal,
     credentialFields,
     ...(baseUrl !== undefined ? { baseUrl } : {}),
-    limitCall: (url) => (url.endsWith("/wham/usage") ? { limit: "usage" } : undefined),
+    limitCall: (url) => (url.endsWith("/wham/usage") ? {
+      limit: "usage",
+      answerFields: ["plan_type", "rate_limit", "additional_rate_limits", "rate_limit_reset_credits", "credits", "spend_control", "programs"],
+    } : undefined),
   });
   return { response, resetCredits: capture.resetCredits() };
 }

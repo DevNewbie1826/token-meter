@@ -161,11 +161,21 @@ export type CursorUsageInput = {
  * its own meter there, and the plan information says which of them count. GetMe
  * only names the account and is not asked. A rate limit of one holds for all.
  */
+const LEGACY_ANSWER_FIELDS = [
+  "startOfMonth", "billingCycleEnd", "endOfMonth", "resetsAt", "nextReset", "billingCycleStart", "startOfBillingCycle",
+  "requests", "planUsage", "coreRequests", "cacheRequests",
+] as const;
+const SUMMARY_ANSWER_FIELDS = [
+  "individualUsage", "membershipType", "startOfMonth", "billingCycleEnd", "endOfMonth", "resetsAt", "nextReset",
+  "billingCycleStart", "startOfBillingCycle",
+] as const;
 const LIMIT_CALLS: Readonly<Record<string, LimitCall>> = {
-  [AUTH_USAGE_URL]: { limit: "legacy", ends: "always" },
-  "https://cursor.com/api/usage-summary": { limit: "summary", ends: [429] },
-  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo": { ends: [429] },
-  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": { limit: "current-period", ends: [429] },
+  [AUTH_USAGE_URL]: { limit: "legacy", ends: "always", answerFields: LEGACY_ANSWER_FIELDS },
+  "https://cursor.com/api/usage-summary": { limit: "summary", ends: [429], answerFields: SUMMARY_ANSWER_FIELDS },
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo": { ends: [429], answerFields: ["planInfo"] },
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage": {
+    limit: "current-period", ends: [429], answerFields: ["planUsage", "enabled", "billingCycleEnd"],
+  },
 };
 
 /**

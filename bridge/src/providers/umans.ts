@@ -74,6 +74,7 @@ export const umansConnector: ConnectorModule = {
       connectorVersion: CONNECTOR_VERSION,
       sourceKind: "firstPartyApi",
       endpointLabel: "Umans usage",
+      limitCall: (url) => ({ limit: url, answerFields: ["limits", "usage", "window", "plan"] }),
     });
   },
 };

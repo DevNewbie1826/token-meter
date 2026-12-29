@@ -382,6 +382,7 @@ async function readKimiUsage(input: {
     sourceKind: "firstPartyApi",
     endpointLabel: ENDPOINT_LABEL,
     baseUrl: DEFAULT_BASE_URL,
+    limitCall: (url) => ({ limit: url, answerFields: ["usage", "totalQuota", "limits", "usages"] }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(accountId !== undefined && accountId !== "" ? { credentialFields: { accountId } } : {}),
   });

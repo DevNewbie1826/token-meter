@@ -3,7 +3,6 @@
  * protocol. A reader answers null for nearly every failure, so the reason is
  * taken from the HTTP calls it made.
  */
-import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveUsedFraction } from "#upstream/usage";
 import type { UpstreamCredential, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import type { Fetcher } from "../dispatch";
@@ -17,134 +16,6 @@ import type {
   UsageWindow,
 } from "../protocol";
 import { readAnswerText, retryAfterMsFrom, statusError } from "./provider-http";
-
-/** One answer object, and whether the reader asked for a field it has. */
-type AnswerWatch = { known: boolean };
-
-const readerFields = new WeakMap<Function, ReadonlySet<string>>();
-
-/**
- * Top-level fields the reader code reads from the parsed answer, including a
- * field a copy names only after a path that a limit-less answer never takes.
- * Taken from the function's own source: no list is kept by hand.
- */
-function fieldsReaderKnows(fetchUsage: Function): ReadonlySet<string> {
-  const cached = readerFields.get(fetchUsage);
-  if (cached !== undefined) return cached;
-  const fields = new Set<string>();
-  const source = Function.prototype.toString.call(fetchUsage);
-  const roots = new Set<string>();
-  const answerAssignment = /\b([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*[^;\n]*?await\s+[^;\n]*?\.json\(\)/g;
-  for (const match of source.matchAll(answerAssignment)) roots.add(match[1]!);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    const assign = /\b([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*([A-Za-z_$][\w$]*)\b/g;
-    for (const match of source.matchAll(assign)) {
-      if (roots.has(match[2]!) && !roots.has(match[1]!)) { roots.add(match[1]!); grew = true; }
-    }
-  }
-  if (roots.size > 0) {
-    const names = [...roots].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const access = new RegExp(`\\b(?:${names.join("|")})\\s*(?:\\?\\.|\\.)\\s*([A-Za-z_$][\\w$]*)`, "g");
-    for (const match of source.matchAll(access)) fields.add(match[1]!);
-    const indexed = new RegExp(`\\b(?:${names.join("|")})\\s*\\[\\s*["']([^"']+)["']\\s*\\]`, "g");
-    for (const match of source.matchAll(indexed)) fields.add(match[1]!);
-  }
-  readerFields.set(fetchUsage, fields);
-  return fields;
-}
-
-const answerTexts = new AsyncLocalStorage<Map<string, unknown>>();
-const nativeJsonParse = JSON.parse;
-let jsonParseHookCount = 0;
-
-/** Lets a reader's own JSON.parse(await response.text()) see the tracked answer for that body. */
-function holdJsonParseHook(): () => void {
-  if (jsonParseHookCount === 0) {
-    JSON.parse = function (text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown): unknown {
-      if (typeof text === "string" && reviver === undefined) {
-        const tracked = answerTexts.getStore()?.get(text);
-        if (tracked !== undefined) return tracked;
-      }
-      return reviver === undefined ? nativeJsonParse(text) : nativeJsonParse(text, reviver);
-    } as typeof JSON.parse;
-  }
-  jsonParseHookCount += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    jsonParseHookCount -= 1;
-    if (jsonParseHookCount === 0) JSON.parse = nativeJsonParse;
-  };
-}
-
-/**
- * Wraps one parsed answer so a field the reader asks for by name is recorded
- * when the answer has it. Walking every key (Object.keys, entries, spread,
- * JSON.stringify, for-in) does not make a key known.
- */
-function trackAnswer(answer: Record<string, unknown>, onKnown: () => void): Record<string, unknown> {
-  const proxies = new WeakMap<object, unknown>();
-  const wrap = (value: unknown): unknown => {
-    if (typeof value !== "object" || value === null) return value;
-    const seen = proxies.get(value);
-    if (seen !== undefined) return seen;
-    const array = Array.isArray(value);
-    let pending: string[] = [];
-    let scheduled = false;
-    const proxy = new Proxy(value, {
-      get(target, property) {
-        if (!array && typeof property === "string") {
-          if (pending.length > 0 && pending[0] === property) {
-            pending.shift();
-          } else if (property !== "toJSON" && property !== "then" && Object.hasOwn(target, property)) {
-            onKnown();
-          }
-        }
-        return wrap(Reflect.get(target, property, target));
-      },
-      ownKeys(target) {
-        const keys = Reflect.ownKeys(target);
-        if (!array) {
-          pending = keys.filter((key): key is string => typeof key === "string");
-          if (!scheduled) {
-            scheduled = true;
-            queueMicrotask(() => { scheduled = false; pending = []; });
-          }
-        }
-        return keys;
-      },
-      getOwnPropertyDescriptor(target, property) {
-        return Reflect.getOwnPropertyDescriptor(target, property);
-      },
-    });
-    proxies.set(value, proxy);
-    return proxy;
-  };
-  return wrap(answer) as Record<string, unknown>;
-}
-
-/** A matching Response whose json()/text() hand out the tracked answer. */
-function trackedResponse(response: Response, answer: unknown, text: string): Response {
-  const json = async (): Promise<unknown> => answer;
-  const readText = async (): Promise<string> => {
-    answerTexts.getStore()?.set(text, answer);
-    return text;
-  };
-  let wrapped: Response;
-  wrapped = new Proxy(response, {
-    get(target, property) {
-      if (property === "json") return json;
-      if (property === "text") return readText;
-      if (property === "clone") return () => wrapped;
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  return wrapped;
-}
 
 /** A call that limits depend on. */
 export type LimitCall = {
@@ -168,6 +39,11 @@ export type LimitCall = {
   readonly insteadOf?: string;
   /** What is wrong in an answer with HTTP 200, such as a refused login or no plan. */
   readonly problem?: (answer: unknown) => BridgeErrorKind | undefined;
+  /**
+   * Top-level field names this answer has. A 200 answer object with none of
+   * them is malformedPayload; one with at least one and no limit is noData.
+   */
+  readonly answerFields: readonly string[];
 };
 
 export async function fetchUpstreamUsage(input: {
@@ -191,7 +67,7 @@ export async function fetchUpstreamUsage(input: {
    */
   readonly limitCall?: (url: string) => LimitCall | undefined;
 }): Promise<BridgeSuccessResponse> {
-  const { reader, request, endpointLabel, limitCall = (url: string): LimitCall => ({ limit: url }) } = input;
+  const { reader, request, endpointLabel, limitCall = (url: string): LimitCall => ({ limit: url, answerFields: [] }) } = input;
   if (request.providerId !== reader.id) {
     throw new BridgeError("invalidProvider", `unsupported provider: ${request.providerId}`);
   }
@@ -215,8 +91,7 @@ export async function fetchUpstreamUsage(input: {
   const mainFailed = Promise.withResolvers<null>();
   let mainAnswered = false;
   let known = false;
-  const watches: AnswerWatch[] = [];
-  const readerKnownFields = fieldsReaderKnows(reader.fetchUsage);
+  let answerObjects = 0;
   let decided: BridgeError | undefined;
   let late: BridgeError | undefined;
   const fetch = async (target: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -258,10 +133,8 @@ export async function fetchUpstreamUsage(input: {
     // The reader drops the limits of an answer it cannot use without a word.
     const peek = response.clone();
     let answer: unknown;
-    let rawText = "";
     try {
-      rawText = await readAnswerText(peek.body, endpointLabel);
-      answer = JSON.parse(rawText);
+      answer = JSON.parse(await readAnswerText(peek.body, endpointLabel));
     } catch (error) {
       if (error instanceof BridgeError) {
         // Too large for us to read: the reader must not read it either.
@@ -290,42 +163,27 @@ export async function fetchUpstreamUsage(input: {
       fail(new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`));
       return response;
     }
-    const watch: AnswerWatch = { known: false };
-    watches.push(watch);
-    for (const field of readerKnownFields) {
-      if (Object.hasOwn(answer, field)) { watch.known = true; known = true; break; }
-    }
-    const tracked = trackAnswer(answer, () => {
-      if (watch.known) return;
-      watch.known = true;
-      known = true;
-    });
-    void response.body?.cancel().catch(() => undefined);
-    return trackedResponse(response, tracked, rawText);
+    answerObjects += 1;
+    if (call.answerFields.some((field) => Object.hasOwn(answer, field))) known = true;
+    return response;
   };
 
   // A reader throws only for a refused login or an answer it cannot read. Both
   // are named below, without its text: that may quote the server's answer.
-  const releaseJsonParse = holdJsonParseHook();
-  let report: Awaited<ReturnType<UpstreamReader["fetchUsage"]>> | null;
-  try {
-    const read = answerTexts.run(new Map(), () => reader
-      .fetchUsage(
-        {
-          provider: request.providerId,
-          credential: upstreamCredential(credential, input.credentialFields),
-          ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
-          signal,
-        },
-        // The app decides when to ask again. An aborted wait ends a reader's own
-        // second try, and the failure it has seen stays the reason.
-        { fetch, retryWait: () => Promise.reject(new DOMException("asked once per refresh", "AbortError")) },
-      )
-      .catch(() => null));
-    report = await Promise.race([read, mainFailed.promise]);
-  } finally {
-    releaseJsonParse();
-  }
+  const read = reader
+    .fetchUsage(
+      {
+        provider: request.providerId,
+        credential: upstreamCredential(credential, input.credentialFields),
+        ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
+        signal,
+      },
+      // The app decides when to ask again. An aborted wait ends a reader's own
+      // second try, and the failure it has seen stays the reason.
+      { fetch, retryWait: () => Promise.reject(new DOMException("asked once per refresh", "AbortError")) },
+    )
+    .catch(() => null);
+  const report = await Promise.race([read, mainFailed.promise]);
   over.abort();
 
   // Beside a rate limit of the main call another one may name a longer wait.
@@ -339,7 +197,7 @@ export async function fetchUpstreamUsage(input: {
     if (late !== undefined) throw late;
     if (failure !== undefined) throw failure;
     // The service has answered well, and the reader found no limit in it.
-    if (known || (report !== null && watches.length === 0)) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
+    if (known || (report !== null && answerObjects === 0)) throw new BridgeError("noData", `${endpointLabel} contained no usage limits`);
     if (deadline.aborted) throw new BridgeError("timeout", `${endpointLabel} request timed out`);
     if (calls === 0) throw new BridgeError("authRequired", `${endpointLabel} cannot use the stored login`);
     throw new BridgeError("malformedPayload", `${endpointLabel} returned an answer that cannot be read`);

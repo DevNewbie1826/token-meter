@@ -32,6 +32,10 @@ function read(options: {
   credentialFields?: { accountId?: string };
 } = {}) {
   const providerId = options.providerId ?? "synthetic";
+  const defaultLimitCall = (url: string): LimitCall => ({
+    limit: url,
+    answerFields: ["planWeeklyLimit", "rollingFiveHourLimit", "weeklyTokenLimit"],
+  });
   return fetchUpstreamUsage({
     reader: options.reader ?? syntheticUsageProvider,
     request: buildUsageRequest({
@@ -46,7 +50,7 @@ function read(options: {
     sourceKind: "firstPartyApi",
     endpointLabel: "Synthetic quotas",
     ...(options.signal === undefined ? {} : { signal: options.signal }),
-    ...(options.limitCall === undefined ? {} : { limitCall: options.limitCall }),
+    ...(options.limitCall === undefined ? { limitCall: defaultLimitCall } : { limitCall: options.limitCall }),
     ...(options.credentialFields === undefined ? {} : { credentialFields: options.credentialFields }),
     ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
   });
@@ -204,11 +208,15 @@ describe("upstream connection: why there is no report", () => {
     const minimax = (body: unknown) => failure(read({
       providerId: "minimax-code",
       reader: minimaxCodeUsageProvider,
-      limitCall: () => ({ limit: "quota", problem: (answer) => {
-        if (!isRecord(answer) || !isRecord(answer["base_resp"])) return undefined;
-        if (answer["base_resp"]["status_code"] === 1004) return "authRequired";
-        return undefined;
-      } }),
+      limitCall: () => ({
+        limit: "quota",
+        answerFields: ["base_resp", "model_remains"],
+        problem: (answer) => {
+          if (!isRecord(answer) || !isRecord(answer["base_resp"])) return undefined;
+          if (answer["base_resp"]["status_code"] === 1004) return "authRequired";
+          return undefined;
+        },
+      }),
       fetcher: async () => Response.json(body),
     }));
     const refused = await minimax({ base_resp: { status_code: 1004, status_msg: "private server text" } });
@@ -244,9 +252,12 @@ describe("upstream connection: why there is no report", () => {
         cookie: "session_id=invented",
         baseUrl: `https://token-plan.${cn ? "cn-beijing" : "ap-southeast-1"}.maas.aliyuncs.com/compatible-mode/v1`,
       }) },
-      limitCall: (url) => url.includes("/data/api.json")
-        ? { limit: "quota", problem: (answer) => isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined }
-        : { limit: "quota" },
+      limitCall: (url) => {
+        const answerFields = ["data", "successResponse", "code"];
+        return url.includes("/data/api.json")
+          ? { limit: "quota", answerFields, problem: (answer) => isRecord(answer) && answer["code"] === "ConsoleNeedLogin" ? "authRequired" : undefined }
+          : { limit: "quota", answerFields };
+      },
       fetcher: async (url) => url.includes("/data/api.json") ? Response.json(gateway) : session,
     });
     const json = () => Response.json({ data: { secToken: "invented" } });
@@ -278,7 +289,7 @@ describe("upstream connection: why there is no report", () => {
     expect((await failure(read({ fetcher: async () => new Response("<html>") }))).kind).toBe("malformedPayload");
   });
 
-  test("walking every key does not make a foreign field known", async () => {
+  test("an answer with only unlisted fields is malformedPayload and keeps its plain JSON values", async () => {
     const foreign = { unrelated: 1, other: { x: 2 }, list: [{ y: "same" }] };
     let seen: unknown;
     const reader: UpstreamReader = {
@@ -303,7 +314,11 @@ describe("upstream connection: why there is no report", () => {
         return null;
       },
     };
-    const error = await failure(read({ reader, fetcher: async () => Response.json(foreign) }));
+    const error = await failure(read({
+      reader,
+      limitCall: () => ({ limit: "usage", answerFields: ["usage", "limit"] }),
+      fetcher: async () => Response.json(foreign),
+    }));
     expect(error.kind).toBe("malformedPayload");
     expect(seen).toEqual({
       text: "string",
@@ -317,7 +332,7 @@ describe("upstream connection: why there is no report", () => {
     });
   });
 
-  test("numbers, strings and nested identity reach the reader unchanged, and asking for a known field gives noData", async () => {
+  test("numbers, strings and nested identity reach the reader unchanged, and a listed field gives noData", async () => {
     let seen: unknown;
     const reader: UpstreamReader = {
       id: "synthetic",
@@ -331,6 +346,7 @@ describe("upstream connection: why there is no report", () => {
     };
     const error = await failure(read({
       reader,
+      limitCall: () => ({ limit: "usage", answerFields: ["known"] }),
       fetcher: async () => Response.json({ known: { x: 2, label: "same" }, count: 1 }),
     }));
     expect(error.kind).toBe("noData");
@@ -414,7 +430,7 @@ describe("upstream connection: one of several calls fails", () => {
       monthlyLimit: { val: 1000 }, used: { val: 250 }, billingPeriodStart: day(-10), billingPeriodEnd: day(20),
     } },
   };
-  const billing = (url: string): LimitCall | undefined => url.startsWith(BILLING) ? { limit: url } : undefined;
+  const billing = (url: string): LimitCall | undefined => url.startsWith(BILLING) ? { limit: url, answerFields: ["config"] } : undefined;
   const readXai = (
     failing?: string,
     bad: () => Response = () => new Response("", { status: 503 }),
@@ -445,6 +461,7 @@ describe("upstream connection: one of several calls fails", () => {
     const shapeless = () => Response.json({ config: { monthlyLimit: { val: 0 } } });
     const naming = (kind: "malformedPayload" | "noData") => (url: string): LimitCall | undefined => billing(url) && {
       limit: url,
+      answerFields: ["config"],
       problem: (answer) => isRecord(answer) && isRecord(answer["config"]) && !isRecord(answer["config"]["used"]) && url === BILLING
         ? kind : undefined,
     };
@@ -465,7 +482,7 @@ describe("upstream connection: one of several calls fails", () => {
       deadlineAtMs: NOW_MS + 200,
       credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
       baseUrl: "https://gateway.example.com/v1",
-      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage", answerFields: ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "limits", "extra_usage", "spend"] } : undefined,
       fetcher: async (url, init) => url === "https://api.anthropic.com/api/oauth/usage"
         ? canonical(init.signal) : url.startsWith("https://gateway.") ? gateway() : new Response("", { status: 404 }),
     });
@@ -484,7 +501,9 @@ describe("upstream connection: one of several calls fails", () => {
     const readCopilot = (statuses: Record<string, number>, waiting = ["billing", "copilot_internal"]) => read({
       providerId: "github-copilot",
       reader: githubCopilotUsageProvider,
-      limitCall: (url) => url.endsWith("/copilot_internal/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
+      limitCall: (url) => url.endsWith("/copilot_internal/user")
+        ? { limit: "internal", insteadOf: "billing", answerFields: ["copilot_plan", "quota_reset_date", "quota_snapshots"] }
+        : { limit: "billing", answerFields: ["login", "timePeriod", "usageItems", "user", "quota_snapshots"] },
       fetcher: async (url) => {
         const [part, status] = Object.entries(statuses).find(([name]) => url.includes(name)) ?? ["", undefined];
         return status === undefined
@@ -511,7 +530,9 @@ describe("upstream connection: one of several calls fails", () => {
     const copilot = (billing: number, internal: number) => failure(read({
       providerId: "github-copilot",
       reader: githubCopilotUsageProvider,
-      limitCall: (url) => url.endsWith("/copilot_internal/user") ? { limit: "internal", insteadOf: "billing" } : { limit: "billing" },
+      limitCall: (url) => url.endsWith("/copilot_internal/user")
+        ? { limit: "internal", insteadOf: "billing", answerFields: ["copilot_plan", "quota_reset_date", "quota_snapshots"] }
+        : { limit: "billing", answerFields: ["login", "timePeriod", "usageItems", "user", "quota_snapshots"] },
       fetcher: async (url) => url.endsWith("/user") && !url.includes("internal")
         ? Response.json({ login: "invented" }) : new Response("", { status: url.includes("billing") ? billing : internal }),
     }));
@@ -527,7 +548,7 @@ describe("upstream connection: one of several calls fails", () => {
         providerId: "xai-oauth",
         reader: xaiOauthUsageProvider,
         credential: { kind: "oauth", secret: token, oauth: { access: token } },
-        limitCall: (url) => url.startsWith(BILLING) ? { limit: url, ends: [401, 403, 429] } : undefined,
+        limitCall: (url) => url.startsWith(BILLING) ? { limit: url, ends: [401, 403, 429], answerFields: ["config"] } : undefined,
         fetcher: async (url) => {
           asked.push(url);
           return url === BILLING ? monthly() : credits();
@@ -557,7 +578,7 @@ describe("upstream connection: one of several calls fails", () => {
     const asked: string[] = [];
     const error = await failure(read({
       reader: together,
-      limitCall: (url) => ({ limit: url, ends: [429] }),
+      limitCall: (url) => ({ limit: url, ends: [429], answerFields: ["usage"] }),
       fetcher: async (url) => {
         asked.push(url.slice(-1));
         if (url.endsWith(slow)) await Bun.sleep(afterMs);
@@ -578,7 +599,11 @@ describe("upstream connection: one of several calls fails", () => {
     };
     const run = (main: () => Response | Promise<Response>, more: (signal: AbortSignal | null | undefined) => Response | Promise<Response>) => read({
       reader,
-      limitCall: (url) => url.endsWith("main") ? { limit: "main", ends: "always" } : url.endsWith("more") ? { limit: "more", ends: [429] } : {},
+      limitCall: (url) => url.endsWith("main")
+        ? { limit: "main", ends: "always", answerFields: ["usage"] }
+        : url.endsWith("more")
+          ? { limit: "more", ends: [429], answerFields: ["usage"] }
+          : { answerFields: ["usage"] },
       fetcher: async (url, init) => url.endsWith("main") ? main() : url.endsWith("more") ? more(init.signal) : new Response("", { status: 500 }),
     });
     const good = () => Response.json({});
@@ -617,7 +642,9 @@ describe("upstream connection: one of several calls fails", () => {
             return null;
           },
         },
-        limitCall: (url) => url.endsWith("main") ? { limit: "main", ends: "always" } : { limit: "other", ends: [429, 500] },
+        limitCall: (url) => url.endsWith("main")
+          ? { limit: "main", ends: "always", answerFields: ["usage"] }
+          : { limit: "other", ends: [429, 500], answerFields: ["usage"] },
         fetcher: async (url) => {
           if (url.endsWith(slow)) await Bun.sleep(16);
           const status = url.endsWith("main") ? main : other;
@@ -668,7 +695,8 @@ describe("upstream connection: one of several calls fails", () => {
       providerId: "anthropic",
       reader: claudeUsageProvider,
       credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
-      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      limitCall: (url) => url.endsWith("/api/oauth/usage")
+        ? { limit: "usage", answerFields: ["five_hour", "seven_day", "limits"] } : undefined,
       fetcher: async () => {
         asked += 1;
         return new Response("", { status: 503, headers: { "retry-after": "60" } });
@@ -684,7 +712,8 @@ describe("upstream connection: one of several calls fails", () => {
       providerId: "anthropic",
       reader: claudeUsageProvider,
       credential: { kind: "oauth", secret: "invented", oauth: { access: "invented" } },
-      limitCall: (url) => url.endsWith("/api/oauth/usage") ? { limit: "usage" } : undefined,
+      limitCall: (url) => url.endsWith("/api/oauth/usage")
+        ? { limit: "usage", answerFields: ["five_hour", "seven_day", "limits"] } : undefined,
       fetcher: async (url) => { asked.push(url); return Response.json(usage); },
     });
     expect(asked).toEqual(["https://api.anthropic.com/api/oauth/usage"]);
@@ -709,7 +738,7 @@ describe("upstream connection: one of several calls fails", () => {
 
   test("without any limit the reason comes from the call that carries limits", async () => {
     const error = await failure(read({
-      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage" } : undefined,
+      limitCall: (url) => url.endsWith("/usage") ? { limit: "usage", answerFields: ["usage"] } : undefined,
       reader: {
         id: "synthetic",
         fetchUsage: async (_params, { fetch }) => {
