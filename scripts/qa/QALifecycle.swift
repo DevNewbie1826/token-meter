@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// Kernel exit observation, not an optimistic NSRunningApplication request.
-func stopOwnedNekosProcess(pid: Int32) async throws {
+func stopOwnedQAProcess(pid: Int32) async throws {
     let registered = LaunchEventBox()
     let exited = LaunchEventBox()
     let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
@@ -22,7 +22,7 @@ func stopOwnedNekosProcess(pid: Int32) async throws {
     print("EXIT-CONFIRMED: kernel process-exit event pid=\(pid)")
 }
 
-func cleanupNekosApplication(pid: Int32) async throws {
+func cleanupQAApplication(pid: Int32) async throws {
     // Reap only direct helpers of this owned app before terminating their parent.
     let children = Process()
     let output = Pipe()
@@ -37,9 +37,9 @@ func cleanupNekosApplication(pid: Int32) async throws {
     let data = output.fileHandleForReading.readDataToEndOfFile()
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
         guard let childPID = Int32(line) else { throw DriverFailure.unexpectedState("invalid child PID") }
-        try await stopOwnedNekosProcess(pid: childPID)
+        try await stopOwnedQAProcess(pid: childPID)
     }
-    try await stopOwnedNekosProcess(pid: pid)
+    try await stopOwnedQAProcess(pid: pid)
     for scope in ["menu", "settings", "credentials", "installation"] {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("TokenMeter-QA-\(pid)-\(scope)")
@@ -51,7 +51,7 @@ func cleanupNekosApplication(pid: Int32) async throws {
 }
 
 @MainActor
-func launchNekosApplication(path: String, scenario: String? = nil) async throws -> NSRunningApplication {
+func launchQAApplication(path: String, scenario: String) async throws -> NSRunningApplication {
     let session = UUID().uuidString
     let ready = LaunchEventBox()
     let notifications = DistributedNotificationCenter.default()
@@ -67,14 +67,8 @@ func launchNekosApplication(path: String, scenario: String? = nil) async throws 
     configuration.createsNewApplicationInstance = true
     configuration.activates = true
     var environment = ["TOKEN_METER_QA_FIXTURE": "1", "TOKEN_METER_QA_OPEN_SETTINGS": "1",
-                       "TOKEN_METER_QA_SESSION": session]
-    environment["TOKEN_METER_QA_NEKOS_BRIDGE"] = ProcessInfo.processInfo.environment["TOKEN_METER_QA_NEKOS_BRIDGE"]
-    if let scenario {
-        environment["TOKEN_METER_QA_SCENARIO"] = scenario
-        // Parity always uses the compiled QA bundle, not a legacy override.
-        environment.removeValue(forKey: "TOKEN_METER_QA_NEKOS_BRIDGE")
-        if scenario == "empty" { environment.removeValue(forKey: "TOKEN_METER_QA_OPEN_SETTINGS") }
-    }
+                       "TOKEN_METER_QA_SESSION": session, "TOKEN_METER_QA_SCENARIO": scenario]
+    if scenario == "empty" { environment.removeValue(forKey: "TOKEN_METER_QA_OPEN_SETTINGS") }
     configuration.environment = environment
     let bundle = URL(fileURLWithPath: path).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
@@ -89,14 +83,14 @@ func launchNekosApplication(path: String, scenario: String? = nil) async throws 
         guard readyPID == pid else { throw DriverFailure.applicationLaunch("ready PID mismatch") }
     } catch {
         print("LAUNCH-STATE: finished=\(application.isFinishedLaunching) active=\(application.isActive) terminated=\(application.isTerminated)")
-        try await cleanupNekosApplication(pid: pid)
+        try await cleanupQAApplication(pid: pid)
         throw error
     }
     print("READY: exact session notification pid=\(pid)")
     return application
 }
 
-func testNekosProcessCleanup() async throws {
+func testQAProcessCleanup() async throws {
     // Given: a real owned child blocked on stdin, not a timer or mocked app.
     let process = Process()
     let input = Pipe()
@@ -105,7 +99,7 @@ func testNekosProcessCleanup() async throws {
     process.standardOutput = FileHandle.nullDevice
     try process.run()
     // When
-    try await stopOwnedNekosProcess(pid: process.processIdentifier)
+    try await stopOwnedQAProcess(pid: process.processIdentifier)
     // Then: reaping completes and the OS reports signal termination.
     process.waitUntilExit()
     guard process.terminationReason == .uncaughtSignal, process.terminationStatus == SIGTERM else {

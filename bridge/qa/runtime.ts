@@ -7,7 +7,6 @@ import type { BridgeRequest } from "../src/protocol";
 import { loginXaiOauth } from "../src/providers/xai-oauth";
 import { loginCursor } from "../src/providers/cursor";
 import { loginZai } from "../src/providers/zai";
-import { loginNekos } from "../src/providers/nekos";
 import { opencodeGoConnector } from "../src/providers/opencode-go";
 import { providerFor, upstreamRoutes } from "./fixtures";
 import type { Scenario } from "./fixtures";
@@ -61,7 +60,6 @@ export function fixtureRuntime(scenario: Scenario, profile: string,
       if (id === "xai-oauth") result = await loginXaiOauth(method, inputs, events, signal, { fetcher });
       else if (id === "cursor") result = await loginCursor(method, inputs, events, signal, { fetcher });
       else if (id === "zai") result = await loginZai(method, inputs, events, signal, { fetcher });
-      else if (id === "nekos") result = await loginNekos(method, inputs, events, signal, { fetcher });
       else if (id === "opencode-go") result = await real.login(method, inputs, events, signal);
       else throw new BridgeError("invalidProvider", "No QA auth transport");
       assertRoutes();

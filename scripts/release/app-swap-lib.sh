@@ -113,6 +113,37 @@ copy_bundle() {
   fi
 }
 
+# True when two bundle folders hold the same entries, symlink targets, file
+# contents and execute bits. Used to notice that the requested bundle is already installed.
+bundles_identical() {
+  python3 - "$1" "$2" <<'PY'
+import hashlib, os, sys
+
+def tree(root):
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        for name in dirnames + filenames:
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root)
+            if os.path.islink(path):
+                entries.append(("L", rel, os.readlink(path)))
+            elif os.path.isdir(path):
+                entries.append(("D", rel))
+            else:
+                digest = hashlib.sha256()
+                with open(path, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        digest.update(chunk)
+                entries.append(("F", rel, digest.hexdigest(), os.stat(path).st_mode & 0o111))
+    entries.sort()
+    return entries
+
+sys.exit(0 if tree(sys.argv[1]) == tree(sys.argv[2]) else 1)
+PY
+}
+
 verify_bundle_integrity() {
   local bundle="$1"
   local output
@@ -120,6 +151,21 @@ verify_bundle_integrity() {
   if ! output="$(codesign --verify --deep --strict "$bundle" 2>&1)"; then
     swap_err "code signature verification failed for $bundle: $output"
     return 1
+  fi
+}
+
+# Copy a bundle into the stage folder and verify its signature. A failure
+# before any move removes the stage folder so nothing is left behind.
+stage_bundle() {
+  local source="$1"
+  mkdir -p "$STAGE_ROOT"
+  if ! copy_bundle "$source" "$STAGE_ROOT/$APP_NAME"; then
+    rm -rf "${STAGE_ROOT:?}"
+    swap_die "could not copy $source into $STAGE_ROOT"
+  fi
+  if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
+    rm -rf "${STAGE_ROOT:?}"
+    exit 1
   fi
 }
 
@@ -133,7 +179,7 @@ assert_installed_app_not_running() {
     [[ -e "$bundle" ]] || continue
     folder="$(cd "$bundle" && pwd -P)" \
       || swap_die "cannot check whether TokenMeter is running: cannot open $bundle"
-    executables="$(find -L "$folder" -type f -perm -100)" \
+    executables="$(find -L "$folder" -type f '(' -perm -100 -o -perm -010 -o -perm -001 ')')" \
       || swap_die "cannot check whether TokenMeter is running: cannot list $folder"
     [[ -n "$executables" ]] || continue
     command -v lsof >/dev/null 2>&1 \

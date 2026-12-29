@@ -7,7 +7,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 
@@ -141,9 +141,21 @@ function filesUnder(dir: string): { rel: string; abs: string }[] {
   return out;
 }
 
+function verifyShimLinks(targetDir: string): void {
+  for (const link of SHIM_LINKS) {
+    const rel = posix.join("copies", link.rel);
+    const abs = join(targetDir, rel);
+    const stat = lstatSync(abs, { throwIfNoEntry: false });
+    if (!stat?.isSymbolicLink()) throw new Error(`shim link missing or not a symlink: ${link.rel}`);
+    const actual = readlinkSync(abs);
+    if (actual !== link.target) throw new Error(`shim link target mismatch for ${link.rel}: expected ${link.target}, got ${actual}`);
+  }
+}
+
 /** G3: every copied file and answer matches its pin hash, and no unpinned file exists. */
 export function verifyPinnedCopies(targetDir = UPSTREAM_DIR): { copies: number; answers: number; pin: Pin } {
   const pin = loadPin(targetDir);
+  verifyShimLinks(targetDir);
   const seenCopies = new Set<string>();
   for (const { rel, abs } of filesUnder(join(targetDir, "copies"))) {
     const expected = pin.copies[rel];
@@ -236,10 +248,14 @@ function dirtyUnder(targetDir: string): string {
   return result.stdout.trim();
 }
 
+function assertCleanTarget(targetDir: string): void {
+  if (dirtyUnder(targetDir) !== "") throw new Error(`refusing to apply: ${targetDir} has uncommitted changes`);
+}
+
 /** G2: refuse on uncommitted changes, read everything first, then replace copies/answers/links/pin. Git is rollback. */
 export function applyUpstream(options: ApplyOptions): ApplyResult {
   const targetDir = options.targetDir ?? UPSTREAM_DIR;
-  if (dirtyUnder(targetDir) !== "") throw new Error(`refusing to apply: ${targetDir} has uncommitted changes`);
+  assertCleanTarget(targetDir);
   const desired = buildDesiredState(options.upstreamRoot, { tag: options.tag, commit: options.commit, released: options.released });
   rmSync(join(targetDir, "copies"), { recursive: true, force: true });
   rmSync(join(targetDir, "answers"), { recursive: true, force: true });
@@ -290,7 +306,8 @@ if (import.meta.main) {
       const flag = apply ? "--apply" : "--check";
       const tag = flagValue(flag);
       if (!tag) throw new Error(`${flag} needs a release tag`);
-      if (!apply) verifyPinnedCopies();
+      if (apply) assertCleanTarget(UPSTREAM_DIR);
+      else verifyPinnedCopies();
       const clone = cloneUpstreamTag(tag);
       try {
         const meta = resolveGitMeta(clone.root, tag);

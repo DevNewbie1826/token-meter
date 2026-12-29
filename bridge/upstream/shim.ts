@@ -111,6 +111,16 @@ export function chromeUserAgent(operatingSystem: OperatingSystem, version?: numb
   return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
+const ASCTIME_DATE_PATTERN =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[ \t]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+\d{1,2}[ \t]+\d{2}:\d{2}:\d{2}[ \t]+\d{4}\b/;
+
+/** RFC 9110 §5.6.7: obsolete asctime HTTP dates omit the zone and always mean GMT (upstream fetch-retry.ts). */
+function parseHttpDateMs(value: string): number {
+  const trimmed = value.trim();
+  const asctime = ASCTIME_DATE_PATTERN.exec(trimmed);
+  return asctime?.[0].length === trimmed.length ? Date.parse(`${trimmed} GMT`) : Date.parse(trimmed);
+}
+
 /** Header retry hints from upstream pi-utils/fetch-retry (the readers call it with a Response). */
 export function extractRetryHint(source: Response | Headers | null | undefined): number | undefined {
   const headers = source instanceof Headers ? source : source?.headers;
@@ -124,7 +134,7 @@ export function extractRetryHint(source: Response | Headers | null | undefined):
   if (retryAfter) {
     const seconds = Number(retryAfter);
     if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
-    const parsedDate = Date.parse(retryAfter);
+    const parsedDate = parseHttpDateMs(retryAfter);
     if (!Number.isNaN(parsedDate)) return Math.max(0, parsedDate - Date.now());
   }
   const rateLimitResetMs = headers.get("x-ratelimit-reset-ms");
@@ -339,7 +349,8 @@ export function classifyModel(
   return { class: "unknown" };
 }
 
-const ORG_SCOPED_AUTH_PROVIDERS = new Set(["anthropic", "openai-codex"]);
+// Upstream rules.json marks these three providers orgScopedIdentity.
+const ORG_SCOPED_AUTH_PROVIDERS = new Set(["anthropic", "openai-codex", "devin"]);
 
 export function authPolicyFor(provider: string): { orgScopedIdentity?: boolean } | undefined {
   if (!ORG_SCOPED_AUTH_PROVIDERS.has(provider)) return undefined;
@@ -356,9 +367,9 @@ export const COPILOT_GITHUB_HEADERS = {
 
 export function readCopilotTokenBilling(data: unknown): boolean | undefined {
   if (!isRecord(data)) return undefined;
-  const snapshots = isRecord(data.quota_snapshots) ? data.quota_snapshots : undefined;
-  const premium = snapshots && isRecord(snapshots.premium_interactions) ? snapshots.premium_interactions : undefined;
-  const flags = [data.token_based_billing, premium?.token_based_billing];
+  const snapshots = isRecord(data["quota_snapshots"]) ? data["quota_snapshots"] : undefined;
+  const premium = snapshots && isRecord(snapshots["premium_interactions"]) ? snapshots["premium_interactions"] : undefined;
+  const flags = [data["token_based_billing"], premium?.["token_based_billing"]];
   if (flags.includes(true)) return true;
   return flags.includes(false) ? false : undefined;
 }
