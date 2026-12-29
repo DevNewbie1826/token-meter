@@ -24,7 +24,7 @@ const EXPECTED: Readonly<Record<string, string>> = {
 
 describe("unchanged upstream readers through the shim", () => {
   test(
-    "all 12 readers compile with bun build --compile, read one upstream example answer, and leave an empty HOME empty",
+    `all ${Object.keys(EXPECTED).length} readers compile with bun build --compile, read one upstream example answer, and leave an empty HOME empty`,
     () => {
       const work = mkdtempSync(join(tmpdir(), "tm-upstream-readers-"));
       const home = join(work, "empty-home");
