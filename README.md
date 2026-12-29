@@ -123,7 +123,7 @@ bun scripts/sync-upstream.ts --apply <출시 태그>
 - `--check`는 해당 출시 태그를 임시 폴더에 받아 프로바이더별로 한도 읽기, 로그인 참고 파일, 시험 응답의 변경·추가·삭제를 보여 줍니다.
 - `--apply`는 `bridge/upstream/`에 커밋하지 않은 변경이 있으면 거절하고, 없으면 복사본·시험 응답·연결 고리·`pin.json`을 새 태그 기준으로 바꿉니다. 바뀐 파일은 `git diff`로 보고 `git checkout`으로 되돌립니다. 새 태그가 새 파일을 더하면 그 파일은 `git status`에만 나타나므로 직접 지워야 합니다.
 
-복사본은 직접 고치지 않습니다. 로그인은 `bridge/src/providers/`의 우리 코드가 맡고, 복사본에 있는 로그인 파일을 실행하지 않습니다. 다만 한도 읽기 파일이 참조하는 네 개의 로그인 참고 파일(`registry/oauth/`의 cursor, kimi, pkce, xai-oauth)은 복사본에 함께 들어가 다른 복사본처럼 고정됩니다. `--check`가 로그인 참고 파일의 변경을 알리면 `bridge/src/providers/`의 해당 코드를 직접 맞춰야 합니다. `--apply`는 로그인 참고 파일의 해시를 `pin.json`에 기록합니다.
+복사본은 직접 고치지 않습니다. 로그인 절차는 `bridge/src/providers/`의 우리 코드가 맡습니다. 다만 한도 읽기 파일이 참조하는 네 개의 로그인 참고 파일(`registry/oauth/`의 cursor, kimi, pkce, xai-oauth)은 복사본에 함께 들어가 다른 복사본처럼 고정되며, 한도 읽기가 그 안의 도우미 함수를 사용합니다. `--check`가 로그인 참고 파일의 변경을 알리면 `bridge/src/providers/`의 해당 코드를 직접 맞춰야 합니다. `--apply`는 로그인 참고 파일의 해시를 `pin.json`에 기록합니다.
 
 ## 데이터와 고지
 
