@@ -65,7 +65,7 @@ final class ProviderLoginFieldPolicyTests: XCTestCase {
     // MARK: OAuth-only providers collect nothing upfront
 
     func testBrowserAndDeviceOnlyProvidersCollectNoUpfrontFields() throws {
-        for id in ["anthropic"] {
+        for id in ["anthropic", "google-antigravity"] {
             let capability = try provider(id)
             XCTAssertTrue(
                 ProviderLoginFieldPolicy.fields(for: capability, method: .browser).isEmpty,

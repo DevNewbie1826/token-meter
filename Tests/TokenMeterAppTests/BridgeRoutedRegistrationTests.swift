@@ -628,7 +628,6 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             identity: ["email": "old@example.com", "projectId": "invented-project"]
         )
         let removed: [(providerId: String, login: BridgeCredential?)] = [
-            ("google-antigravity", googleLogin),
             ("google-gemini-cli", googleLogin),
             ("ollama", nil),
             ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-old-key")),
@@ -660,7 +659,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         }
         let recordsBefore = try recordBytes()
         let loginsBefore = try storedLogins()
-        XCTAssertEqual(loginsBefore.count, 4)
+        XCTAssertEqual(loginsBefore.count, 3)
         let bridge = AppTestBridge()
         bridge.stubLoginOutcome { request in
             .success(LoginSuccess(
@@ -704,7 +703,6 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
             identity: ["email": "old@example.com", "projectId": "invented-project"]
         )
         let removed: [(providerId: String, login: BridgeCredential?)] = [
-            ("google-antigravity", googleLogin),
             ("google-gemini-cli", googleLogin),
             ("ollama", nil),
             ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-old-key")),
@@ -759,7 +757,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         }
         let recordsBefore = try recordBytes()
         let loginsBefore = try storedLogins()
-        XCTAssertEqual(loginsBefore.count, 3)
+        XCTAssertEqual(loginsBefore.count, 2)
 
         // (a) Records written first, then loaded by a new store from disk.
         let disk = try ProviderManagementStore(storageDirectory: records)
@@ -795,7 +793,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         XCTAssertEqual(try recordBytes(), recordsBefore)
         XCTAssertEqual(try storedLogins(), loginsBefore)
 
-        // (c) Another account is removed; the four records and logins stay.
+        // (c) Another account is removed; the three records and logins stay.
         model.remove(providerId: "github-copilot")
         XCTAssertNil(try credentials.load(for: other.accountRef))
         XCTAssertEqual(try recordBytes(), recordsBefore)
@@ -822,6 +820,107 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         if !absentIDs.isEmpty {
             XCTAssertFalse(bridge.usageRequests.contains { absentIDs.contains($0.providerId) })
         }
+    }
+
+    func testStoredAntigravityAccountShowsACardAgainWhileStillRemovedProvidersStayStored() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let seed = try ProviderManagementStore(storageDirectory: records)
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        let antigravityLogin = BridgeCredential.oauth(
+            access: "invented-access",
+            refresh: "invented-refresh",
+            expiresAtMs: 1_787_011_200_000,
+            identity: ["email": "old@example.com", "projectId": "invented-project"]
+        )
+        let antigravity = AccountRecord(
+            providerId: "google-antigravity",
+            accountRef: "google-antigravity:old",
+            displayName: "Old",
+            credentialRevision: try credentials.save(
+                credential: antigravityLogin, for: "google-antigravity:old")
+        )
+        try seed.upsert(account: antigravity)
+        let removed: [(providerId: String, login: BridgeCredential?)] = [
+            ("google-gemini-cli", antigravityLogin),
+            ("ollama", nil),
+        ]
+        for (providerId, login) in removed {
+            let accountRef = "\(providerId):old"
+            let revision = try login.map {
+                try credentials.save(credential: $0, for: accountRef)
+            } ?? 0
+            try seed.upsert(account: AccountRecord(
+                providerId: providerId,
+                accountRef: accountRef,
+                displayName: "Old",
+                credentialRevision: revision
+            ))
+        }
+        func removedRecordBytes() throws -> [Data] {
+            try removed.map {
+                try Data(contentsOf: records.appendingPathComponent("\($0.providerId).json"))
+            }
+        }
+        func removedLogins() throws -> [String: NSDictionary] {
+            let document = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: loginFile)) as? [String: Any]
+            let credentials = try XCTUnwrap(document?["credentials"] as? [String: Any])
+            var result: [String: NSDictionary] = [:]
+            for (providerId, _) in removed where credentials["\(providerId):old"] != nil {
+                result["\(providerId):old"] = try XCTUnwrap(
+                    credentials["\(providerId):old"] as? NSDictionary)
+            }
+            return result
+        }
+        let recordsBefore = try removedRecordBytes()
+        let loginsBefore = try removedLogins()
+        XCTAssertEqual(loginsBefore.count, 1)
+
+        let bridge = AppTestBridge()
+        bridge.usageHandler = { request in
+            .report(testReport(for: request, limits: [
+                QuotaLimit(
+                    limitId: "google-antigravity:5h",
+                    productKind: .quota,
+                    unit: .percent,
+                    utilization: Utilization(fraction: 0.25),
+                    windowSeconds: 18_000
+                ),
+            ]))
+        }
+        let model = makeModel(
+            credentials: AuthFileCredentialStore(fileURL: loginFile),
+            bridge: bridge,
+            metadata: try ProviderManagementStore(storageDirectory: records)
+        )
+        XCTAssertEqual(model.accountRef(for: "google-antigravity"), "google-antigravity:old")
+        XCTAssertTrue(model.isRegistered("google-antigravity"))
+        XCTAssertNotNil(model.card(for: "google-antigravity"))
+        XCTAssertNotNil(try AuthFileCredentialStore(fileURL: loginFile).load(for: "google-antigravity:old"))
+        for (providerId, _) in removed {
+            XCTAssertFalse(model.isRegistered(providerId), providerId)
+            XCTAssertNil(model.card(for: providerId), providerId)
+        }
+        await model.refresh(providerId: "google-antigravity")
+        XCTAssertEqual(Set(bridge.usageRequests.map(\.providerId)), ["google-antigravity"])
+        XCTAssertEqual(
+            model.card(for: "google-antigravity")?.rows.map(\.limitId),
+            ["google-antigravity:5h"]
+        )
+        XCTAssertNil(model.card(for: "google-antigravity")?.error)
+        XCTAssertEqual(try removedRecordBytes(), recordsBefore)
+        XCTAssertEqual(try removedLogins(), loginsBefore)
+        let reloaded = try ProviderManagementStore(storageDirectory: records)
+        for (providerId, _) in removed {
+            XCTAssertEqual(
+                try reloaded.accounts(forProvider: providerId).map(\.accountRef),
+                ["\(providerId):old"]
+            )
+        }
+        XCTAssertEqual(try reloaded.accounts(forProvider: "google-antigravity"), [antigravity])
     }
 
     func testSavedNekosAccountLeavesTheOtherSixWorkingAndStaysStored() async throws {
@@ -900,7 +999,6 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         let metadata = try ProviderManagementStore(storageDirectory: records)
         let credentials = AuthFileCredentialStore(fileURL: loginFile)
         let removed: [(providerId: String, login: BridgeCredential?)] = [
-            ("google-antigravity", .staticCredential(kind: .apiKey, secret: "invented-a")),
             ("google-gemini-cli", .staticCredential(kind: .apiKey, secret: "invented-b")),
             ("ollama", nil),
             ("ollama-cloud", .staticCredential(kind: .apiKey, secret: "invented-c")),
@@ -924,7 +1022,7 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         }
         let recordsBefore = try recordBytes()
         let damaged = Data(
-            "{\"schemaVersion\":\"1.0.0\",\"credentials\":{\"google-antigravity:old\":{\"schemaVersion\":\"1.1.0\",\"truncated".utf8)
+            "{\"schemaVersion\":\"1.0.0\",\"credentials\":{\"google-gemini-cli:old\":{\"schemaVersion\":\"1.1.0\",\"truncated".utf8)
         try damaged.write(to: loginFile)
         let disk = try ProviderManagementStore(storageDirectory: records)
 

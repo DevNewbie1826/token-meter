@@ -15,6 +15,7 @@ import { alibabaTokenPlanAuth, alibabaTokenPlanConnector, providerDefinition as 
 import { anthropicAuth, anthropicConnector, providerDefinition as anthropicDefinition } from "./anthropic";
 import { cursorAuth, cursorConnector, providerDefinition as cursorDefinition } from "./cursor";
 import { githubCopilotAuth, githubCopilotConnector, providerDefinition as githubCopilotDefinition } from "./github-copilot";
+import { googleAntigravityAuth, googleAntigravityConnector, providerDefinition as googleAntigravityDefinition } from "./google-antigravity";
 import { kimiCodeAuth, kimiCodeConnector, providerDefinition as kimiCodeDefinition } from "./kimi-code";
 import { minimaxCodeAuth, minimaxCodeConnector, providerDefinition as minimaxCodeDefinition } from "./minimax-code";
 import { openaiCodexAuth, openaiCodexConnector, providerDefinition as openaiCodexDefinition } from "./openai-codex";
@@ -36,6 +37,7 @@ const PROVIDER_MODULES: readonly ProviderModule[] = [
   { definition: anthropicDefinition, connector: anthropicConnector, auth: anthropicAuth },
   { definition: cursorDefinition, connector: cursorConnector, auth: cursorAuth },
   { definition: githubCopilotDefinition, connector: githubCopilotConnector, auth: githubCopilotAuth },
+  { definition: googleAntigravityDefinition, connector: googleAntigravityConnector, auth: googleAntigravityAuth },
   { definition: kimiCodeDefinition, connector: kimiCodeConnector, auth: kimiCodeAuth },
   { definition: minimaxCodeDefinition, connector: minimaxCodeConnector, auth: minimaxCodeAuth },
   { definition: openaiCodexDefinition, connector: openaiCodexConnector, auth: openaiCodexAuth },

@@ -1,14 +1,22 @@
 # Provider catalog
 
 Token Meter ships the reviewed implementations listed in `src/providers/index.ts`:
-`alibaba-token-plan`, `anthropic`, `cursor`, `github-copilot`, `kimi-code`,
-`minimax-code`, `openai-codex`, `opencode-go`, `synthetic`, `thefarmer`,
-`umans`, `xai-oauth`, and `zai`. Source discovery is pinned to OMP
-`d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch; copied upstream
-usage readers keep their own pin in `upstream/pin.json`. The scanner reads
-TypeScript source and Git metadata only; it never imports or executes OMP.
-The checkout must be clean at that exact revision, and missing any reviewed
-OMP provider fails synchronization in either mode.
+`alibaba-token-plan`, `anthropic`, `cursor`, `github-copilot`,
+`google-antigravity`, `kimi-code`, `minimax-code`, `openai-codex`, `opencode-go`,
+`synthetic`, `thefarmer`, `umans`, `xai-oauth`, and `zai`. Source discovery is
+pinned to OMP `d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch;
+copied upstream usage readers keep their own pin in `upstream/pin.json`. The
+scanner reads TypeScript source and Git metadata only; it never imports or
+executes OMP. The checkout must be clean at that exact revision, and missing
+any reviewed OMP provider fails synchronization in either mode.
+
+Two providers are app-owned code maintained in this repository, not upstream
+copies: `src/providers/thefarmer.ts` was written here, and
+`src/providers/google-antigravity.ts` was hand-ported from oh-my-pi at an older
+release and is now our own (oh-my-pi no longer ships it, so it is not in
+`UPSTREAM_PROVIDERS` or `upstream/copies/`). Fixes to either belong here;
+`bun scripts/sync-upstream.ts --verify` covers only the unchanged copies listed
+in `upstream/pin.json`.
 
 Each provider's facts live in exactly one place: the `providerDefinition`
 exported by its file under `src/providers/`. The one list of providers is
@@ -57,6 +65,7 @@ unspecified. Actual usage windows retain independent units and amounts:
 
 - Anthropic: percent quotas and USD monthly extra usage.
 - Cursor: USD, requests, or percent, including used-only amounts.
+- Google Antigravity: percent quotas or remaining-only amounts with unknown unit.
 - Synthetic: percent weekly quota, plus request and USD windows from earlier answers.
 - Z.ai: token, request, and genuine credit windows.
 
