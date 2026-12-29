@@ -183,7 +183,8 @@ public static func error(
         codeShown: Bool
     ) -> String {
         let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("Enter code:") {
+        if trimmed.hasPrefix("Enter code:")
+            || trimmed.hasPrefix("다음 코드를 입력해 주세요:") {
             return "아래 코드를 입력해 주세요."
         }
         switch trimmed {
@@ -193,12 +194,15 @@ public static func error(
             return "API 키를 확인하는 중…"
         case "Waiting for browser authentication...",
              "Waiting for browser authorization...",
-             "브라우저 로그인을 기다리는 중…":
+             "브라우저 로그인을 기다리는 중…",
+             "브라우저 승인을 기다리는 중…":
             return "브라우저 로그인을 기다리는 중…"
         case "Waiting for device authorization...",
-             "Waiting for xAI device authorization...":
+             "Waiting for xAI device authorization...",
+             "xAI 기기 인증을 기다리는 중…":
             return "기기 인증을 기다리는 중…"
-        case "Initiating device authorization...":
+        case "Initiating device authorization...",
+             "기기 인증을 시작하는 중…":
             return "기기 인증을 시작하는 중…"
         case "Exchanging authorization code for tokens...",
              "인증 코드를 토큰으로 바꾸는 중…":

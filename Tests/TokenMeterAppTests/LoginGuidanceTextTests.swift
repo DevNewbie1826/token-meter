@@ -23,9 +23,12 @@ final class LoginGuidanceTextTests: XCTestCase {
             ("Waiting for browser authentication...", .browser, false, "브라우저 로그인을 기다리는 중…"),
             ("Waiting for browser authorization...", .device, true, "브라우저 로그인을 기다리는 중…"),
             ("브라우저 로그인을 기다리는 중…", .browser, false, "브라우저 로그인을 기다리는 중…"),
+            ("브라우저 승인을 기다리는 중…", .device, true, "브라우저 로그인을 기다리는 중…"),
             ("Waiting for device authorization...", .device, true, "기기 인증을 기다리는 중…"),
             ("Waiting for xAI device authorization...", .device, false, "기기 인증을 기다리는 중…"),
+            ("xAI 기기 인증을 기다리는 중…", .device, false, "기기 인증을 기다리는 중…"),
             ("Initiating device authorization...", .device, false, "기기 인증을 시작하는 중…"),
+            ("기기 인증을 시작하는 중…", .device, false, "기기 인증을 시작하는 중…"),
             ("Exchanging authorization code for tokens...", .browser, false, "인증 코드를 토큰으로 바꾸는 중…"),
             ("인증 코드를 토큰으로 바꾸는 중…", .browser, false, "인증 코드를 토큰으로 바꾸는 중…"),
             ("Getting user info...", .browser, false, "계정 정보를 가져오는 중…"),
@@ -33,6 +36,7 @@ final class LoginGuidanceTextTests: XCTestCase {
             ("Provisioning the Antigravity free tier...", .browser, false, "무료 사용 등급을 준비하는 중…"),
             ("Refreshing Cloud Code Assist project...", .browser, false, "프로젝트 정보를 새로 불러오는 중…"),
             ("Enter code: INVENTED-CODE-1234", .device, true, "아래 코드를 입력해 주세요."),
+            ("다음 코드를 입력해 주세요: INVENTED-CODE-1234", .device, false, "아래 코드를 입력해 주세요."),
         ]
         for (detail, method, codeShown, expected) in cases {
             let output = UserFacingText.waitingText(
