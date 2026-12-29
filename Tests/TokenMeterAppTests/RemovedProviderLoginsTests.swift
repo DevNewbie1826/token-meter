@@ -171,7 +171,7 @@ final class RemovedProviderLoginsTests: XCTestCase {
 
         model.removeStoredLogins(providerId: "ollama-cloud")
 
-        XCTAssertEqual(model.managementError, "저장된 로그인을 지우지 못했습니다.")
+        XCTAssertEqual(model.managementError, UserFacingText.Management.storedLoginDeleteFailed)
         XCTAssertEqual(try Data(contentsOf: logins), damaged, "a damaged auth.json is not touched")
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: logins.appendingPathExtension("backup").path

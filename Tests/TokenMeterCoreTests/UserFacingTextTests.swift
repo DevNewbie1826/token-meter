@@ -410,9 +410,12 @@ final class UserFacingTextTests: XCTestCase {
             UserFacingText.Management.removalFailed,
             UserFacingText.Management.credentialSaveFailed,
             UserFacingText.Management.accountSaveFailed,
+            UserFacingText.Management.accountUpdateSaveFailed,
             UserFacingText.Management.previousLoginDeleteFailed,
             UserFacingText.Management.credentialMetadataSaveFailed,
             UserFacingText.Management.refreshedLoginSaveFailed,
+            UserFacingText.Management.reloginAccountNotFound,
+            UserFacingText.Management.storedLoginDeleteFailed,
             UserFacingText.Management.unreadableAccountFiles(count: 1),
             UserFacingText.Management.unreadableAccountFiles(count: 3),
         ]

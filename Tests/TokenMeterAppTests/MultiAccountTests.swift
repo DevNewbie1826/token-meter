@@ -212,7 +212,7 @@ final class MultiAccountTests: XCTestCase {
             replacingAccountRef: "missing-ref")
         XCTAssertFalse(unknown)
         XCTAssertEqual(bridge.loginRequests.count, loginsBefore)
-        XCTAssertEqual(model.managementError, "다시 로그인할 계정을 찾지 못했습니다.")
+        XCTAssertEqual(model.managementError, UserFacingText.Management.reloginAccountNotFound)
     }
 
     func testRefreshTargetsOnlyOneAccount() async throws {

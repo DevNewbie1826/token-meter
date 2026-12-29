@@ -125,7 +125,7 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
         XCTAssertNotEqual(newRef, oldRef)
         XCTAssertEqual(
             model.managementError,
-            "이전 로그인을 auth.json에서 지우지 못했습니다."
+            UserFacingText.Management.previousLoginDeleteFailed
         )
         XCTAssertNotNil(try realCredentials.load(for: newRef))
         XCTAssertNotNil(
@@ -197,7 +197,7 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
         XCTAssertNotEqual(secondRef, firstRef)
         XCTAssertEqual(
             model.managementError,
-            "이전 로그인을 auth.json에서 지우지 못했습니다."
+            UserFacingText.Management.previousLoginDeleteFailed
         )
 
         credentials.refuseDelete(for: secondRef)
@@ -212,7 +212,7 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
         XCTAssertNotEqual(thirdRef, secondRef)
         XCTAssertEqual(
             model.managementError,
-            "이전 로그인을 auth.json에서 지우지 못했습니다."
+            UserFacingText.Management.previousLoginDeleteFailed
         )
 
         let pending = try ProviderManagementStore(storageDirectory: paths.records)
@@ -281,7 +281,7 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
 
         XCTAssertEqual(
             model.managementError,
-            "등록 정보와 자격 증명을 삭제하지 못했습니다."
+            UserFacingText.Management.removalFailed
         )
         XCTAssertTrue(model.isRegistered("synthetic"), "the failed removal keeps the account")
         XCTAssertNotNil(model.card(for: "synthetic"))

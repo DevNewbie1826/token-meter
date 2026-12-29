@@ -161,12 +161,18 @@ public static func error(
             "로그인 정보를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
         public static let accountSaveFailed =
             "계정 정보를 저장하지 못해 새 로그인을 쓰지 않았습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
+        public static let accountUpdateSaveFailed =
+            "계정 정보를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요."
         public static let previousLoginDeleteFailed =
             "이전 로그인을 지우지 못했습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
         public static let credentialMetadataSaveFailed =
             "갱신된 로그인 정보를 저장하지 못했습니다. 프로바이더 관리에서 다시 등록해 주세요."
         public static let refreshedLoginSaveFailed =
             "갱신된 로그인을 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요."
+        public static let reloginAccountNotFound =
+            "다시 로그인할 계정을 찾지 못했습니다. 프로바이더 관리에서 계정을 다시 선택해 주세요."
+        public static let storedLoginDeleteFailed =
+            "저장된 로그인을 지우지 못했습니다. 잠시 후 다시 시도해 주세요."
 
         public static func unreadableAccountFiles(count: Int) -> String {
             "계정 정보 파일 \(count)개를 읽지 못했습니다. 읽지 못한 프로바이더를 다시 등록해 주세요."
