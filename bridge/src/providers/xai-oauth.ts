@@ -32,7 +32,6 @@
  * - Typed errors come from the shared connection: 401 authRequired, 403
  *   permissionDenied, 429 rateLimited with Retry-After, deadline timeout,
  *   malformed/invalid answer malformedPayload, upstreamError and transport.
- *   A credential the copy skips (expired token, no request) is authRequired.
  * - A refusal (401, 403, 429) at either billing address fails the refresh. When
  *   one of the two fails otherwise and the other yields limits, the
  *   connection appends an unread row instead of dropping or zeroing it; both
@@ -41,9 +40,8 @@
  *   parent cancellation is timeout, never optional success) and is merged
  *   into a rotated credential; the copy's duplicate lookup gets an empty
  *   answer. Billing calls keep the request deadline and reject redirects.
- * - The copy compares expiresAt and the inferred-weekly period with
- *   Date.now(); the credential expiry is handed over on that clock (same
- *   remaining lifetime as nowMs) so expired tokens are still skipped.
+ * - The copy is not told when the login ends: the service decides whether it
+ *   still takes one that cannot be renewed.
  * - Wire severity uses shared bridge bands (severityForFraction via the
  *   connection), window ids/labels stay the copy's limit id/label, and 1.3.0
  *   has no metadata or notes field (upstream billingKind, endpoint, advisory
@@ -55,7 +53,7 @@ import type { ProviderDefinition } from "./definition";
 import { DeviceFlowCancelledError, DeviceFlowFailedError, pollOAuthDeviceCodeFlow } from "../auth/device";
 import type { OAuthDeviceCodePollResult } from "../auth/device";
 import { durableRotation, rethrowWithRefreshedCredential } from "../auth/refresh";
-import { callProviderHttp, failureText, statusError } from "../connectors/provider-http";
+import { callProviderHttp, failureText } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
@@ -116,14 +114,14 @@ function isXaiEndpoint(url: string, field: string, isHostAllowed: (host: string)
   try {
     parsed = new URL(url);
   } catch {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   if (parsed.protocol !== "https:") {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   const host = parsed.hostname.toLowerCase();
   if (host === "" || !isHostAllowed(host)) {
-    throw new BridgeError("malformedPayload", `Invalid xAI ${field}: ${url}`);
+    throw new BridgeError("malformedPayload", `Invalid xAI ${field}`);
   }
   return url;
 }
@@ -420,9 +418,6 @@ export const createXaiOauthConnector = (
       // response, the stored identity or the access-token JWT subject.
       let email = oauth.oauth.identity?.["email"]?.trim().toLowerCase();
       let accountId = oauth.oauth.identity?.["accountId"];
-      if (oauth.oauth.expiresAtMs !== undefined && oauth.oauth.expiresAtMs <= nowMs && !hasRefreshMaterial(oauth.oauth)) {
-        throw new BridgeError("authRequired", `${ENDPOINT_LABEL} cannot use the stored login`);
-      }
       if (email === undefined) {
         const identity = await fetchXaiIdentity(oauth.oauth.access, fetcher, signal, timeoutSignal);
         if (identity !== null) {

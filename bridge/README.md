@@ -2,7 +2,7 @@
 
 Token Meter ships the reviewed implementations listed in `src/providers/index.ts`:
 `alibaba-token-plan`, `anthropic`, `cursor`, `github-copilot`, `kimi-code`,
-`minimax-code`, `nekos`, `openai-codex`, `opencode-go`, `synthetic`, `thefarmer`,
+`minimax-code`, `openai-codex`, `opencode-go`, `synthetic`, `thefarmer`,
 `umans`, `xai-oauth`, and `zai`. Source discovery is pinned to OMP
 `d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch; copied upstream
 usage readers keep their own pin in `upstream/pin.json`. The scanner reads
@@ -57,11 +57,39 @@ unspecified. Actual usage windows retain independent units and amounts:
 
 - Anthropic: percent quotas and USD monthly extra usage.
 - Cursor: USD, requests, or percent, including used-only amounts.
-- Synthetic: request and USD windows.
+- Synthetic: percent weekly quota, plus request and USD windows from earlier answers.
 - Z.ai: token, request, and genuine credit windows.
 
 Declared windows are descriptive, not an exhaustive restriction on dynamic
 provider windows. No aggregate or conversion is invented from this metadata.
+
+## Upstream usage readers
+
+Quota reading for the OMP-derived providers runs the unchanged files under
+`upstream/copies/packages/ai/src/usage/` through `src/connectors/upstream.ts`.
+`upstream/pin.json` records the release tag, commit and SHA-256 of every copy,
+upstream test answer and login reference file. The copies are not edited;
+`src/connectors/upstream-copies.d.ts` is the typed surface they present.
+
+```sh
+bun scripts/sync-upstream.ts --verify
+bun scripts/sync-upstream.ts --check <tag>
+bun scripts/sync-upstream.ts --apply <tag>
+```
+
+- `--verify` checks the pinned hash of every copied file and upstream test
+  answer, and that the pin is no more than 30 days old.
+- `--check <tag>` clones that oh-my-pi release tag into a temporary folder and
+  prints, per provider, changed/added/removed quota readers, login reference
+  files and test answers.
+- `--apply <tag>` refuses uncommitted changes under `upstream/` (including
+  untracked files). Otherwise it reads everything first, then rewrites
+  `copies/`, `answers/`, the shim links and `pin.json`. Changed files show in
+  `git diff` and `git checkout` brings them back; files the tag adds are new
+  and untracked, they show in `git status` and are removed by hand. Login
+  code under `src/providers/` is not
+  copied; update it by hand when `--check` reports login changes, then run
+  `bun run typecheck` and `bun test`.
 
 ## Verification
 
@@ -71,7 +99,7 @@ bun run typecheck
 bun run build
 build/token-meter-bridge providers --format json
 cd ..
-swift test --filter 'ProviderManagementTests|NekosCatalogTests'
+swift test --filter ProviderManagementTests
 ```
 
 The registry tests cover published/pending separation, unknown future discovery,

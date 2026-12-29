@@ -19,6 +19,7 @@ const AUG_1_MS = Date.parse("2026-08-01T00:00:00.000Z");
 const SEP_1_MS = Date.parse("2026-09-01T00:00:00.000Z");
 
 const AUTH_USAGE_URL = "https://api2.cursor.sh/auth/usage";
+const CURSOR_PASTE_HINT = "Cursor 액세스 토큰이나 API 키를 붙여넣어 주세요.";
 const USAGE_SUMMARY_URL = "https://cursor.com/api/usage-summary";
 const REFRESH_URL = "https://api2.cursor.sh/auth/exchange_user_api_key";
 const LOGIN_URL = "https://cursor.com/loginDeepControl";
@@ -812,7 +813,10 @@ describe("cursorAuth — apiKey method", () => {
 
     expect(result.credential).toEqual({ kind: "bearer", secret: ACCESS_TOKEN });
     expect(result.accountLabel).toBeUndefined();
-    expect(collector.received().some((event) => event.type === "pasteHint")).toBe(true);
+    expect(collector.received().find((event) => event.type === "pasteHint")).toEqual({
+      type: "pasteHint",
+      detail: CURSOR_PASTE_HINT,
+    });
   });
 
   test("rejects a missing pasted key with invalidRequest before any upstream call", async () => {
@@ -932,7 +936,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
   }
   for (const [payload, window] of [
     [{ requests: { used: 42, limit: "bad" } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "unknown", used: 42 }],
-    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: Number.POSITIVE_INFINITY, limit: 1e-308, remaining: 0 }],
+    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: 1, limit: 1e-308, remaining: 0 }],
   ] as const) {
     test(`leaves an odd amount of legacy input for the app to judge ${JSON.stringify(payload)}`, async () => {
       const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });

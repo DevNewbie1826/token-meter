@@ -824,6 +824,74 @@ final class BridgeRoutedRegistrationTests: XCTestCase {
         }
     }
 
+    func testSavedNekosAccountLeavesTheOtherSixWorkingAndStaysStored() async throws {
+        let directory = temporaryStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let records = directory.appendingPathComponent("ProviderAccounts")
+        let nekosFile = records.appendingPathComponent("nekos.json")
+        let loginFile = directory.appendingPathComponent("auth.json")
+        let kept = ["anthropic", "cursor", "kimi-code", "minimax-code", "openai-codex", "zai"]
+        let seed = try ProviderManagementStore(storageDirectory: records)
+        let credentials = AuthFileCredentialStore(fileURL: loginFile)
+        for providerId in kept + ["nekos"] {
+            let accountRef = "\(providerId):saved"
+            try seed.upsert(account: AccountRecord(
+                providerId: providerId,
+                accountRef: accountRef,
+                displayName: "Saved",
+                credentialRevision: try credentials.save(
+                    credential: .staticCredential(kind: .apiKey, secret: "invented-\(providerId)"),
+                    for: accountRef
+                )
+            ))
+        }
+        func nekosLogin() throws -> NSDictionary {
+            let document = try JSONSerialization.jsonObject(with: Data(contentsOf: loginFile)) as? [String: Any]
+            let logins = try XCTUnwrap(document?["credentials"] as? [String: Any])
+            return try XCTUnwrap(logins["nekos:saved"] as? NSDictionary)
+        }
+        let recordBefore = try Data(contentsOf: nekosFile)
+        let loginBefore = try nekosLogin()
+        let bridge = AppTestBridge()
+        bridge.stubLoginOutcome { request in
+            .success(LoginSuccess(
+                providerId: request.providerId,
+                completedAtMs: 11,
+                credential: .staticCredential(kind: .apiKey, secret: "invented-new-key")
+            ))
+        }
+        func start() throws -> TokenMeterViewModel {
+            makeModel(
+                credentials: AuthFileCredentialStore(fileURL: loginFile),
+                bridge: bridge,
+                metadata: try ProviderManagementStore(storageDirectory: records)
+            )
+        }
+
+        let model = try start()
+        XCTAssertEqual(Set(model.cards.map(\.provider.id)), Set(kept))
+        for providerId in kept {
+            await model.refresh(providerId: providerId)
+        }
+        XCTAssertEqual(Set(bridge.usageRequests.map(\.providerId)), Set(kept))
+        XCTAssertTrue(model.cards.allSatisfy { $0.error == nil })
+        XCTAssertNil(model.managementError)
+
+        await model.register(
+            providerId: "umans", method: .apiKey, inputs: LoginInputs(apiKey: "invented-typed-key")
+        )
+        model.remove(providerId: "zai")
+
+        let expected = Set(kept).subtracting(["zai"]).union(["umans"])
+        XCTAssertEqual(Set(model.cards.map(\.provider.id)), expected)
+        XCTAssertTrue(model.cards.allSatisfy { $0.error == nil })
+        XCTAssertNil(model.managementError)
+        XCTAssertEqual(Set(try start().cards.map(\.provider.id)), expected, "after a restart")
+        XCTAssertFalse(bridge.usageRequests.contains { $0.providerId == "nekos" })
+        XCTAssertEqual(try Data(contentsOf: nekosFile), recordBefore)
+        XCTAssertEqual(try nekosLogin(), loginBefore)
+    }
+
     func testDamagedAuthFileWithRemovedProviderEntriesKeepsBackupAndRecords() async throws {
         let directory = temporaryStoreDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -243,7 +243,7 @@ export const githubCopilotAuth: AuthModule = {
 function loginApiKey(inputs: LoginInputs, events: AuthEvents, signal: AbortSignal): LoginResult {
   events.onEvent({
     type: "pasteHint",
-    detail: "Paste a GitHub personal access token with Copilot access.",
+    detail: "Copilot 권한이 있는 GitHub 개인 액세스 토큰을 입력해 주세요.",
   });
   if (signal.aborted) {
     throw cancelled();

@@ -16,12 +16,13 @@ import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, isRecord } from "../protocol";
+import type { BridgeErrorKind } from "../protocol";
 
 const PROVIDER_ID = "synthetic";
 const CONNECTOR_VERSION = "synthetic-1";
 const MODELS_URL = "https://api.synthetic.new/openai/v1/models";
 const DASHBOARD_URL = "https://dev.synthetic.new/docs/api/overview";
-const PASTE_HINT = "Copy your API key from the Synthetic dashboard";
+const PASTE_HINT = "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요.";
 /** OMP `VALIDATION_TIMEOUT_MS` in packages/ai/src/registry/api-key-validation.ts. */
 const VALIDATION_TIMEOUT_MS = 15_000;
 
@@ -80,6 +81,21 @@ function dollars(value: unknown): number | undefined {
   return typeof value === "string" ? finiteNumber(Number(value.replace(/^\$/, "").replaceAll(",", "").trim())) : undefined;
 }
 
+/** A refusal sent inside HTTP 200, in the OpenAI-compatible error shape. */
+function refusalKind(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer)) return undefined;
+  const error = answer["error"];
+  if (error === undefined || error === null || error === false) return undefined;
+  const type = isRecord(error) && typeof error["type"] === "string" ? error["type"] : "";
+  const code = isRecord(error) && typeof error["code"] === "string" ? error["code"] : "";
+  if (type === "rate_limit_error" || code === "rate_limit_exceeded") return "rateLimited";
+  if (type === "permission_error" || code === "insufficient_quota") return "permissionDenied";
+  if (type === "authentication_error" || code === "invalid_api_key") return "authRequired";
+  // A named error the login does not know is the service's own trouble, not the key's.
+  if (type !== "" || code !== "") return "upstreamError";
+  return "authRequired";
+}
+
 const reader: UpstreamReader = {
   id: syntheticUsageProvider.id,
   async fetchUsage(params, context) {
@@ -95,8 +111,11 @@ const reader: UpstreamReader = {
     const plan = report?.limits ?? [], earlier = earlierLimits(answer);
     const limits = [
       ...earlier.filter(({ id }) => plan.every((limit) => limit.id !== id)),
-      // The plan names only a share; the amounts beside it say more.
-      ...plan.map((limit) => ({ ...limit, amount: earlier.find(({ id, amount }) => id === limit.id && amount.limit !== undefined)?.amount ?? limit.amount })),
+      // The plan names only a share; the amounts beside it say more, and the share stays when they have none.
+      ...plan.map((limit) => {
+        const beside = earlier.find(({ id, amount }) => id === limit.id && amount.limit !== undefined);
+        return beside === undefined ? limit : { ...limit, amount: { ...limit.amount, ...beside.amount } };
+      }),
     ];
     return limits.length === 0 ? null : { limits };
   },
@@ -146,7 +165,7 @@ export async function loginSynthetic(
   events.onEvent({ type: "waiting", detail: "Validating API key..." });
   try {
     // OMP `validateApiKeyAgainstModelsEndpoint`: GET models, Bearer, 15s timeout.
-    await callProviderHttp({
+    const validation = await callProviderHttp({
       call: {
         url: MODELS_URL,
         method: "GET",
@@ -156,6 +175,10 @@ export async function loginSynthetic(
       signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
       endpointLabel: "Synthetic models",
     });
+    const refusal = refusalKind(await validation.json());
+    if (refusal !== undefined) {
+      throw new BridgeError(refusal, "Synthetic key validation was refused");
+    }
   } catch (error) {
     if (signal.aborted) {
       throw cancelled();

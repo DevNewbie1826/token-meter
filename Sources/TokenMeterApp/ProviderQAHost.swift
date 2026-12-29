@@ -6,22 +6,17 @@ import TokenMeterCore
 /// A QA-only host of the production management and quota views. No accounts,
 /// credentials, reports, or rows are seeded. Registration uses BridgeClient,
 /// auth.json, the real adapter/parser, and the real Swift decoder/projector.
-struct NekosQAHost: View {
+struct ProviderQAHost: View {
     @ObservedObject var model: TokenMeterViewModel
     let openManagement: () -> Void
     @State private var refreshWasActive = false
     @State private var completedRefreshes = 0
 
     static func bridge(environment: [String: String]) -> BridgeClient? {
-        guard environment["TOKEN_METER_QA_FIXTURE"] == "1" else { return nil }
-        let executable: String
-        if let override = environment["TOKEN_METER_QA_NEKOS_BRIDGE"] {
-            executable = override
-        } else if environment["TOKEN_METER_QA_SCENARIO"] != nil {
-            executable = Bundle.main.bundleURL
-                .appendingPathComponent("Contents/Resources/token-meter-qa-bridge").path
-        } else { return nil }
-        return BridgeClient(executableURL: URL(fileURLWithPath: executable))
+        guard environment["TOKEN_METER_QA_FIXTURE"] == "1",
+              environment["TOKEN_METER_QA_SCENARIO"] != nil else { return nil }
+        return BridgeClient(executableURL: Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Resources/token-meter-qa-bridge"))
     }
 
     static func announceReady(environment: [String: String]) {
@@ -40,7 +35,7 @@ struct NekosQAHost: View {
                 Text("Offline provider QA - not live upstream; management progress is simulated")
                 MenuPanelView(model: model, openManagement: openManagement)
                 Text(String(completedRefreshes))
-                    .accessibilityIdentifier("nekos-qa-refresh-count")
+                    .accessibilityIdentifier("qa-refresh-count")
             }
         }
         .onReceive(model.$refreshingProviderIDs) { providers in

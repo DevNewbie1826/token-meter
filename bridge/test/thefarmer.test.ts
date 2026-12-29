@@ -335,7 +335,7 @@ test("rejects another provider id before HTTP", async () => {
   let calls = 0;
   const fetcher: Fetcher = async () => { calls++; return new Response(sample); };
   // When
-  const result = thefarmerConnector.fetchUsage({ request: { ...request, providerId: "nekos" }, fetcher, nowMs: NOW });
+  const result = thefarmerConnector.fetchUsage({ request: { ...request, providerId: "umans" }, fetcher, nowMs: NOW });
   // Then
   await expect(result).rejects.toMatchObject({ kind: "invalidProvider" });
   expect(calls).toBe(0);
