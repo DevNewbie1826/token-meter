@@ -252,7 +252,7 @@ describe("kimiCodeConnector", () => {
       label: "5h limit",
       resolvedFraction: 1,
       severity: "exhausted",
-      resetsAtMs: new Date(2026, 7, 19, 18, 48, 46).getTime(),
+      resetsAtMs: Date.parse("2026-08-19T18:48:46+08:00"),
     });
     expect(JSON.stringify(response)).not.toContain(ACCESS);
     expect(JSON.stringify(response)).not.toContain("Usage limit reached");

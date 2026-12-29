@@ -42,12 +42,7 @@ DATA_BEFORE="$(fingerprint_data_dir)"
 verify_bundle_integrity "$BACKUP_APP"
 swap_log "from $(describe_app "$CURRENT_APP") to $(describe_app "$BACKUP_APP")"
 
-mkdir -p "$STAGE_ROOT"
-copy_bundle "$BACKUP_APP" "$STAGE_ROOT/$APP_NAME"
-if ! verify_bundle_integrity "$STAGE_ROOT/$APP_NAME"; then
-  rm -rf "${STAGE_ROOT:?}"
-  exit 1
-fi
+stage_bundle "$BACKUP_APP"
 
 if [[ -d "$CURRENT_APP" ]]; then
   mkdir -p "$SWAP_OLD_ROOT"
