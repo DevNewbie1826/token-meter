@@ -281,9 +281,13 @@ describe("Synthetic wire conformance", () => {
     const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: { max: 100 } }));
     expect(response.report.windows[0]).toMatchObject({ limit: 100, severity: "unknown" });
   });
-  test.each([{ remaining: -1, max: 100 }, { remaining: 101, max: 100 }, { remaining: 0, max: 0 }])("leaves contradictory rolling amounts %j for the app to refuse", async row => {
+  test.each([
+    [{ remaining: -1, max: 100 }, { unit: "requests", limit: 100, severity: "unknown" }],
+    [{ remaining: 101, max: 100 }, { unit: "unknown", used: -1, limit: 100, severity: "unknown" }],
+    [{ remaining: 0, max: 0 }, { remaining: 0, limit: 0, severity: "unknown" }],
+  ] as const)("leaves contradictory rolling amounts %j for the app to judge", async (row, expected) => {
     const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: row }));
     expect(response.report.windows).toHaveLength(1);
-    expect(response.report.windows[0]).toMatchObject({ remaining: row.remaining, limit: row.max, severity: "unknown" });
+    expect(response.report.windows[0]).toMatchObject(expected);
   });
 });

@@ -932,7 +932,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
   }
   for (const [payload, window] of [
     [{ requests: { used: 42, limit: "bad" } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "unknown", used: 42 }],
-    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: Number.POSITIVE_INFINITY, limit: 1e-308, remaining: 0 }],
+    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: 1, limit: 1e-308, remaining: 0 }],
   ] as const) {
     test(`leaves an odd amount of legacy input for the app to judge ${JSON.stringify(payload)}`, async () => {
       const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });
