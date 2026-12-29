@@ -725,8 +725,29 @@ async function fetchAntigravityWindows(
   }
   if (summary !== undefined) {
     const windows = summaryWindows(summary);
-    if (windows !== undefined) return windows;
+    if (windows !== undefined) {
+      return lacksGeminiGroup(summary) ? withGeminiWindow(windows, await catalogWindows(access, projectId, fetcher, signal, nowMs)) : windows;
+    }
   }
+  return await catalogWindows(access, projectId, fetcher, signal, nowMs);
+}
+
+/** For some accounts the summary carries only the third-party group ("3p-…"), and Gemini is metered in the model catalog alone. */
+function lacksGeminiGroup(summary: unknown): boolean {
+  const groups = isRecord(summary) ? summaryArray(summary["groups"]).filter(isRecord) : [];
+  const ids = groups.flatMap(group => summaryArray(group["buckets"]).filter(isRecord).map(bucket => String(bucket["bucketId"])));
+  return ids.length > 0 && ids.every(id => id.startsWith("3p-"));
+}
+
+function withGeminiWindow(windows: UsageWindow[], catalog: readonly UsageWindow[]): UsageWindow[] {
+  const gemini = catalog.filter(window => window.id.startsWith(`${PROVIDER_ID}:google:`))
+    .map(window => ({ ...window, label: "Gemini models" }));
+  return [...gemini, ...windows];
+}
+
+async function catalogWindows(
+  access: string, projectId: string, fetcher: Fetcher, signal: AbortSignal, nowMs: number,
+): Promise<UsageWindow[]> {
   const payload = await postAntigravityQuota(FETCH_AVAILABLE_MODELS_PATH, access, projectId, fetcher, signal);
   if (!isRecord(payload) || (payload["models"] !== undefined && !isRecord(payload["models"]))) {
     throw new BridgeError("malformedPayload", "antigravity legacy quota response must contain a models object");

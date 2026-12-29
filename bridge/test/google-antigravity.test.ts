@@ -1131,6 +1131,26 @@ describe("Antigravity current summary contract", () => {
     expectNoModelFields(response);
   });
 
+  test("a summary with only the third-party group takes the Gemini amount from the catalog", async () => {
+    const fetcher = mockFetcher({
+      [`POST ${SUMMARY_URL}`]: { status: 200, body: { groups: [{ displayName: "Claude and GPT models", buckets: [
+        { bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 },
+        { bucketId: "3p-5h", window: "5h", remainingFraction: 1 },
+      ] }] } },
+      [`POST ${USAGE_URL}`]: { status: 200, body: { models: {
+        "gemini-3-flash": { modelProvider: "MODEL_PROVIDER_GOOGLE", quotaInfo: { remainingFraction: 0.75, resetTime: new Date(NOW_MS + 3_600_000).toISOString() } },
+        tab_preview: { modelProvider: "MODEL_PROVIDER_GOOGLE", quotaInfo: { remainingFraction: 1 } },
+        "claude-opus": { modelProvider: "MODEL_PROVIDER_ANTHROPIC", quotaInfo: { remainingFraction: 1, resetTime: new Date(NOW_MS + 7_200_000).toISOString() } },
+      } } },
+    });
+    const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
+    expect(response.report.windows.map(w => [w.label, w.resolvedFraction, w.resetsAtMs])).toEqual([
+      ["Gemini models", 0.25, NOW_MS + 3_600_000],
+      ["Claude and GPT models - weekly", 0, undefined],
+      ["Claude and GPT models - 5h", 0, undefined],
+    ]);
+  });
+
   test("preserves remaining-only amounts including zero without percentage or denominator", async () => {
     const fetcher = mockFetcher({ [`POST ${SUMMARY_URL}`]: { status: 200, body: remainingFixture } });
     const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });

@@ -332,6 +332,13 @@ function withLimit(quota: unknown): unknown {
   return onlyLeft ? { ...quota, limit: NO_LIMIT } : quota;
 }
 
+/** An account metered by the month still gets a weekly quota that never moves: whole, and without a "used" field. */
+function isUnmeteredWeek(usage: unknown, usages: unknown): boolean {
+  return isRecord(usage) && usage["used"] === undefined && isAmount(usage["remaining"]) &&
+    Number(usage["remaining"]) === Number(usage["limit"]) &&
+    isRecord(usages) && isRecord(usages["limit_month_total"]);
+}
+
 const reader: UpstreamReader = {
   id: kimiUsageProvider.id,
   async fetchUsage(params, context) {
@@ -341,10 +348,10 @@ const reader: UpstreamReader = {
         const response = await context.fetch(target, init);
         const answer: unknown = response.ok ? await response.clone().json().catch(() => undefined) : undefined;
         if (!isRecord(answer)) return response;
-        const { usage, totalQuota, limits } = answer;
+        const { usage, totalQuota, limits, usages } = answer;
         return Response.json({
           ...answer,
-          usage: withLimit(usage),
+          usage: isUnmeteredWeek(usage, usages) ? undefined : withLimit(usage),
           totalQuota: withLimit(totalQuota),
           limits: Array.isArray(limits) ? limits.map(withLimit) : limits,
         });
