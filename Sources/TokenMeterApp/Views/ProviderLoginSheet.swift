@@ -80,12 +80,29 @@ struct ProviderLoginSheet: View {
     let provider: ProviderCapability
     let method: AuthMethod
     @ObservedObject var model: TokenMeterViewModel
+    let accountRef: String?
     @Environment(\.dismiss) private var dismiss
 
     @State private var fieldValues: [ProviderLoginFieldKind: String] = [:]
-    @State private var accountLabel = ""
+    @State private var accountLabel: String
     @State private var isRunning = false
     @State private var promptValue = ""
+    @State private var dismissedAfterStore = false
+    @State private var attemptedRun = false
+
+    init(
+        provider: ProviderCapability,
+        method: AuthMethod,
+        model: TokenMeterViewModel,
+        accountRef: String? = nil,
+        initialAccountLabel: String = ""
+    ) {
+        self.provider = provider
+        self.method = method
+        self._model = ObservedObject(wrappedValue: model)
+        self.accountRef = accountRef
+        self._accountLabel = State(initialValue: initialAccountLabel)
+    }
 
     private var fields: [ProviderLoginField] {
         ProviderLoginFieldPolicy.fields(for: provider, method: method)
@@ -113,6 +130,8 @@ struct ProviderLoginSheet: View {
                 Label(model.errorText(error), systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
+            } else if !isRunning, attemptedRun, let managementError = model.managementError {
+                Text(managementError)
             }
 
             HStack {
@@ -138,13 +157,19 @@ struct ProviderLoginSheet: View {
         .task {
             // Providers with no upfront fields (OAuth browser/device)
             // begin their bridge session as soon as the sheet appears.
-            if fields.isEmpty && !isRunning && !model.isRegistered(provider.id) {
+            if fields.isEmpty && !isRunning {
                 await run()
             }
         }
-        .onChange(of: model.isRegistered(provider.id)) { _, registered in
-            if registered {
+        .onChange(of: model.storedLoginNotice) { _, notice in
+            if notice?.providerId == provider.id {
+                dismissedAfterStore = true
                 dismiss()
+            }
+        }
+        .onDisappear {
+            if isRunning {
+                model.cancelLogin(providerId: provider.id)
             }
         }
     }
@@ -263,14 +288,16 @@ struct ProviderLoginSheet: View {
     private func run() async {
         guard !isRunning else { return }
         isRunning = true
-        await model.register(
+        attemptedRun = true
+        let stored = await model.register(
             providerId: provider.id,
             method: method,
             inputs: ProviderLoginFieldPolicy.loginInputs(from: fieldValues),
-            accountLabel: accountLabel
+            accountLabel: accountLabel,
+            replacingAccountRef: accountRef
         )
         isRunning = false
-        if model.isRegistered(provider.id) {
+        if stored && !dismissedAfterStore {
             dismiss()
         }
     }
@@ -283,10 +310,11 @@ struct ProviderLoginSheet: View {
     }
 
     private var title: String {
-        "\(provider.displayName) \(actionTitle)"
+        accountRef == nil ? "\(provider.displayName) \(actionTitle)" : "\(provider.displayName) 다시 로그인"
     }
 
     private var actionTitle: String {
+        if accountRef != nil { return "다시 로그인" }
         switch method {
         case .apiKey: "API 키 등록"
         case .browser: "브라우저 로그인"
@@ -295,6 +323,9 @@ struct ProviderLoginSheet: View {
     }
 
     private var subtitle: String {
+        if accountRef != nil {
+            return "같은 계정의 로그인만 바꿉니다. 계정 이름과 순서는 그대로 남습니다."
+        }
         switch method {
         case .apiKey:
             "입력한 키는 브리지 인증 모듈로 전송되어 검증되며, 반환된 자격 증명만 auth.json 파일에 저장됩니다."

@@ -370,6 +370,34 @@ final class MultiAccountTests: XCTestCase {
         model.requestRelogin(providerId: "github-copilot", accountRef: "missing-ref")
         XCTAssertNil(model.reloginRequest)
     }
+
+    func testAuthRequiredCardShowsOneReloginButtonAndCleanCardShowsNone() async throws {
+        let bridge = AppTestBridge()
+        let credentials = AppTestCredentialStore()
+        bridge.usageHandler = { request in .report(multiAccountReport(request)) }
+        let clock = MutableAppTestClock(nowMs: t0)
+        let model = makeModel(credentials: credentials, bridge: bridge, clock: clock)
+        stubLogin(bridge, credential: .staticCredential(kind: .apiKey, secret: "first-key"))
+        await model.register(
+            providerId: "github-copilot", method: .apiKey, inputs: LoginInputs(apiKey: "key"))
+        let healthy = try XCTUnwrap(model.card(for: "github-copilot"))
+        let healthyView = MenuPanelView(model: model, openManagement: {})
+            .providerCard(healthy)
+        XCTAssertFalse(
+            renderedParts(of: healthyView, as: String.self).contains("다시 로그인"))
+
+        bridge.usageHandler = { _ in .failure(.authRequired) }
+        clock.advance(byMilliseconds: RefreshCoordinator.defaultRefreshIntervalMs)
+        await model.refreshDueAccounts()
+        let refused = try XCTUnwrap(model.card(for: "github-copilot"))
+        let refusedView = MenuPanelView(model: model, openManagement: {})
+            .providerCard(refused)
+        let labels = renderedParts(of: refusedView, as: String.self)
+        XCTAssertEqual(
+            labels.filter { $0 == "다시 로그인" }.count, 1,
+            "a refused login offers one relogin button"
+        )
+    }
 }
 
 private func multiAccountReport(_ request: UsageRequest, fraction: Double = 0.25) -> UsageReport {

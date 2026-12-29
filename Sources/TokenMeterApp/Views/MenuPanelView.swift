@@ -83,9 +83,14 @@ struct MenuPanelView: View {
                 }
                 Spacer()
                 Button {
-                    Task { await model.refresh(providerId: card.provider.id) }
+                    Task {
+                        await model.refresh(
+                            providerId: card.provider.id, accountRef: card.accountRef)
+                    }
                 } label: {
-                    if model.refreshingProviderIDs.contains(card.provider.id) {
+                    if model.isRefreshing(
+                        providerId: card.provider.id, accountRef: card.accountRef
+                    ) {
                         ProgressView()
                             .controlSize(.small)
                     } else {
@@ -93,8 +98,9 @@ struct MenuPanelView: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .disabled(model.refreshingProviderIDs.contains(card.provider.id))
-                .accessibilityIdentifier("provider-refresh-\(card.provider.id)")
+                .disabled(model.isRefreshing(
+                    providerId: card.provider.id, accountRef: card.accountRef))
+                .accessibilityIdentifier(refreshIdentifier(for: card))
                 freshnessLabel(card)
             }
 
@@ -119,6 +125,15 @@ struct MenuPanelView: View {
                     .foregroundStyle(.orange)
                     .accessibilityLabel("오류. \(errorMessage)")
             }
+
+            if card.error?.suspendsUntilCredentialChange == true {
+                Button("다시 로그인") {
+                    model.requestRelogin(
+                        providerId: card.provider.id, accountRef: card.accountRef)
+                    openManagement()
+                }
+                .accessibilityIdentifier(reloginIdentifier(for: card))
+            }
         }
         .padding(14)
         .background(.background.secondary)
@@ -129,6 +144,18 @@ struct MenuPanelView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(card.provider.displayName), \(card.accountName)")
+    }
+
+    private func refreshIdentifier(for card: ProviderQuotaCard) -> String {
+        model.isPrimaryAccount(providerId: card.provider.id, accountRef: card.accountRef)
+            ? "provider-refresh-\(card.provider.id)"
+            : "provider-refresh-\(card.provider.id)-\(card.accountRef)"
+    }
+
+    private func reloginIdentifier(for card: ProviderQuotaCard) -> String {
+        model.isPrimaryAccount(providerId: card.provider.id, accountRef: card.accountRef)
+            ? "provider-relogin-\(card.provider.id)"
+            : "provider-relogin-\(card.provider.id)-\(card.accountRef)"
     }
 
     @ViewBuilder
