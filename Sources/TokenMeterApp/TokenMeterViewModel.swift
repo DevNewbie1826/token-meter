@@ -24,6 +24,20 @@ struct ReloginRequest: Equatable, Identifiable, Sendable {
     }
 }
 
+/// Tells the login sheet that its new login is stored, before the first
+/// usage fetch runs.
+struct StoredLoginNotice: Equatable, Identifiable, Sendable {
+    let id: UUID
+    let providerId: String
+    let accountRef: String
+
+    init(providerId: String, accountRef: String) {
+        self.id = UUID()
+        self.providerId = providerId
+        self.accountRef = accountRef
+    }
+}
+
 @MainActor
 final class TokenMeterViewModel: ObservableObject {
     @Published private(set) var catalog = ProviderCatalog.locked
@@ -36,6 +50,8 @@ final class TokenMeterViewModel: ObservableObject {
     @Published var managementError: String?
     /// Asks the management window to open the login sheet for one account.
     @Published var reloginRequest: ReloginRequest?
+    /// Set when a login has been stored, before its first fetch finishes.
+    @Published private(set) var storedLoginNotice: StoredLoginNotice?
     /// Called when a login that sent the user to the browser has ended, unless
     /// the user cancelled it.
     var onBrowserLoginEnded: (@MainActor () -> Void)?
@@ -263,6 +279,7 @@ final class TokenMeterViewModel: ObservableObject {
     /// value travels only through the session's stdin pipe.
     func respondToPrompt(providerId: String, value: String) {
         guard let active = activeLogins[providerId],
+              !active.cancelled,
               let prompt = authenticationProgress[providerId]?.prompt
         else { return }
         active.session.sendPromptResponse(id: prompt.id, value: value)
@@ -723,6 +740,11 @@ final class TokenMeterViewModel: ObservableObject {
             inputs: inputs
         ))
         let token = UUID()
+        if let earlier = activeLogins[provider.id] {
+            // Only one login per provider is kept; a login that takes its
+            // place ends the earlier helper instead of leaving it orphaned.
+            earlier.session.cancel()
+        }
         activeLogins[provider.id] = ActiveLogin(
             token: token,
             session: session,
@@ -744,7 +766,9 @@ final class TokenMeterViewModel: ObservableObject {
         let eventTask = Task { [weak self] in
             for await event in session.events {
                 guard let self, !self.isQuitting,
-                      self.activeLogins[provider.id]?.token == token else { return }
+                      let active = self.activeLogins[provider.id],
+                      active.token == token,
+                      !active.cancelled else { return }
                 self.handle(event: event, providerId: provider.id, method: method)
             }
         }
@@ -918,6 +942,7 @@ final class TokenMeterViewModel: ObservableObject {
         cards.removeAll { $0.provider.id == provider.id && $0.accountRef == accountRef }
         cards.append(emptyCard(for: account, provider: provider, error: nil))
         sortCards()
+        storedLoginNotice = StoredLoginNotice(providerId: provider.id, accountRef: accountRef)
         if existingIndex != nil {
             // A new login ends an old refusal and any fetch still using the
             // previous login.

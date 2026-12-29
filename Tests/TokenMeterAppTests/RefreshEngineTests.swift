@@ -414,6 +414,40 @@ final class RefreshEngineTests: XCTestCase {
         )
     }
 
+    func testTheModelAnnouncesTheStoredLoginBeforeTheFirstFetchFinishes() async throws {
+        let bridge = AppTestBridge()
+        stubLogins(bridge)
+        let model = makeModel(bridge: bridge, clock: MutableAppTestClock(nowMs: t0))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        bridge.usageGate = { [gate] in
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let fetchStarted = expectation(description: "first fetch started")
+        bridge.onUsageStarted = { fetchStarted.fulfill() }
+        let stored = expectation(description: "stored login announced while the fetch waits")
+        var fired = false
+        var cancellable: AnyCancellable?
+        cancellable = model.$storedLoginNotice.sink { notice in
+            guard !fired, notice?.providerId == "synthetic" else { return }
+            fired = true
+            stored.fulfill()
+        }
+        let registration = Task {
+            await model.register(
+                providerId: "synthetic", method: .apiKey, inputs: LoginInputs(apiKey: "a"))
+        }
+        await fulfillment(of: [fetchStarted], timeout: 2)
+        await fulfillment(of: [stored], timeout: 2)
+        XCTAssertNotNil(
+            model.accountRef(for: "synthetic"),
+            "the login is stored while its first fetch is still running"
+        )
+        release.yield(())
+        await registration.value
+        cancellable?.cancel()
+    }
+
     // MARK: - Rule 4 + D8: 401 suspends and removes old values as current
 
     func testAuthRequiredPurgesRowsAndStopsAutomaticRetries() async throws {
