@@ -38,6 +38,8 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
     case upstream(String)
     /// A local dependency (bundled bridge helper) failed.
     case dependency(String)
+    /// The fixed local callback port for a browser login is held by another program.
+    case callbackPortInUse
     /// TokenMeter's own bug.
     case internalError(String)
     /// A usage operation failed after rotating a credential. Callers persist
@@ -90,7 +92,7 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
                 underlying: underlying.redacting(secrets: secrets)
             )
         case .missingCredential, .authRequired, .permissionDenied,
-             .rateLimited, .noData, .timeout:
+             .rateLimited, .noData, .timeout, .callbackPortInUse:
             return self
         }
     }
@@ -113,6 +115,7 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
         case .partialPayload: return "partialPayload"
         case .upstream: return "upstreamError"
         case .dependency: return "dependencyUnavailable"
+        case .callbackPortInUse: return "callbackPortInUse"
         case .internalError: return "internalError"
         case .credentialUpdated(_, let underlying): return underlying.wireCode
         }
@@ -136,7 +139,7 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
         case .credentialUpdated(_, let underlying):
             return underlying.wireMessage
         case .missingCredential, .authRequired, .permissionDenied, .noData,
-             .timeout, .rateLimited:
+             .timeout, .rateLimited, .callbackPortInUse:
             return nil
         }
     }
@@ -176,6 +179,8 @@ public enum BridgeServiceError: Error, Equatable, Sendable {
             self = .upstream(message ?? "upstream failure")
         case "dependencyUnavailable":
             self = .dependency(message ?? "dependency failure")
+        case "callbackPortInUse":
+            self = .callbackPortInUse
         case "internalError":
             self = .internalError(message ?? "internal error")
         default:

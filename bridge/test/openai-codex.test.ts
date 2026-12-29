@@ -1163,7 +1163,7 @@ describe("openaiCodexAuth — browser login", () => {
     expect(error.message).toContain("cancel");
   });
 
-  test("maps a busy port 1455 to dependencyUnavailable without any token call", async () => {
+  test("maps a busy port 1455 to callbackPortInUse without any token call", async () => {
     const blocker = Bun.serve({ hostname: "127.0.0.1", port: 1455, fetch: () => new Response("no") });
     try {
       const fetcher = mockFetcher([]);
@@ -1174,7 +1174,7 @@ describe("openaiCodexAuth — browser login", () => {
           readPaste: async () => AUTH_CODE,
         }),
       );
-      expect(error.kind).toBe("dependencyUnavailable");
+      expect(error.kind).toBe("callbackPortInUse");
       expect(error.message).toContain("1455");
       expect(error.message).toContain("device");
       expect(fetcher.calls.length).toBe(0);

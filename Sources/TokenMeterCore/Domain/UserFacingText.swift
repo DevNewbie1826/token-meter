@@ -116,6 +116,12 @@ public enum UserFacingText {
             )
         case .dependency:
             return "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
+        case .callbackPortInUse:
+            return textByLogin(
+                place,
+                usage: "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요.",
+                login: "1455번 포트를 다른 프로그램이 쓰고 있습니다. 기기 인증으로 로그인해 주세요."
+            )
         case .invalidRequest, .invalidProvider, .policyViolation, .internalError:
             return textByLogin(
                 place,

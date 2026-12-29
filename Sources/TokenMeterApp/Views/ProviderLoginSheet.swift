@@ -127,7 +127,7 @@ struct ProviderLoginSheet: View {
             }
 
             if let error = model.authenticationErrors[provider.id] {
-                Label(model.errorText(error), systemImage: "exclamationmark.triangle.fill")
+                Label(model.loginErrorText(error, method: method), systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
             } else if !isRunning, attemptedRun, let managementError = model.managementError {
