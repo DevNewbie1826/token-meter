@@ -401,12 +401,13 @@ describe("zaiConnector — quota mapping", () => {
         severity: "unknown",
       },
     ],
-  ] as const)("emits impossible sole credit rows that the app decoder rejects: %j", async (amounts, expected) => {
+  ] as const)("emits impossible sole credit rows the app refuses, and an overflowing share it accepts as used up: %j", async (amounts, expected) => {
     const fetcher = mockFetcher({ [`GET ${QUOTA_URL}`]: {
       status: 200, body: { success: true, data: { limits: [{ type: "CREDIT_LIMIT", ...amounts }] } },
     } });
     const response = await zaiConnector.fetchUsage({ request: zaiUsageRequest(), fetcher, nowMs: NOW_MS });
-    // The app's decoder refuses each of these rows. As the only row that is an
+    // The app's decoder refuses each of these rows except the overflowing
+    // share, which it accepts as used up. A refused row as the only one is an
     // error of the whole answer; beside a good one it would count as unread.
     expect(response.report.windows).toEqual([expected]);
   });
