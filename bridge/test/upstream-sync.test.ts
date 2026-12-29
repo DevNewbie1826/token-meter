@@ -175,7 +175,7 @@ describe("sync-upstream --check", () => {
 
     const result = checkAgainstRoot(target, root, pin.tag);
     const byId = (id: string) => result.providers.find(provider => provider.provider === id)!;
-    expect(result.providers).toHaveLength(12);
+    expect(result.providers).toHaveLength(Object.keys(pin.answers).length);
     expect(byId("zai").quota.changed).toContain("packages/ai/src/usage/zai.ts");
     expect(byId("zai").answer.changed).toContain("packages/ai/test/zai-usage.test.ts");
     expect(byId("kimi").quota.changed).toContain("packages/ai/src/usage/kimi.ts");
