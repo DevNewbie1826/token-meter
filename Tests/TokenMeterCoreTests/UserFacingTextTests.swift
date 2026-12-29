@@ -408,6 +408,7 @@ final class UserFacingTextTests: XCTestCase {
     func testManagementSentencesAreKoreanWithAction() {
         let sentences = [
             UserFacingText.Management.removalFailed,
+            UserFacingText.Management.removalLoginDeleteFailed,
             UserFacingText.Management.credentialSaveFailed,
             UserFacingText.Management.accountSaveFailed,
             UserFacingText.Management.accountUpdateSaveFailed,

@@ -480,7 +480,7 @@ final class TokenMeterViewModel: ObservableObject {
         if keptRecord {
             managementError = UserFacingText.Management.removalFailed
         } else if keptLogin {
-            managementError = UserFacingText.Management.previousLoginDeleteFailed
+            managementError = UserFacingText.Management.removalLoginDeleteFailed
         } else {
             managementError = nil
         }
@@ -494,7 +494,7 @@ final class TokenMeterViewModel: ObservableObject {
         case .recordKept:
             managementError = UserFacingText.Management.removalFailed
         case .loginKept:
-            managementError = UserFacingText.Management.previousLoginDeleteFailed
+            managementError = UserFacingText.Management.removalLoginDeleteFailed
         }
     }
 

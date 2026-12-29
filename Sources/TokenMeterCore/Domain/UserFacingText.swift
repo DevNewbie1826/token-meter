@@ -157,6 +157,8 @@ public static func error(
     public enum Management {
         public static let removalFailed =
             "등록 정보와 자격 증명을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요."
+        public static let removalLoginDeleteFailed =
+            "계정은 제거했지만 저장된 로그인을 지우지 못했습니다. 저장 공간과 파일 권한을 확인해 주세요."
         public static let credentialSaveFailed =
             "로그인 정보를 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 등록해 주세요."
         public static let accountSaveFailed =

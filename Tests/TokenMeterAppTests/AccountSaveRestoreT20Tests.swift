@@ -330,7 +330,7 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
 
         XCTAssertEqual(
             model.managementError,
-            UserFacingText.Management.previousLoginDeleteFailed
+            UserFacingText.Management.removalLoginDeleteFailed
         )
         XCTAssertFalse(model.isRegistered("synthetic"))
         XCTAssertNil(model.card(for: "synthetic"))
