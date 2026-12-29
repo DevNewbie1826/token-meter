@@ -32,7 +32,6 @@
  * - Typed errors come from the shared connection: 401 authRequired, 403
  *   permissionDenied, 429 rateLimited with Retry-After, deadline timeout,
  *   malformed/invalid answer malformedPayload, upstreamError and transport.
- *   A credential the copy skips (expired token, no request) is authRequired.
  * - A refusal (401, 403, 429) at either billing address fails the refresh. When
  *   one of the two fails otherwise and the other yields limits, the
  *   connection appends an unread row instead of dropping or zeroing it; both
@@ -41,9 +40,8 @@
  *   parent cancellation is timeout, never optional success) and is merged
  *   into a rotated credential; the copy's duplicate lookup gets an empty
  *   answer. Billing calls keep the request deadline and reject redirects.
- * - The copy compares expiresAt and the inferred-weekly period with
- *   Date.now(); the credential expiry is handed over on that clock (same
- *   remaining lifetime as nowMs) so expired tokens are still skipped.
+ * - The copy is not told when the login ends: the service decides whether it
+ *   still takes one that cannot be renewed.
  * - Wire severity uses shared bridge bands (severityForFraction via the
  *   connection), window ids/labels stay the copy's limit id/label, and 1.3.0
  *   has no metadata or notes field (upstream billingKind, endpoint, advisory
@@ -358,40 +356,6 @@ const rotateXaiToken = durableRotation(exchangeXaiToken);
 // Usage connector (unchanged upstream copy through fetchUpstreamUsage)
 // ---------------------------------------------------------------------------
 
-function amountValue(value: unknown): number | undefined {
-  if (!isRecord(value)) return undefined;
-  const raw = value["val"];
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw >= 0 ? raw : undefined;
-  if (typeof raw === "string" && raw.trim() !== "") {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  }
-  return undefined;
-}
-
-function isoMs(value: unknown): number | undefined {
-  if (typeof value !== "string" || value === "") return undefined;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/** What a monthly HTTP 200 answer means to the reader (upstream answers). */
-function monthlyProblem(answer: unknown): BridgeErrorKind | undefined {
-  if (!isRecord(answer)) return "malformedPayload";
-  const config = isRecord(answer["config"]) ? answer["config"] : {};
-  const limit = amountValue(config["monthlyLimit"]);
-  if (limit === 0) return "noData";
-  if (limit !== undefined && limit > 0) {
-    const used = amountValue(config["used"]);
-    const start = isoMs(config["billingPeriodStart"]);
-    const end = isoMs(config["billingPeriodEnd"]);
-    return used !== undefined && start !== undefined && end !== undefined && end > start
-      ? undefined
-      : "malformedPayload";
-  }
-  return config["monthlyLimit"] !== undefined || config["used"] !== undefined ? "malformedPayload" : "noData";
-}
-
 /** The two billing addresses have different limit names; userinfo is extra. */
 function xaiLimitCall(url: string): LimitCall | undefined {
   let parsed: URL;
@@ -410,27 +374,7 @@ function xaiLimitCall(url: string): LimitCall | undefined {
   // A refusal at one billing address holds for both, as does its waiting time.
   const ends = [401, 403, 429];
   if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends };
-  return { limit: "monthly", ends, problem: monthlyProblem };
-}
-
-/**
- * The copied reader compares expiresAt with the wall clock (Date.now()), while
- * the bridge decides freshness against the request's nowMs. Pass the same
- * remaining lifetime on the reader's clock so an expired token stays skipped
- * and a fresh one is still sent.
- */
-function readerRequest(request: BridgeRequest, credential: OAuthCredential, nowMs: number): BridgeRequest {
-  const expiresAtMs = credential.oauth.expiresAtMs;
-  if (expiresAtMs === undefined) {
-    return { ...request, credential };
-  }
-  return {
-    ...request,
-    credential: {
-      ...credential,
-      oauth: { ...credential.oauth, expiresAtMs: Date.now() + (expiresAtMs - nowMs) },
-    },
-  };
+  return { limit: "monthly", ends };
 }
 
 /** Provider-local clock seam; the registered connector uses native deadlines. */
@@ -474,13 +418,7 @@ export const createXaiOauthConnector = (
       // response, the stored identity or the access-token JWT subject.
       let email = oauth.oauth.identity?.["email"]?.trim().toLowerCase();
       let accountId = oauth.oauth.identity?.["accountId"];
-      // An expired token with no refresh material is skipped by the copy before
-      // any request; do not spend an identity lookup on it either.
-      const expiredWithoutRefresh =
-        oauth.oauth.expiresAtMs !== undefined &&
-        oauth.oauth.expiresAtMs <= nowMs &&
-        !hasRefreshMaterial(oauth.oauth);
-      if (!expiredWithoutRefresh && email === undefined) {
+      if (email === undefined) {
         const identity = await fetchXaiIdentity(oauth.oauth.access, fetcher, signal, timeoutSignal);
         if (identity !== null) {
           accountId = identity.accountId ?? accountId;
@@ -493,7 +431,7 @@ export const createXaiOauthConnector = (
 
       const read = () => fetchUpstreamUsage({
         reader: xaiOauthUsageProvider,
-        request: readerRequest(request, oauth, nowMs),
+        request: { ...request, credential: oauth },
         fetcher,
         signal,
         nowMs,

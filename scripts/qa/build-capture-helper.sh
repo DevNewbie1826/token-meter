@@ -27,9 +27,9 @@ xcrun swiftc \
   -warnings-as-errors \
   -parse-as-library \
   "$ROOT/scripts/qa/TokenMeterAXDriver.swift" \
-  "$ROOT/scripts/qa/NekosAXSignal.swift" \
-  "$ROOT/scripts/qa/NekosQALifecycle.swift" \
-  "$ROOT/scripts/qa/NekosAXScenario.swift" \
+  "$ROOT/scripts/qa/QAAXSignal.swift" \
+  "$ROOT/scripts/qa/QALifecycle.swift" \
+  "$ROOT/scripts/qa/QAWindowCapture.swift" \
   "$ROOT/scripts/qa/ProviderParityAXScenario.swift" \
   -D TOKEN_METER_QA \
   "$ROOT/Sources/TokenMeterApp/QACapture.swift" \

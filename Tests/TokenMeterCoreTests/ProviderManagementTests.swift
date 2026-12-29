@@ -16,7 +16,6 @@ final class ProviderManagementTests: XCTestCase {
         "github-copilot",
         "kimi-code",
         "minimax-code",
-        "nekos",
         "openai-codex",
         "opencode-go",
         "synthetic",
