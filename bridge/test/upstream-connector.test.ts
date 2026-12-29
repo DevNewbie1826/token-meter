@@ -9,6 +9,7 @@ import { xaiOauthUsageProvider } from "#upstream/usage/xai-oauth";
 import type { UpstreamAmount, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { fetchUpstreamUsage } from "../src/connectors/upstream";
 import { MAX_ANSWER_BYTES } from "../src/connectors/provider-http";
+import { minimaxCodeConnector } from "../src/providers/minimax-code";
 import type { LimitCall } from "../src/connectors/upstream";
 import { BridgeError, isRecord } from "../src/protocol";
 import type { BridgeCredential } from "../src/protocol";
@@ -215,6 +216,23 @@ describe("upstream connection: why there is no report", () => {
     expect(refused.message).not.toContain("private");
     expect((await minimax({ model_remains: [], base_resp: { status_code: 0 } })).kind).toBe("noData");
     expect((await minimax({ model_remains: [{}], base_resp: { status_code: 0 } })).kind).toBe("noData");
+  });
+
+  test("a rate limit inside HTTP 200 keeps its waiting time from the headers", async () => {
+    const error = await failure(minimaxCodeConnector.fetchUsage({
+      request: buildUsageRequest({
+        providerId: "minimax-code",
+        connectorId: "minimax-code",
+        credential: { kind: "apiKey", secret: KEY },
+        deadlineAtMs: NOW_MS + 30_000,
+      }),
+      fetcher: async () => Response.json(
+        { base_resp: { status_code: 1002, status_msg: "busy" } },
+        { headers: { "retry-after": "7" } },
+      ),
+      nowMs: NOW_MS,
+    }));
+    expect(error).toMatchObject({ kind: "rateLimited", retryAfterMs: 7_000 });
   });
 
   test("a session lookup before the limits counts until they came, also as a web page", async () => {

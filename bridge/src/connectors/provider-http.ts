@@ -108,7 +108,7 @@ export function statusError(
   endpointLabel: string,
   kind: BridgeErrorKind = defaultStatusKind(response.status),
 ): BridgeError {
-  const retryAfterMs = kind === "rateLimited" ? retryAfterMsFrom(response) : undefined;
+  const retryAfterMs = kind === "rateLimited" ? retryAfterMsFrom(response.headers) : undefined;
   return new BridgeError(kind, `${endpointLabel} returned HTTP ${response.status}`, { retryAfterMs });
 }
 
@@ -120,8 +120,8 @@ function defaultStatusKind(status: number): BridgeErrorKind {
   return "upstreamError";
 }
 
-function retryAfterMsFrom(response: Response): number | undefined {
-  const raw = response.headers.get("retry-after");
+export function retryAfterMsFrom(headers: { get(name: string): string | null }): number | undefined {
+  const raw = headers.get("retry-after");
   if (raw === null) return undefined;
   const seconds = Number(raw);
   if (Number.isFinite(seconds)) return seconds >= 0 ? Math.round(seconds * 1000) : undefined;

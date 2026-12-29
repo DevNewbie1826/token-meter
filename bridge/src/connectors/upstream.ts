@@ -15,7 +15,7 @@ import type {
   ReportSourceKind,
   UsageWindow,
 } from "../protocol";
-import { readAnswerText, statusError } from "./provider-http";
+import { readAnswerText, retryAfterMsFrom, statusError } from "./provider-http";
 
 /** A call that limits depend on. */
 export type LimitCall = {
@@ -142,7 +142,12 @@ export async function fetchUpstreamUsage(input: {
     }
     const problem = call.problem?.(answer);
     if (problem !== undefined) {
-      fail(new BridgeError(problem, `${endpointLabel} answered without usable limits`));
+      const retryAfterMs = problem === "rateLimited" ? retryAfterMsFrom(response.headers) : undefined;
+      fail(new BridgeError(
+        problem,
+        `${endpointLabel} answered without usable limits`,
+        retryAfterMs === undefined ? undefined : { retryAfterMs },
+      ));
       return response;
     }
     if (call.ends === "always") mainAnswered = true;
