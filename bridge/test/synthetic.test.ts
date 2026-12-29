@@ -202,7 +202,7 @@ describe("syntheticAuth", () => {
     expect(result.accountLabel).toBeUndefined();
     expect(events).toEqual([
       { type: "openUrl", url: DASHBOARD_URL },
-      { type: "pasteHint", detail: "Copy your API key from the Synthetic dashboard" },
+      { type: "pasteHint", detail: "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요." },
       { type: "waiting", detail: "Validating API key..." },
     ]);
     expect(fetcher.calls).toHaveLength(1);
@@ -219,6 +219,34 @@ describe("syntheticAuth", () => {
   test("rejects an invalid key with authRequired and never returns a credential", async () => {
     const fetcher = mockFetcher({
       [`GET ${MODELS_URL}`]: { status: 401, body: { error: { message: "Invalid API key" } } },
+    });
+    const error = await expectBridgeError(() =>
+      loginSynthetic(
+        "apiKey",
+        { apiKey: KEY },
+        { onEvent: () => {} },
+        new AbortController().signal,
+        { fetcher },
+      ),
+    );
+    expect(error.kind).toBe("authRequired");
+    expect(error.message).not.toContain(KEY);
+    expect(fetcher.calls).toHaveLength(1);
+  });
+
+  test("a named server-side error inside HTTP 200 is the service's trouble, not the key's", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${MODELS_URL}`]: { status: 200, body: { error: { type: "server_error", message: "upstream busy" } } },
+    });
+    const error = await expectBridgeError(() =>
+      loginSynthetic("apiKey", { apiKey: KEY }, { onEvent: () => {} }, new AbortController().signal, { fetcher }));
+    expect(error.kind).toBe("upstreamError");
+    expect(error.message).not.toContain(KEY);
+  });
+
+  test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${MODELS_URL}`]: { status: 200, body: { error: { message: "Invalid API key" } } },
     });
     const error = await expectBridgeError(() =>
       loginSynthetic(

@@ -22,6 +22,7 @@ import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, 
 import { fetchUpstreamUsage } from "../connectors/upstream";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
 import { BridgeError, isRecord } from "../protocol";
+import type { BridgeErrorKind } from "../protocol";
 
 const PROVIDER_ID = "umans";
 const CONNECTOR_VERSION = "umans-1";
@@ -36,7 +37,7 @@ const VALIDATION_URL = "https://api.code.umans.ai/v1/messages";
 const VALIDATION_MODEL = "umans-coder";
 /** OMP VALIDATION_TIMEOUT_MS in packages/ai/src/registry/api-key-validation.ts. */
 const VALIDATION_TIMEOUT_MS = 15_000;
-const PASTE_HINT = "Create or copy your Umans API key from Dashboard → API Keys.";
+const PASTE_HINT = "Umans 대시보드의 API Keys에서 API 키를 만들거나 복사해 입력해 주세요.";
 
 const platformFetch: Fetcher = (url, init) => fetch(url, init);
 
@@ -47,6 +48,18 @@ export type UmansLoginDeps = {
 
 function cancelled(): never {
   throw new BridgeError("timeout", "Umans login cancelled");
+}
+
+/** A refusal sent inside HTTP 200, in the Anthropic-compatible error shape. */
+function refusalKind(answer: unknown): BridgeErrorKind | undefined {
+  if (!isRecord(answer)) return undefined;
+  const error = answer["error"];
+  if (answer["type"] !== "error" && !isRecord(error)) return undefined;
+  const type = isRecord(error) ? error["type"] : undefined;
+  if (type === "permission_error") return "permissionDenied";
+  if (type === "rate_limit_error") return "rateLimited";
+  if (typeof type === "string" && type !== "" && type !== "authentication_error") return "upstreamError";
+  return "authRequired";
 }
 
 export const umansConnector: ConnectorModule = {
@@ -90,7 +103,7 @@ export async function loginUmans(
 
   // OMP createApiKeyLogin -> validateAnthropicCompatibleApiKey, exact request shape.
   events.onEvent({ type: "waiting", detail: "Validating API key..." });
-  await callProviderHttp({
+  const validation = await callProviderHttp({
     call: {
       url: VALIDATION_URL,
       method: "POST",
@@ -109,6 +122,10 @@ export async function loginUmans(
     signal: AbortSignal.any([signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)]),
     endpointLabel: "Umans key validation",
   });
+  const refusal = refusalKind(await validation.json());
+  if (refusal !== undefined) {
+    throw new BridgeError(refusal, "Umans key validation was refused");
+  }
 
   return { credential: { kind: "apiKey", secret } };
 }
