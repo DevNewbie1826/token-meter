@@ -854,9 +854,9 @@ final class TokenMeterViewModel: ObservableObject {
             verificationURL = rawURL
             status = "아래 코드를 입력해 주세요."
         case .waiting(let detail):
-            status = detail
+            status = UserFacingText.waitingText(detail, method: method, codeShown: code != nil)
         case .pasteHint(let detail):
-            status = detail
+            status = UserFacingText.pasteHintText(detail, method: method)
         case .prompt(let requestId, let promptText, let inputKind, let sensitive):
             status = promptText
             prompt = ProviderLoginPrompt(
