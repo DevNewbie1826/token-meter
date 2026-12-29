@@ -18,7 +18,7 @@ extension CredentialStoreProtocol {
             guard damagedLoginFile(for: accountRef) != nil else {
                 return .missingCredential
             }
-            return .dependency("로그인 파일을 못 읽었어요")
+            return .dependency(UserFacingText.loginFileUnreadable)
         }
     }
 }

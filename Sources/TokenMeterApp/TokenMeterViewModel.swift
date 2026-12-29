@@ -380,7 +380,7 @@ final class TokenMeterViewModel: ObservableObject {
                     return .failed(.missingCredential)
                 }
             } catch {
-                return .failed(.dependency("로그인 파일을 못 읽었어요"))
+                return .failed(.dependency(UserFacingText.loginFileUnreadable))
             }
         }
 

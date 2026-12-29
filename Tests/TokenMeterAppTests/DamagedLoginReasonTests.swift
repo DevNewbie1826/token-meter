@@ -38,7 +38,7 @@ final class DamagedLoginReasonTests: XCTestCase {
         XCTAssertNil(store.damagedLoginFile(for: never))
         XCTAssertEqual(
             store.restoreLoginError(for: team),
-            .dependency("로그인 파일을 못 읽었어요")
+            .dependency(UserFacingText.loginFileUnreadable)
         )
         XCTAssertEqual(store.restoreLoginError(for: never), .missingCredential)
 

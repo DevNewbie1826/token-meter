@@ -44,7 +44,12 @@ public struct TextContext: Equatable, Sendable {
 public enum UserFacingText {
     /// The sentence for one typed error at one place. The associated
     /// diagnostic strings on `BridgeServiceError` are never shown.
-    public static func error(
+        /// The reason a login-file load failure carries, shown as-is because it
+    /// is the app's own sentence, not a bridge diagnostic. One constant so
+    /// the creators and this table cannot drift apart.
+    public static let loginFileUnreadable = "로그인 파일을 못 읽었어요"
+
+public static func error(
         _ error: BridgeServiceError,
         place: TextPlace,
         context: TextContext = TextContext()
@@ -117,9 +122,15 @@ public enum UserFacingText {
                 apiKey: "키를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
                 oauth: "프로바이더 서버가 로그인을 거절했습니다. 다시 시도해 주세요."
             )
-        case .dependency:
+        case .dependency(let reason):
             if place == .usage, let damaged = context.damagedLoginFile {
                 return damagedLoginText(damaged)
+            }
+            // A load failure whose reason the app already knows (an unreadable
+            // login file) keeps that reason; the reinstall line is only for
+            // failures with no reason of their own.
+            if reason == Self.loginFileUnreadable {
+                return reason
             }
             return "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
         case .callbackPortInUse:

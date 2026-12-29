@@ -70,6 +70,12 @@ final class ErrorTextAndOfflineTests: XCTestCase {
             model.errorText(.dependency("Credential file refresh writeback failed")),
             "로컬 도우미를 실행하지 못했습니다. 앱을 다시 설치해 주세요."
         )
+        // A damaged login file with no note the store can name still shows
+        // its own reason (an unreadable login file), not a reinstall order.
+        XCTAssertEqual(
+            model.errorText(.dependency(UserFacingText.loginFileUnreadable)),
+            "로그인 파일을 못 읽었어요"
+        )
         XCTAssertEqual(
             model.errorText(.upstream("HTTP 500 \(secret)")),
             "프로바이더 서버에 문제가 있습니다. 잠시 후 다시 시도해 주세요."
