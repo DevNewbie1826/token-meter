@@ -1067,7 +1067,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     const emptyFetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: {} } });
     await expectKind(
       () => kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher: emptyFetcher, nowMs: NOW_MS }),
-      "noData",
+      "malformedPayload",
     );
     for (const usage of ["garbled", null]) {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } });

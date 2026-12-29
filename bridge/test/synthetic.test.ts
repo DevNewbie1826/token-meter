@@ -172,11 +172,11 @@ describe("syntheticConnector", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps a payload with no usable rows to noData", async () => {
+  test("maps a payload of foreign fields to malformedPayload", async () => {
     const error = await expectBridgeError(() =>
       fetchUsage(quotasFetcher({ subscription: FULL_FIXTURE.subscription })),
     );
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe("malformedPayload");
   });
 });
 

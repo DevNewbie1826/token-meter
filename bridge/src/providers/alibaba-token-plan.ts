@@ -95,9 +95,9 @@ function quotaLimitCall(url: string): LimitCall {
       if (isRecord(data) && data["success"] === false && String(data["errorCode"]).endsWith(".NotAuthorised")) {
         return "permissionDenied";
       }
-      // Another refusal, or a plan without any limit: read, and nothing to show.
-      const refused = answer["successResponse"] === false || !isRecord(data) || data["success"] === false;
-      return refused || !JSON.stringify(answer).includes("Percentage") ? "noData" : undefined;
+      // Another refusal, or a plan without any limit: the shared connection
+      // tells a known shape without a limit from an unknown one.
+      return undefined;
     },
   };
 }

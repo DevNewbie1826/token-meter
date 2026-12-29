@@ -251,10 +251,71 @@ describe("upstream connection: why there is no report", () => {
     expect(error.kind).toBe("timeout");
   });
 
-  test("a good answer without a limit has nothing to show, and one that is no answer is malformed", async () => {
-    expect((await failure(read({ fetcher: async () => Response.json({}) }))).kind).toBe("noData");
+  test("a known answer without a limit has nothing to show, and an unknown one is malformed", async () => {
+    expect((await failure(read({ fetcher: async () => Response.json({}) }))).kind).toBe("malformedPayload");
+    expect((await failure(read({ fetcher: async () => Response.json({ unrelated: 1, other: { x: 2 } }) }))).kind).toBe("malformedPayload");
+    expect((await failure(read({ fetcher: async () => Response.json({ planWeeklyLimit: {} }) }))).kind).toBe("noData");
     expect((await failure(read({ fetcher: async () => Response.json([]) }))).kind).toBe("malformedPayload");
     expect((await failure(read({ fetcher: async () => new Response("<html>") }))).kind).toBe("malformedPayload");
+  });
+
+  test("walking every key does not make a foreign field known", async () => {
+    const foreign = { unrelated: 1, other: { x: 2 }, list: [{ y: "same" }] };
+    let seen: unknown;
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        const response = await fetch("https://example.com/usage");
+        const body = await response.text();
+        const textAnswer = JSON.parse(body) as Record<string, unknown>;
+        const answer = await (await fetch("https://example.com/usage")).json() as Record<string, unknown>;
+        const walked: string[] = [];
+        for (const key in answer) walked.push(key);
+        seen = {
+          text: typeof body,
+          fromTextKeys: Object.keys(textAnswer),
+          keys: Object.keys(answer),
+          entries: Object.entries(answer).length,
+          spread: Object.keys({ ...answer }),
+          json: JSON.stringify(answer),
+          inCheck: "unrelated" in answer,
+          walked,
+        };
+        return null;
+      },
+    };
+    const error = await failure(read({ reader, fetcher: async () => Response.json(foreign) }));
+    expect(error.kind).toBe("malformedPayload");
+    expect(seen).toEqual({
+      text: "string",
+      fromTextKeys: ["unrelated", "other", "list"],
+      keys: ["unrelated", "other", "list"],
+      entries: 3,
+      spread: ["unrelated", "other", "list"],
+      json: JSON.stringify(foreign),
+      inCheck: true,
+      walked: ["unrelated", "other", "list"],
+    });
+  });
+
+  test("numbers, strings and nested identity reach the reader unchanged", async () => {
+    let seen: unknown;
+    const reader: UpstreamReader = {
+      id: "synthetic",
+      fetchUsage: async (_params, { fetch }) => {
+        const body = await (await fetch("https://example.com/usage")).text();
+        const parsed = JSON.parse(body) as Record<string, unknown>;
+        const nested = parsed["known"] as { x: number; label: string };
+        seen = { x: nested.x, label: nested.label, same: parsed["known"] === parsed["known"], count: parsed["count"] };
+        return null;
+      },
+    };
+    const error = await failure(read({
+      reader,
+      fetcher: async () => Response.json({ known: { x: 2, label: "same" }, count: 1 }),
+    }));
+    expect(error.kind).toBe("noData");
+    expect(seen).toEqual({ x: 2, label: "same", same: true, count: 1 });
   });
 
   test("the text of an error the reader throws is not passed on", async () => {
@@ -302,14 +363,18 @@ describe("upstream connection: why there is no report", () => {
     const retrying: UpstreamReader = {
       id: "synthetic",
       fetchUsage: async (_params, { fetch }) => {
-        await fetch("https://example.com/usage");
-        await fetch("https://example.com/usage");
+        const first = await fetch("https://example.com/usage");
+        if (!first.ok) {
+          const second = await fetch("https://example.com/usage");
+          const answer = await second.json() as Record<string, unknown>;
+          void answer["planWeeklyLimit"];
+        }
         return null;
       },
     };
     const error = await failure(read({
       reader: retrying,
-      fetcher: async () => new Response("{}", { status: (calls += 1) === 1 ? 503 : 200 }),
+      fetcher: async () => new Response(JSON.stringify({ planWeeklyLimit: {} }), { status: (calls += 1) === 1 ? 503 : 200 }),
     }));
     expect(error.kind).toBe("noData");
   });

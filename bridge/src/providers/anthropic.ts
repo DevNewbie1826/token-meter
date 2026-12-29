@@ -66,8 +66,8 @@ import { fetchUpstreamUsage } from "../connectors/upstream";
 import type { LimitCall } from "../connectors/upstream";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
-import type { BridgeCredential, BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
-import { claudeUsageProvider, parseClaudeUsagePayload } from "#upstream/usage/claude";
+import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
+import { claudeUsageProvider } from "#upstream/usage/claude";
 import type { UpstreamCredential } from "#upstream/usage";
 
 // ---------------------------------------------------------------------------
@@ -239,12 +239,7 @@ const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
 /** Limits come from the plain usage answer; the reset, profile and fast-mode calls are not asked. */
 function limitCall(url: string): LimitCall | undefined {
-  return url === USAGE_URL ? { limit: "usage", problem: usageProblem } : undefined;
-}
-
-/** A good answer in which the reader finds no limit. */
-function usageProblem(answer: unknown): BridgeErrorKind | undefined {
-  return isRecord(answer) && parseClaudeUsagePayload(answer) === null ? "noData" : undefined;
+  return url === USAGE_URL ? { limit: "usage" } : undefined;
 }
 
 /** Identity labels the reader uses for metadata and reset-org lookup, never wire fields. */
