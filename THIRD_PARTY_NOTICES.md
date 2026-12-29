@@ -36,9 +36,10 @@ are not upstream file contents.
 
 ## Parts derived from oh-my-pi
 
-The following parts of this repository are hand-ported or derived from
-oh-my-pi source code. The single pinned upstream release is recorded in
-`bridge/upstream/pin.json`:
+The shipped catalog contains 14 providers: the 12 oh-my-pi-derived provider
+modules listed below and the 2 app-owned providers noted at the end of this
+section. The parts below are hand-ported or derived from oh-my-pi source code;
+the single pinned upstream release is recorded in `bridge/upstream/pin.json`:
 
 - OAuth and authentication primitives ported from oh-my-pi:
   - `bridge/src/auth/device.ts`
