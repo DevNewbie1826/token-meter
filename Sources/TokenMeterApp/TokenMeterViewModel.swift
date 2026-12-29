@@ -38,6 +38,14 @@ struct StoredLoginNotice: Equatable, Identifiable, Sendable {
     }
 }
 
+/// Stored logins of a provider that is no longer in the catalog.
+struct UnlistedProviderLogins: Identifiable, Equatable, Sendable {
+    let providerId: String
+    let accountLabels: [String]
+
+    var id: String { providerId }
+}
+
 @MainActor
 final class TokenMeterViewModel: ObservableObject {
     @Published private(set) var catalog = ProviderCatalog.locked
@@ -52,6 +60,8 @@ final class TokenMeterViewModel: ObservableObject {
     @Published var reloginRequest: ReloginRequest?
     /// Set when a login has been stored, before its first fetch finishes.
     @Published private(set) var storedLoginNotice: StoredLoginNotice?
+    /// Stored logins of providers outside the catalog, removed only when asked.
+    @Published private(set) var unlistedProviderLogins: [UnlistedProviderLogins] = []
     /// Called when a login that sent the user to the browser has ended, unless
     /// the user cancelled it.
     var onBrowserLoginEnded: (@MainActor () -> Void)?
@@ -1098,6 +1108,46 @@ final class TokenMeterViewModel: ObservableObject {
         return true
     }
 
+    /// Removes the stored login records and their auth.json entries of one
+    /// provider that is no longer in the catalog. Other logins stay.
+    func removeStoredLogins(providerId: String) {
+        guard let store = providerManagementStore,
+              !catalog.providers.contains(where: { $0.id == providerId }),
+              let records = try? store.accounts(forProvider: providerId),
+              !records.isEmpty
+        else { return }
+        do {
+            for record in records {
+                try credentialStore.delete(for: record.accountRef)
+            }
+            for record in records {
+                try store.removeAccount(providerId: providerId, accountRef: record.accountRef)
+            }
+            managementError = nil
+        } catch {
+            managementError = "저장된 로그인을 지우지 못했습니다."
+        }
+        reloadUnlistedProviderLogins()
+    }
+
+    private func reloadUnlistedProviderLogins() {
+        guard let store = providerManagementStore else {
+            unlistedProviderLogins = []
+            return
+        }
+        let catalogIDs = Set(catalog.providers.map(\.id))
+        var found: [UnlistedProviderLogins] = []
+        for providerId in store.storedProviderIDs() where !catalogIDs.contains(providerId) {
+            let records = (try? store.accounts(forProvider: providerId)) ?? []
+            guard !records.isEmpty else { continue }
+            found.append(UnlistedProviderLogins(
+                providerId: providerId,
+                accountLabels: records.map(\.displayName)
+            ))
+        }
+        unlistedProviderLogins = found
+    }
+
     private func appendAccount(
         _ account: RegisteredProviderAccount,
         provider: ProviderCapability,
@@ -1282,6 +1332,7 @@ final class TokenMeterViewModel: ObservableObject {
             }
         }
         sortCards()
+        reloadUnlistedProviderLogins()
     }
 
     /// Deletes exactly the logins that a catalog record names as unused
