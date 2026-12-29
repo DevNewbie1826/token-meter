@@ -84,7 +84,7 @@ import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { BridgeError, isRecord } from "../protocol";
-import type { BridgeCredential, BridgeErrorKind, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
+import type { BridgeCredential, BridgeRequest, BridgeSuccessResponse, OAuthCredential } from "../protocol";
 import type { UpstreamCredential, UpstreamLimit, UpstreamReader } from "#upstream/usage";
 import { openaiCodexUsageProvider } from "#upstream/usage/openai-codex";
 
@@ -99,7 +99,7 @@ const CALLBACK_PORT = 1455;
 const CALLBACK_PATH = "/auth/callback";
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}${CALLBACK_PATH}`;
 /** Typed busy-port signal for the fixed redirect port. */
-const CALLBACK_PORT_IN_USE_KIND = "callbackPortInUse" as BridgeErrorKind;
+const CALLBACK_PORT_IN_USE_KIND = "callbackPortInUse";
 const SCOPE = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 const JWT_PROFILE_CLAIM = "https://api.openai.com/profile";

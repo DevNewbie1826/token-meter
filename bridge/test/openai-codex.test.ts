@@ -7,7 +7,7 @@ import {
   refreshOpenAICodexCredential,
 } from "../src/providers/openai-codex";
 import { BridgeError } from "../src/protocol";
-import type { BridgeCredential, BridgeErrorKind, BridgeRequest, OAuthCredential, UsageWindow } from "../src/protocol";
+import type { BridgeCredential, BridgeRequest, OAuthCredential, UsageWindow } from "../src/protocol";
 import type { AuthEvent, AuthEvents } from "../src/dispatch";
 import { pkceChallengeFromVerifier } from "../src/auth/pkce";
 import { buildUsageRequest, expectNoModelFields, mockFetcher } from "./helpers";
@@ -1174,7 +1174,7 @@ describe("openaiCodexAuth — browser login", () => {
           readPaste: async () => AUTH_CODE,
         }),
       );
-      expect(error.kind).toBe("callbackPortInUse" as BridgeErrorKind);
+      expect(error.kind).toBe("callbackPortInUse");
       expect(error.message).toContain("1455");
       expect(error.message).toContain("device");
       expect(fetcher.calls.length).toBe(0);
