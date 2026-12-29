@@ -3,6 +3,7 @@
 // which account references the last valid auth.json held, and which of those
 // lost their login when a damaged file was replaced by a save. Only account
 // references are written; credential material never enters the note.
+import Darwin
 import Foundation
 
 struct DamagedLoginsNote: Codable, Equatable, Sendable {
@@ -19,6 +20,52 @@ struct DamagedLoginsNote: Codable, Equatable, Sendable {
     }
 
     static let empty = DamagedLoginsNote(storedRefs: [], lostRefs: [])
+}
+
+/// Identity of one file that decides a damaged-login reason. Modification
+/// time and size catch content changes; device and inode catch replacement.
+struct StoreFileIdentity: Equatable {
+    let device: Int64
+    let inode: UInt64
+    let size: Int64
+    let modifiedSeconds: Int64
+    let modifiedNanoseconds: Int64
+
+    init?(url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        device = Int64(info.st_dev)
+        inode = UInt64(info.st_ino)
+        size = Int64(info.st_size)
+        modifiedSeconds = Int64(info.st_mtimespec.tv_sec)
+        modifiedNanoseconds = Int64(info.st_mtimespec.tv_nsec)
+    }
+}
+
+/// The credential files whose state decides the damaged-login reason.
+struct DamagedLoginFingerprint: Equatable {
+    let credentialFile: StoreFileIdentity?
+    let noteFile: StoreFileIdentity?
+    let backupFile: StoreFileIdentity?
+}
+
+/// Damaged-login facts computed once for one file state, so repeated card
+/// renders and panel ticks reuse them without reading or decoding a file.
+struct DamagedLoginSnapshot {
+    let fingerprint: DamagedLoginFingerprint
+    let note: DamagedLoginsNote
+    let backupExists: Bool
+    let fileIsDamaged: Bool
+
+    func reason(for accountRef: String) -> DamagedLoginFile? {
+        if backupExists {
+            return note.lostRefs.contains(accountRef) ? .backedUp : nil
+        }
+        if fileIsDamaged, note.storedRefs.contains(accountRef) {
+            return .notYetBackedUp
+        }
+        return nil
+    }
 }
 
 extension AuthFileCredentialStore {
@@ -39,6 +86,7 @@ extension AuthFileCredentialStore {
     }
 
     func writeDamagedLoginsNote(_ note: DamagedLoginsNote) {
+        cachedDamagedLoginSnapshot = nil
         if note.storedRefs.isEmpty && note.lostRefs.isEmpty {
             clearDamagedLoginsNote()
             return
@@ -55,6 +103,7 @@ extension AuthFileCredentialStore {
     }
 
     func clearDamagedLoginsNote() {
+        cachedDamagedLoginSnapshot = nil
         try? FileManager.default.removeItem(at: damagedLoginsNoteURL)
     }
 
@@ -118,27 +167,51 @@ extension AuthFileCredentialStore {
     /// - nil for an absent login, a removed account, an account that never
     ///   had a login, or any case where the kept copy is not proven to be
     ///   auth.json.backup.
+    ///
+    /// The facts are read and decoded once per observed file state and
+    /// reused while auth.json, its note and its first backup keep the same
+    /// identity, size and modification time. Repeated card renders therefore
+    /// only stat those files instead of reading and decoding auth.json.
     public func damagedLoginFile(for accountRef: String) -> DamagedLoginFile? {
         lock.lock()
         defer { lock.unlock() }
+        return currentDamagedLoginSnapshot().reason(for: accountRef)
+    }
+
+    private func damagedLoginFingerprint() -> DamagedLoginFingerprint {
+        DamagedLoginFingerprint(
+            credentialFile: StoreFileIdentity(url: fileURL),
+            noteFile: StoreFileIdentity(url: damagedLoginsNoteURL),
+            backupFile: StoreFileIdentity(url: backupFileURL)
+        )
+    }
+
+    /// Caller holds `lock`.
+    private func currentDamagedLoginSnapshot() -> DamagedLoginSnapshot {
+        let fingerprint = damagedLoginFingerprint()
+        if let cached = cachedDamagedLoginSnapshot, cached.fingerprint == fingerprint {
+            return cached
+        }
+        damagedLoginReasonReadCount += 1
         let note = readDamagedLoginsNote()
         let backupExists = FileManager.default.fileExists(atPath: backupFileURL.path)
-        if backupExists, note.lostRefs.contains(accountRef) {
-            return .backedUp
+        var fileIsDamaged = false
+        if !backupExists {
+            do {
+                _ = try loadDocument()
+            } catch let error as AuthFileCredentialStoreError where error.isDamaged {
+                fileIsDamaged = true
+            } catch {
+                fileIsDamaged = false
+            }
         }
-        guard !backupExists else { return nil }
-        let fileIsDamaged: Bool
-        do {
-            _ = try loadDocument()
-            fileIsDamaged = false
-        } catch let error as AuthFileCredentialStoreError where error.isDamaged {
-            fileIsDamaged = true
-        } catch {
-            fileIsDamaged = false
-        }
-        if fileIsDamaged, note.storedRefs.contains(accountRef) {
-            return .notYetBackedUp
-        }
-        return nil
+        let snapshot = DamagedLoginSnapshot(
+            fingerprint: damagedLoginFingerprint(),
+            note: note,
+            backupExists: backupExists,
+            fileIsDamaged: fileIsDamaged
+        )
+        cachedDamagedLoginSnapshot = snapshot
+        return snapshot
     }
 }

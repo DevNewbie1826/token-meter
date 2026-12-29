@@ -88,6 +88,15 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
     public let fileURL: URL
     let lock = NSLock()
 
+    /// Damaged-login facts computed for one observed state of auth.json,
+    /// the logins note and the first backup. Guarded by `lock`; invalidated
+    /// whenever the store writes a document or the note.
+    var cachedDamagedLoginSnapshot: DamagedLoginSnapshot?
+
+    /// Number of disk-backed reads/decodes of the damaged-login inputs.
+    /// Repeated reason requests for unchanged files reuse the snapshot.
+    var damagedLoginReasonReadCount = 0
+
     /// First backup path used before an unreadable auth.json is replaced by a
     /// save. It is never overwritten; later different damage goes to
     /// `auth.json.backup-2`. The original bytes are preserved verbatim at 0600.
@@ -176,6 +185,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
             )
         }
         try persist(document)
+        cachedDamagedLoginSnapshot = nil
         let storedRefs = Set(document.credentials.keys)
         if let previousNote = noteBeforeDamage {
             updateDamagedLoginsNoteAfterReplacement(
@@ -214,6 +224,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         var document = try loadDocument()
         if document.credentials.removeValue(forKey: accountRef) != nil {
             try persist(document)
+            cachedDamagedLoginSnapshot = nil
         }
         syncDamagedLoginsNote(
             withStoredRefs: Set(document.credentials.keys),

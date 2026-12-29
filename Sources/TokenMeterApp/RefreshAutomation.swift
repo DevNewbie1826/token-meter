@@ -132,12 +132,14 @@ final class RefreshAutomation {
     }
 
     func handleWillSleep() {
+        guard started else { return }
         isSleeping = true
         cancelTimer()
         scheduledFireAtMs = nil
     }
 
     func handleDidWake() {
+        guard started else { return }
         isSleeping = false
         lastPathSatisfied = false
         cancelTimer()
@@ -145,11 +147,14 @@ final class RefreshAutomation {
         onWake()
     }
 
-    /// Tracks path transitions. Every report tells the caller the current
-    /// path state. A path that becomes usable after the app saw it unusable
-    /// (or after wake) is an event; the first callback on a fresh start and
+    /// Tracks path transitions while the driver is running. Every report
+    /// tells the caller the current path state; a report delivered after
+    /// `stop()` is ignored so a stopped refresh cannot publish or wake the
+    /// UI. A path that becomes usable after the app saw it unusable (or
+    /// after wake) is an event; the first callback on a fresh start and
     /// repeated satisfied paths are not.
     func handlePath(satisfied: Bool) {
+        guard started else { return }
         onNetworkStatusChanged(satisfied)
         let wasSatisfied = lastPathSatisfied
         lastPathSatisfied = satisfied
