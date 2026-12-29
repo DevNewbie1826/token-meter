@@ -34,7 +34,8 @@ export function withRotationScope<T>(scope: RotationScope, run: () => Promise<T>
  * Wraps a provider's token exchange. The exchange usually invalidates the old
  * refresh token, so the new credential is handed over the moment it exists,
  * before any further request: the caller may stop this process at any time.
- * A SIGTERM during the exchange itself ends the process only after that.
+ * A SIGTERM during the exchange lets the new credential be handed over, but
+ * never waits past the request's deadline.
  * Every exchange that a usage fetch can start must be wrapped.
  */
 export function durableRotation<A extends readonly unknown[], C extends BridgeCredential>(
@@ -47,7 +48,15 @@ export function durableRotation<A extends readonly unknown[], C extends BridgeCr
     }
     if (scope === undefined) return await exchange(...args);
     let stopped = false;
-    const stop = (): void => { stopped = true; };
+    let deadlineExit: ReturnType<typeof setTimeout> | undefined;
+    const stop = (): void => {
+      stopped = true;
+      if (deadlineExit !== undefined) return;
+      deadlineExit = setTimeout(
+        () => process.exit(143),
+        Math.max(0, scope.deadlineAtMs - Date.now()),
+      );
+    };
     process.on("SIGTERM", stop);
     try {
       const credential = await exchange(...args);
@@ -62,6 +71,7 @@ export function durableRotation<A extends readonly unknown[], C extends BridgeCr
       throw error;
     } finally {
       process.off("SIGTERM", stop);
+      if (deadlineExit !== undefined) clearTimeout(deadlineExit);
       if (stopped) process.exit(143);
     }
   };
