@@ -112,6 +112,8 @@ export type UsageWindow = {
   readonly remaining?: number;
   /** Remaining proportion in [0, 1], distinct from the resolved used fraction. */
   readonly remainingFraction?: number;
+  /** Window length in whole seconds when upstream states it; the app names the period from this. */
+  readonly windowSeconds?: number;
   readonly resetsAtMs?: number;
   readonly resetCredits?: number;
 };
