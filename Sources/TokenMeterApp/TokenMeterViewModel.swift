@@ -1130,8 +1130,11 @@ final class TokenMeterViewModel: ObservableObject {
         do {
             let activeRefs = Set(records.map(\.accountRef))
             var loginRefs = records.map(\.accountRef)
-            for ref in records.flatMap({ $0.unusedRefs ?? [] })
-                where !activeRefs.contains(ref) && !loginRefs.contains(ref) {
+            var unused: [String] = []
+            for record in records {
+                unused.append(contentsOf: record.unusedRefs ?? [])
+            }
+            for ref in unused where !activeRefs.contains(ref) && !loginRefs.contains(ref) {
                 loginRefs.append(ref)
             }
             for ref in loginRefs {

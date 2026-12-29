@@ -167,8 +167,11 @@ private struct ProviderManageSheet: View {
             if accounts.isEmpty {
                 Text("등록된 계정이 없습니다.")
             }
-            ForEach(Array(accounts.enumerated()), id: \.element.accountRef) { index, account in
+            ForEach(accounts) { account in
                 VStack(alignment: .leading, spacing: 6) {
+                    let index = accounts.firstIndex(where: {
+                        $0.accountRef == account.accountRef
+                    }) ?? 0
                     if accounts.count > 1 {
                         Text(account.accountLabel)
                     }
