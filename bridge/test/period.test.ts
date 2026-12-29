@@ -28,9 +28,8 @@ describe("shared period and scope label rule", () => {
     expect(rows.map(visible)).toEqual(["5시간", "7일", "7일 · Opus"]);
   });
 
-  test("never guesses a period: a row without duration keeps its label unchanged", () => {
+  test("never guesses a period: a row without duration keeps its label", () => {
     const unchanged: PeriodLimit[] = [
-      { label: "Claude Extra Usage", window: { id: "extra" }, scope: { windowId: "extra" } },
       { label: "Primary window (codex_extra_thing)", window: { id: "primary", label: "Primary window" } },
       { label: "Monthly limit (rate-limited)", window: { id: "monthly", label: "Monthly" } },
       { label: "Monthly Credits", window: { id: "monthly", label: "Monthly" } },
@@ -39,11 +38,25 @@ describe("shared period and scope label rule", () => {
       { label: "ZAI Quota Credit Quota", window: { id: "quota", label: "Quota" } },
       { label: "ZAI Zread Quota", window: { id: "1u99", label: "Quota" } },
       { label: "Primary window", window: { id: "primary", label: "Primary window", durationMs: 0 } },
-      { label: "Usage window", window: { id: "default", durationMs: Number.NaN } },
     ];
     for (const limit of unchanged) {
       expect(periodOf(limit)).toEqual({ label: limit.label });
     }
+  });
+
+  test("translates the plain English word Usage to 사용량, with or without a period", () => {
+    expect(periodOf({ label: "Claude Extra Usage", window: { id: "extra" }, scope: { windowId: "extra" } }))
+      .toEqual({ label: "Claude Extra 사용량" });
+    expect(periodOf({ label: "On-Demand Usage", window: { id: "monthly" } }))
+      .toEqual({ label: "On-Demand 사용량" });
+    expect(periodOf({ label: "Usage window", window: { id: "default", durationMs: Number.NaN } }))
+      .toEqual({ label: "사용량 window" });
+    expect(periodOf({ label: "Usage (Google)", window: { id: "weekly", label: "Weekly", durationMs: 604_800_000 } }))
+      .toEqual({ windowSeconds: 604_800, label: "사용량 (Google)" });
+    expect(periodOf({ label: "Usage - daily", window: { id: "daily", label: "Daily", durationMs: 86_400_000 } }))
+      .toEqual({ windowSeconds: 86_400, label: "사용량" });
+    expect(periodOf({ label: "Gemini Models - 5h", window: { id: "5h", label: "5h", durationMs: 18_000_000 } }))
+      .toEqual({ windowSeconds: 18_000, label: "Gemini Models" });
   });
 
   test("reads exact window ids when durationMs is absent but never a calendar month", () => {

@@ -28,6 +28,7 @@ import {
 } from "../auth/loopback";
 import type { LoopbackCallbackHandle } from "../auth/loopback";
 import { rotateOAuthToken, rethrowWithRefreshedCredential, waitForCallbackOrManualPaste } from "../auth/refresh";
+import { periodOf } from "../connectors/period";
 import { callProviderHttp } from "../connectors/provider-http";
 import type { Fetcher } from "../connectors/provider-http";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
@@ -82,6 +83,7 @@ const EXPIRY_SKEW_MS = 5 * 60 * 1000;
 /** Bridge pre-rotation window: rotate when expiry is missing or this close. */
 const ROTATION_WINDOW_MS = 60_000;
 
+const FIVE_HOUR_MS = 5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
@@ -244,6 +246,9 @@ function classifyWindow(id: string | undefined, label: string | undefined): Anti
   if (source.includes("day") || source.includes("daily") || source.includes("24h")) {
     return { id: "daily", label: "Daily", durationMs: DAY_MS };
   }
+  if (/(?:^|[^0-9])5[\s_-]*(?:h|hours?|hrs?)(?=$|[^a-z0-9])/.test(source)) {
+    return { id: "5h", label: "5h", durationMs: FIVE_HOUR_MS };
+  }
   if (id || label) {
     return { id: id ?? label ?? "default", label: label ?? id ?? "Default" };
   }
@@ -335,6 +340,7 @@ function clampFraction(value: number | undefined): number | undefined {
 interface ParsedWindow {
   readonly id: string;
   readonly label: string;
+  readonly durationMs?: number;
   readonly resetsAt?: number;
 }
 
@@ -347,6 +353,7 @@ function parseWindow(info: AntigravityQuotaInfo, descriptor: AntigravityWindowDe
   return {
     id: descriptor?.id ?? info.windowId ?? "default",
     label: info.windowLabel ?? descriptor?.label ?? "Default",
+    ...(descriptor?.durationMs === undefined ? {} : { durationMs: descriptor.durationMs }),
     ...(hasResetAt ? { resetsAt: resetAt } : {}),
   };
 }
@@ -531,19 +538,33 @@ function dedupeAntigravityLimits(modelInfos: readonly AntigravityModelInfo[], no
 
 /** One bridge UsageWindow per OMP-normalized limit, sorted ascending by remaining. */
 function buildUsageWindows(modelInfos: readonly AntigravityModelInfo[], nowMs: number): UsageWindow[] {
-  const entries = dedupeAntigravityLimits(modelInfos, nowMs).map((entry) => ({
-    remainingFraction: entry.amount.remainingFraction,
-    window: {
-      id: `${PROVIDER_ID}:${entry.counterKey}:${entry.tierKey}:${entry.windowId}`,
-      label: entry.counterName !== undefined ? `Usage (${entry.counterName})` : "Usage",
-      unit: "percent" as const,
-      severity: severityForFraction(entry.amount.usedFraction),
-      ...(entry.amount.usedFraction !== undefined
-        ? { resolvedFraction: entry.amount.usedFraction, used: entry.amount.used, limit: entry.amount.limit }
-        : {}),
-      ...(entry.window?.resetsAt !== undefined ? { resetsAtMs: entry.window.resetsAt } : {}),
-    },
-  }));
+  const entries = dedupeAntigravityLimits(modelInfos, nowMs).map((entry) => {
+    const rawLabel = entry.counterName !== undefined ? `Usage (${entry.counterName})` : "Usage";
+    const period = periodOf({
+      label: rawLabel,
+      ...(entry.window === undefined ? {} : {
+        window: {
+          id: entry.window.id,
+          label: entry.window.label,
+          ...(entry.window.durationMs === undefined ? {} : { durationMs: entry.window.durationMs }),
+        },
+      }),
+    });
+    return {
+      remainingFraction: entry.amount.remainingFraction,
+      window: {
+        id: `${PROVIDER_ID}:${entry.counterKey}:${entry.tierKey}:${entry.windowId}`,
+        ...(period.label === undefined ? {} : { label: period.label }),
+        ...(period.windowSeconds === undefined ? {} : { windowSeconds: period.windowSeconds }),
+        unit: "percent" as const,
+        severity: severityForFraction(entry.amount.usedFraction),
+        ...(entry.amount.usedFraction !== undefined
+          ? { resolvedFraction: entry.amount.usedFraction, used: entry.amount.used, limit: entry.amount.limit }
+          : {}),
+        ...(entry.window?.resetsAt !== undefined ? { resetsAtMs: entry.window.resetsAt } : {}),
+      },
+    };
+  });
   entries.sort((a, b) => (a.remainingFraction ?? 1) - (b.remainingFraction ?? 1));
   return entries.map((entry) => entry.window);
 }
@@ -683,9 +704,22 @@ function summaryWindows(payload: unknown): UsageWindow[] | undefined {
       // produce noData rather than resurrecting the legacy catalog.
       if (fraction === undefined && amount === undefined) continue;
       const usedFraction = fraction === undefined ? undefined : 1 - fraction;
+      const rawLabel = [group.label ?? label ?? "Usage", window].filter(value => value !== undefined).join(" - ");
+      const descriptor = window === undefined ? undefined : classifyWindow(window, window);
+      const period = periodOf({
+        label: rawLabel,
+        ...(descriptor === undefined ? {} : {
+          window: {
+            id: descriptor.id,
+            label: descriptor.label,
+            ...(descriptor.durationMs === undefined ? {} : { durationMs: descriptor.durationMs }),
+          },
+        }),
+      });
       windows.push({
         id: `${PROVIDER_ID}:summary:${groupIndex}:${id ?? window ?? bucketIndex}:${bucketIndex}`,
-        label: [group.label ?? label ?? "Usage", window].filter(value => value !== undefined).join(" - "),
+        ...(period.label === undefined ? {} : { label: period.label }),
+        ...(period.windowSeconds === undefined ? {} : { windowSeconds: period.windowSeconds }),
         unit: fraction === undefined ? "unknown" : "percent",
         severity: severityForFraction(usedFraction),
         ...(fraction !== undefined && usedFraction !== undefined ? {
@@ -908,7 +942,7 @@ async function onboardAntigravityProject(
   const remaining = (): number => {
     throwIfAntigravityCancelled(signal);
     const ms = deadline - now();
-    if (ms <= 0) throw new BridgeError("timeout", "Antigravity onboarding timed out after 30000ms");
+    if (ms <= 0) throw new BridgeError("timeout", "Antigravity 무료 등급 준비가 시간 안에 끝나지 않았습니다. 다시 시도해 주세요.");
     return ms;
   };
   let operation = await request(":onboardUser", "POST", {
@@ -973,16 +1007,16 @@ async function discoverAntigravityProject(
     }
     return initial;
   };
-  events.onEvent({ type: "waiting", detail: "Checking Cloud Code Assist account status..." });
+  events.onEvent({ type: "waiting", detail: "Cloud Code Assist 계정 상태를 확인하는 중입니다..." });
   const initial = await load();
   if (!initial.freeTierAllowed && initial.ineligibility !== undefined) {
     throw new BridgeError("permissionDenied", redactSecrets(initial.ineligibility, [accessToken]));
   }
   if (!initial.hasCurrentTier) {
-    events.onEvent({ type: "waiting", detail: "Provisioning the Antigravity free tier..." });
+    events.onEvent({ type: "waiting", detail: "Antigravity 무료 등급을 준비하는 중입니다..." });
     await onboardAntigravityProject(request, signal, deps);
   }
-  events.onEvent({ type: "waiting", detail: "Refreshing Cloud Code Assist project..." });
+  events.onEvent({ type: "waiting", detail: "Cloud Code Assist 프로젝트를 새로 고치는 중입니다..." });
   const refreshed = await load();
   if (refreshed.projectId === undefined) throw new BridgeError("upstreamError", "Antigravity project discovery returned no project");
   return refreshed.projectId;
@@ -1086,8 +1120,8 @@ async function waitForAntigravityCallback(
       throw new BridgeError(
         "timeout",
         signal.aborted
-          ? "Antigravity login cancelled while waiting for the browser callback"
-          : "Antigravity login timed out waiting for the browser callback",
+          ? "브라우저 로그인 응답을 기다리다가 취소되었습니다."
+          : "브라우저 로그인 응답을 기다리다 시간이 초과되었습니다. 다시 시도해 주세요.",
       );
     }
     if (error instanceof CallbackFailedError) {
@@ -1112,7 +1146,7 @@ async function loginAntigravityBrowser(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new BridgeError("transport", `unable to start the local Antigravity OAuth callback server: ${message}`);
+    throw new BridgeError("transport", `Antigravity 로그인용 로컬 콜백 서버를 시작하지 못했습니다: ${message}`);
   }
   // The 300s loopback deadline can reject this promise on paths that never
   // await it; keep that rejection observed.
@@ -1132,15 +1166,15 @@ async function loginAntigravityBrowser(
     events.onEvent({ type: "openUrl", url: authorizeUrl });
     
     events.onEvent({ type: "pasteHint", detail: BROWSER_PASTE_HINT });
-    events.onEvent({ type: "waiting", detail: "Waiting for browser authentication..." });
+    events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중입니다..." });
 
     const code = await waitForAntigravityCallback(handle, state, events, signal);
     throwIfAntigravityCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "Exchanging authorization code for tokens..." });
+    events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 교환하는 중입니다..." });
 
     const tokens = await exchangeAntigravityToken(code, handle.redirectUri, deps.fetcher, signal);
     throwIfAntigravityCancelled(signal);
-    events.onEvent({ type: "waiting", detail: "Getting user info..." });
+    events.onEvent({ type: "waiting", detail: "사용자 정보를 가져오는 중입니다..." });
     const email = await getAntigravityUserEmail(tokens.access, deps.fetcher, signal);
     throwIfAntigravityCancelled(signal);
     const projectId = await discoverAntigravityProject(tokens.access, signal, events, deps);

@@ -60,6 +60,8 @@ const PERIOD_PHRASE = /\b\d+(?:[.,]\d+)?\s*(?:seconds?|secs?|s|months?|mos?|mo|m
 const HAS_PERIOD_PHRASE = new RegExp(PERIOD_PHRASE.source, "i");
 const PERIOD_WORD = /\b(?:hourly|daily|weekly|monthly|yearly|rolling)\b/gi;
 const FILLER_WORD = /\b(?:limits?|quotas?|windows?)\b/gi;
+/** A generic English word for what a row measures; it is not a product name. */
+const USAGE_WORD = /\busage\b/gi;
 /** Words that stay even if they sit alone right before the window's own label. */
 const KEEP_PREFIX = /^(?:credits?|requests?|tokens?|rate-limited|included|api)$/i;
 
@@ -79,6 +81,10 @@ function windowSecondsOf(window: PeriodWindow | undefined): number | undefined {
   if (!Number.isSafeInteger(count) || unitSeconds === undefined) return undefined;
   const seconds = count * unitSeconds;
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+function translateUsageWord(value: string): string {
+  return value.replace(USAGE_WORD, "사용량");
 }
 
 function escapeRegExp(value: string): string {
@@ -103,7 +109,9 @@ function scopeNameIn(label: string, scope: PeriodScope | undefined): string | un
 function tidy(raw: string): string {
   const spaced = raw.replace(/\s+/g, " ").trim();
   const withoutEmpty = spaced.replace(/\(\s*\)/g, " ");
-  const bareSingle = withoutEmpty.replace(/\(\s*([^\s()]+)\s*\)/g, "$1");
+  // A single lowercase qualifier reads better bare ("rate-limited"); a
+  // capitalised name in parentheses is a product or counter name ("사용량 (Google)").
+  const bareSingle = withoutEmpty.replace(/\(\s*([a-z][^\s()]*)\s*\)/g, "$1");
   const tightened = bareSingle.replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
   return tightened
     .replace(/\s+/g, " ")
@@ -140,9 +148,9 @@ function reduceLabel(label: string, windowLabel: string | undefined): string {
 /** One upstream limit's period value and remaining scope label. */
 export function periodOf(limit: PeriodLimit): PeriodRow {
   const windowSeconds = windowSecondsOf(limit.window);
-  if (windowSeconds === undefined) return { label: limit.label };
+  if (windowSeconds === undefined) return { label: translateUsageWord(limit.label) };
   const scoped = scopeNameIn(limit.label, limit.scope);
-  const remaining = tidy(scoped ?? reduceLabel(limit.label, limit.window?.label));
+  const remaining = tidy(translateUsageWord(scoped ?? reduceLabel(limit.label, limit.window?.label)));
   return {
     windowSeconds,
     ...(remaining === "" ? {} : { label: remaining }),

@@ -164,7 +164,8 @@ const USAGE_BODY = {
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "google-antigravity:openai:default:daily",
-    label: "Usage (OpenAI)",
+    label: "사용량 (OpenAI)",
+    windowSeconds: 86_400,
     unit: "percent",
     resolvedFraction: 1,
     severity: "exhausted",
@@ -174,7 +175,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "google-antigravity:anthropic:default:weekly",
-    label: "Usage (Anthropic)",
+    label: "사용량 (Anthropic)",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 0.9375,
     severity: "warning",
@@ -184,7 +186,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "google-antigravity:anthropic:default:daily",
-    label: "Usage (Anthropic)",
+    label: "사용량 (Anthropic)",
+    windowSeconds: 86_400,
     unit: "percent",
     resolvedFraction: 0.875,
     severity: "warning",
@@ -194,7 +197,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "google-antigravity:google:default:daily",
-    label: "Usage (Google)",
+    label: "사용량 (Google)",
+    windowSeconds: 86_400,
     unit: "percent",
     resolvedFraction: 0.75,
     severity: "ok",
@@ -204,7 +208,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "google-antigravity:google:default:weekly",
-    label: "Usage (Google)",
+    label: "사용량 (Google)",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 0.25,
     severity: "ok",
@@ -837,7 +842,7 @@ describe("googleAntigravityAuth — browser method (provisioning)", () => {
     expect(error.kind).toBe("permissionDenied");
   });
 
-  test("rejects a token response without a refresh token (OMP message)", async () => {
+  test("rejects a token response without a refresh token with the Korean re-login message", async () => {
     const error = await bridgeErrorFrom(() =>
       runBrowserFlow({
         [`POST ${TOKEN_URL}`]: { status: 200, body: { access_token: LOGIN_ACCESS, expires_in: 3600 } },
@@ -847,7 +852,7 @@ describe("googleAntigravityAuth — browser method (provisioning)", () => {
     expect(error.message).toBe("새 로그인 정보를 받지 못했습니다. 다시 시도해 주세요.");
   });
 
-  test("maps an aborted login signal to a timeout BridgeError with a cancelled message", async () => {
+  test("maps an aborted login signal to a timeout BridgeError with the Korean timeout message", async () => {
     const fetcher = mockFetcher([]);
     const collector = eventCollector();
     const controller = new AbortController();
@@ -1536,7 +1541,7 @@ describe("Antigravity revision boundaries", () => {
     const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
     expect(fetcher.calls.map(c => c.url)).toEqual([SUMMARY_URL]);
     expect(response.report.windows).toEqual([{
-      id: "google-antigravity:summary:0:usable:0", label: "Usage", unit: "percent", severity: "ok",
+      id: "google-antigravity:summary:0:usable:0", label: "사용량", unit: "percent", severity: "ok",
       remaining: 50, remainingFraction: 0.5, used: 50, limit: 100, resolvedFraction: 0.5,
     }]);
   });
