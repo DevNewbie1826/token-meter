@@ -288,7 +288,11 @@ function usageWindow({ id, label, window, amount }: UpstreamLimit): UsageWindow 
     };
   }
   const ratio = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
-  const stated = resolveUsedFraction({ id, label, amount });
+  // Without a used amount the stated share can only be judged against the
+  // remaining; an unusable remaining makes the whole answer inconsistent, so no
+  // share is sent and the row reads unknown (as before the guard).
+  const shareUsable = used !== undefined || remaining === undefined || usableRemaining !== undefined;
+  const stated = shareUsable ? resolveUsedFraction({ id, label, amount }) : undefined;
   // The app needs a finite share: recover an exact overage only from a finite
   // ratio, and keep an overflow share at 1 (used up), as upstream caps it.
   const exact = ratio !== undefined && Number.isFinite(ratio) && ratio > 1 && stated === 1 ? ratio : stated;

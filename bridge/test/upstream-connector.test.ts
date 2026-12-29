@@ -724,7 +724,7 @@ describe("upstream connection: login and rows", () => {
   test.each([
     [{ used: -1, limit: 100, remaining: 101, usedFraction: 0 }, { unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
     [{ used: 20, limit: 100, remaining: 101, usedFraction: 0.2 }, { unit: "requests", severity: "ok", resolvedFraction: 0.2, used: 20, limit: 100 }],
-    [{ limit: 100, remaining: 101, usedFraction: 0 }, { unit: "requests", severity: "ok", resolvedFraction: 0, limit: 100 }],
+    [{ limit: 100, remaining: 150, usedFraction: 0 }, { unit: "requests", severity: "unknown", limit: 100 }],
     [{ limit: 100, remaining: 101 }, { unit: "requests", severity: "unknown", limit: 100 }],
     [{ limit: 100, remaining: -5 }, { unit: "requests", severity: "unknown", limit: 100 }],
     [{ limit: 100, remaining: Number.POSITIVE_INFINITY }, { unit: "requests", severity: "unknown", limit: 100 }],
