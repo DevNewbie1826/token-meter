@@ -10,11 +10,15 @@ extension CredentialStoreProtocol {
     /// in it; every uncertain failure asks plainly for a new login.
     func restoreLoginError(for accountRef: String) -> BridgeServiceError? {
         do {
-            return try load(for: accountRef) == nil ? .missingCredential : nil
+            if try load(for: accountRef) == nil {
+                return .missingCredential
+            }
+            return nil
         } catch {
-            return damagedLoginFile(for: accountRef) == nil
-                ? .missingCredential
-                : .dependency("로그인 파일을 못 읽었어요")
+            guard damagedLoginFile(for: accountRef) != nil else {
+                return .missingCredential
+            }
+            return .dependency("로그인 파일을 못 읽었어요")
         }
     }
 }

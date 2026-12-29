@@ -68,7 +68,7 @@ extension AuthFileCredentialStore {
         var lost = Set(note.lostRefs)
         lost.subtract(storedRefs)
         if let accountRef {
-            lost.remove(accountRef)
+            _ = lost.remove(accountRef)
         }
         let updated = DamagedLoginsNote(storedRefs: storedRefs, lostRefs: lost)
         if updated == note, FileManager.default.fileExists(atPath: damagedLoginsNoteURL.path) {
@@ -92,7 +92,7 @@ extension AuthFileCredentialStore {
             lost.formUnion(Set(previous.storedRefs).subtracting(storedRefs))
         }
         lost.subtract(storedRefs)
-        lost.remove(accountRef)
+        _ = lost.remove(accountRef)
         writeDamagedLoginsNote(DamagedLoginsNote(storedRefs: storedRefs, lostRefs: lost))
     }
 

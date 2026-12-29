@@ -258,7 +258,7 @@ public final class AuthFileCredentialStore: @unchecked Sendable {
         try Self.prepareDirectory(at: fileURL.deletingLastPathComponent())
     }
 
-    private func loadDocument() throws -> Document {
+    func loadDocument() throws -> Document {
         try ensureStorageDirectory()
         let path = fileURL.path
         guard FileManager.default.fileExists(atPath: path) else {
