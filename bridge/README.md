@@ -5,7 +5,8 @@ Token Meter ships the reviewed implementations listed in `src/providers/index.ts
 `google-antigravity`, `kimi-code`, `minimax-code`, `openai-codex`, `opencode-go`,
 `synthetic`, `thefarmer`, `umans`, `xai-oauth`, and `zai`. Source discovery is
 pinned to OMP `d720e81fb747132f0b6c6c0f44eafc887552ec7f`, not a moving branch;
-copied upstream usage readers keep their own pin in `upstream/pin.json`. The
+copied upstream usage readers keep their own pin in `upstream/pin.json`
+(release v19.8.15, commit `104132af441ab8eeff2c08f724d4a9b84228667e`). The
 scanner reads TypeScript source and Git metadata only; it never imports or
 executes OMP. The checkout must be clean at that exact revision, and missing
 any reviewed OMP provider fails synchronization in either mode.

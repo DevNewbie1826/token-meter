@@ -138,8 +138,8 @@ describe("synthetic upstream answer parity", () => {
     expect(weekly.severity).toBe("exhausted");
   });
 
-  test.each([{}, { subscription: { limit: 135, requests: 0, renewsAt: "2025-09-21T14:36:14.288Z" } }])("a good answer without any limit %j has nothing to show", async (payload) => {
-    expect((await expectBridgeError(() => fetchUsage(quotasFetcher(payload)))).kind).toBe("noData");
+  test.each([{}, { subscription: { limit: 135, requests: 0, renewsAt: "2025-09-21T14:36:14.288Z" } }])("an answer without a field the reader knows %j is malformedPayload", async (payload) => {
+    expect((await expectBridgeError(() => fetchUsage(quotasFetcher(payload)))).kind).toBe("malformedPayload");
   });
 
   test.each([

@@ -36,10 +36,12 @@ are not upstream file contents.
 
 ## Parts derived from oh-my-pi
 
-The following parts of this repository are hand-ported or derived from
-oh-my-pi source code pinned at commits
-`8500092296621a6826b7136e840f8a59ea338958` (17.3.7) and
-`d720e81fb747132f0b6c6c0f44eafc887552ec7f`:
+The shipped catalog contains 14 providers: the 12 oh-my-pi-derived provider
+modules listed below and the 2 app-owned providers noted at the end of this
+section. The parts below are hand-ported or derived from oh-my-pi source code
+at commits `8500092296621a6826b7136e840f8a59ea338958` (17.3.7) and
+`d720e81fb747132f0b6c6c0f44eafc887552ec7f`; quota reading uses the v19.8.15
+copies above.
 
 - OAuth and authentication primitives ported from oh-my-pi:
   - `bridge/src/auth/device.ts`
