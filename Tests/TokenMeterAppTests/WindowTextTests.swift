@@ -151,14 +151,24 @@ final class WindowTextTests: XCTestCase {
         )
         let view = MenuPanelView(model: model, openManagement: {}).providerCard(card)
 
-        let strings = renderedParts(of: view, as: String.self)
-        let colors = renderedParts(of: view, as: Color.self)
+        let errorRows = renderedParts(of: view, as: ErrorRowView.self)
+        let errorRow = try XCTUnwrap(errorRows.first)
+        XCTAssertTrue(errorRows.allSatisfy { $0.message == model.errorText(for: card) })
+
+        let strings = renderedParts(of: errorRow.body, as: String.self)
+        let colors = renderedParts(of: errorRow.body, as: Color.self)
+        let fonts = renderedParts(of: errorRow.body, as: Font.self)
         XCTAssertTrue(
             strings.contains { $0.hasPrefix("오류.") },
             "the error label is still announced to VoiceOver"
         )
+        XCTAssertTrue(
+            strings.contains("exclamationmark.triangle.fill"),
+            "error row uses unified triangle icon"
+        )
         XCTAssertTrue(colors.contains(.primary), "error text must use the primary label color")
-        XCTAssertTrue(colors.contains(.orange), "the error icon keeps its color")
+        XCTAssertTrue(colors.contains(.red), "the error icon keeps its unified severity color")
+        XCTAssertTrue(fonts.contains(.callout), "error row uses unified callout typography")
     }
 
     func testFooterVersionUsesPrimaryLabelColor() {
@@ -177,14 +187,54 @@ final class WindowTextTests: XCTestCase {
         XCTAssertTrue(colors.contains(.primary), "intro text must use the primary label color")
     }
 
-    func testManagementErrorTextUsesPrimaryLabelColor() {
+    func testManagementErrorTextUsesPrimaryLabelColor() throws {
         let model = makeModel()
-        model.managementError = "계정 정보를 삭제하지 못했습니다. 다시 시도해 주세요."
+        model.managementError = UserFacingText.Management.removalFailed
         let view = ProviderManagementView(model: model)
 
-        let colors = renderedParts(of: view.body, as: Color.self)
+        let errorRows = renderedParts(of: view.body, as: ErrorRowView.self)
+        let errorRow = try XCTUnwrap(errorRows.first)
+        XCTAssertTrue(errorRows.allSatisfy { $0.message == UserFacingText.Management.removalFailed })
+
+        let colors = renderedParts(of: errorRow.body, as: Color.self)
+        let fonts = renderedParts(of: errorRow.body, as: Font.self)
         XCTAssertTrue(colors.contains(.primary), "error text must use the primary label color")
-        XCTAssertTrue(colors.contains(.red), "the error icon keeps its color")
+        XCTAssertTrue(colors.contains(.red), "the error icon keeps its unified severity color")
+        XCTAssertTrue(fonts.contains(.callout), "error row uses unified callout typography")
+    }
+
+    func testManageSheetAndLoginSheetShareErrorRowView() async throws {
+        let provider = try capability("minimax-code")
+        let bridge = AppTestBridge()
+        bridge.stubLoginOutcome { _ in .failure(.authRequired) }
+        let model = makeModel(bridge: bridge)
+        let stored = await model.register(
+            providerId: provider.id,
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "bad-key")
+        )
+        XCTAssertFalse(stored)
+
+        let loginSheet = ProviderLoginSheet(provider: provider, method: .apiKey, model: model)
+        let loginErrorRows = renderedParts(of: loginSheet.body, as: ErrorRowView.self)
+        let loginErrorRow = try XCTUnwrap(loginErrorRows.first)
+        let expectedLoginError = model.loginErrorText(.authRequired, method: .apiKey)
+        XCTAssertTrue(loginErrorRows.allSatisfy { $0.message == expectedLoginError })
+        XCTAssertEqual(loginErrorRow.message, expectedLoginError)
+
+        model.managementError = UserFacingText.Management.credentialSaveFailed
+        let manageSheet = ProviderManageSheet(
+            provider: provider,
+            model: model,
+            addAccount: { _ in },
+            logInAgain: { _, _, _ in }
+        )
+        let manageErrorRows = renderedParts(of: manageSheet.body, as: ErrorRowView.self)
+        let manageErrorRow = try XCTUnwrap(manageErrorRows.first)
+        XCTAssertTrue(
+            manageErrorRows.allSatisfy { $0.message == UserFacingText.Management.credentialSaveFailed }
+        )
+        XCTAssertEqual(manageErrorRow.message, UserFacingText.Management.credentialSaveFailed)
     }
 
     func testLoginFieldLabelUsesPrimaryLabelColor() {
