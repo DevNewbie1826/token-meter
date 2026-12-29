@@ -44,7 +44,7 @@ function earlierLimits(answer: unknown): UpstreamLimit[] {
     const remaining = finiteNumber(requests["remaining"]), limit = finiteNumber(requests["max"]);
     // Less than nothing left cannot be; such a row is for the app to refuse.
     const used = limit === undefined || remaining === undefined || remaining < 0 ? undefined : limit - remaining;
-    limits.push(limitOf("synthetic:requests:5h", "Synthetic Requests", { unit: "requests", used, limit, remaining }));
+    limits.push(limitOf("synthetic:requests:5h", "Synthetic Requests", { id: "5h" }, { unit: "requests", used, limit, remaining }));
   }
   if (isRecord(credits)) {
     const remaining = dollars(credits["remainingCredits"]), limit = dollars(credits["maxCredits"]);
@@ -53,7 +53,7 @@ function earlierLimits(answer: unknown): UpstreamLimit[] {
     // The percentage is exact, the dollars are rounded.
     const used = limit === undefined ? undefined
       : share !== undefined ? share * limit : remaining === undefined ? undefined : limit - remaining;
-    const row = limitOf("synthetic:usd:7d", "Synthetic Credits", {
+    const row = limitOf("synthetic:usd:7d", "Synthetic Credits", { id: "7d" }, {
       unit: "usd", used, limit, remaining: share === undefined || limit === undefined ? remaining : undefined,
     });
     limits.push(share === undefined || limit !== undefined ? row : { ...row, amount: { ...row.amount, usedFraction: share } });
@@ -61,11 +61,11 @@ function earlierLimits(answer: unknown): UpstreamLimit[] {
   return limits.filter(({ amount }) => Object.keys(amount).length > 1);
 }
 
-function limitOf(id: string, label: string, amount: Record<"used" | "limit" | "remaining", number | undefined> & {
+function limitOf(id: string, label: string, window: { readonly id: string }, amount: Record<"used" | "limit" | "remaining", number | undefined> & {
   readonly unit: "requests" | "usd";
 }): UpstreamLimit {
   const { unit, used, limit, remaining } = amount;
-  return { id, label, amount: {
+  return { id, label, window, amount: {
     unit,
     ...(used === undefined ? {} : { used }),
     ...(limit === undefined ? {} : { limit }),

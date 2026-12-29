@@ -69,6 +69,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:requests:corerequests",
     label: "coreRequests requests",
+    windowSeconds: 2_592_000,
     unit: "requests",
     resolvedFraction: 120 / 500,
     severity: "ok",
@@ -80,6 +81,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:usd:planusage",
     label: "planUsage spend",
+    windowSeconds: 2_592_000,
     unit: "usd",
     resolvedFraction: 2400 / 20000,
     severity: "ok",
@@ -91,6 +93,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:requests:cacherequests",
     label: "cacheRequests requests",
+    windowSeconds: 2_592_000,
     unit: "requests",
     used: 10,
     severity: "unknown",
@@ -99,6 +102,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:usd:individual-auto",
     label: "Cursor Models",
+    windowSeconds: 2_592_000,
     unit: "percent",
     resolvedFraction: 92 / 100,
     severity: "warning",
@@ -108,6 +112,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:usd:individual-api",
     label: "Other Models",
+    windowSeconds: 2_592_000,
     unit: "percent",
     resolvedFraction: 15 / 100,
     severity: "ok",
@@ -117,6 +122,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "cursor:usd:individual-ondemand",
     label: "On-Demand 사용량",
+    windowSeconds: 2_592_000,
     unit: "usd",
     resolvedFraction: 700 / 3000,
     severity: "ok",
@@ -304,6 +310,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
       {
         id: "cursor:usd:individual-overall",
         label: "Personal 사용량",
+        windowSeconds: 2_592_000,
         unit: "usd",
         resolvedFraction: 1500 / 10000,
         severity: "ok",
@@ -315,6 +322,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
       {
         id: "cursor:usd:individual-ondemand",
         label: "On-Demand 사용량",
+        windowSeconds: 2_592_000,
         unit: "usd",
         resolvedFraction: 200 / 2000,
         severity: "ok",
@@ -895,9 +903,9 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: usedOnlyPayload } });
     const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS });
     expect(response.report.windows).toEqual([
-      { id: "cursor:requests:corerequests", label: "coreRequests requests", unit: "requests", used: 42.5, severity: "unknown", resetsAtMs: SEP_1_MS },
-      { id: "cursor:usd:planusage", label: "planUsage spend", unit: "usd", used: 12.75, severity: "unknown", resetsAtMs: SEP_1_MS },
-      { id: "cursor:requests:zerorequests", label: "zeroRequests requests", unit: "requests", used: 0, severity: "unknown", resetsAtMs: SEP_1_MS },
+      { id: "cursor:requests:corerequests", label: "coreRequests requests", windowSeconds: 2_592_000, unit: "requests", used: 42.5, severity: "unknown", resetsAtMs: SEP_1_MS },
+      { id: "cursor:usd:planusage", label: "planUsage spend", windowSeconds: 2_592_000, unit: "usd", used: 12.75, severity: "unknown", resetsAtMs: SEP_1_MS },
+      { id: "cursor:requests:zerorequests", label: "zeroRequests requests", windowSeconds: 2_592_000, unit: "requests", used: 0, severity: "unknown", resetsAtMs: SEP_1_MS },
     ]);
     expect(fetcher.calls).toHaveLength(1);
     expectNoModelFields(response);
@@ -909,7 +917,7 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
           body: { requests: { [alias]: "42.5", ...(cap === null ? { maxRequestUsage: null } : {}) } } } });
         const response = await cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS });
         expect(response.report.windows).toEqual([
-          { id: "cursor:requests:requests", label: "requests requests", unit: "requests", used: 42.5, severity: "unknown" },
+          { id: "cursor:requests:requests", label: "requests requests", windowSeconds: 2_592_000, unit: "requests", used: 42.5, severity: "unknown" },
         ]);
       });
     }
@@ -938,8 +946,8 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
     });
   }
   for (const [payload, window] of [
-    [{ requests: { used: 42, limit: "bad" } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "unknown", used: 42 }],
-    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", unit: "requests", severity: "exhausted", resolvedFraction: 1, limit: 1e-308, remaining: 0 }],
+    [{ requests: { used: 42, limit: "bad" } }, { id: "cursor:requests:requests", label: "requests requests", windowSeconds: 2_592_000, unit: "requests", severity: "unknown", used: 42 }],
+    [{ requests: { used: 1e308, limit: 1e-308 } }, { id: "cursor:requests:requests", label: "requests requests", windowSeconds: 2_592_000, unit: "requests", severity: "exhausted", resolvedFraction: 1, limit: 1e-308, remaining: 0 }],
   ] as const) {
     test(`leaves an odd amount of legacy input for the app to judge ${JSON.stringify(payload)}`, async () => {
       const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });

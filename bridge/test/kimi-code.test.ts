@@ -1042,7 +1042,8 @@ describe("kimi reader after the switch to the upstream copy", () => {
       },
       {
         id: "kimi-code:1",
-        label: "Monthly total",
+        label: "total",
+        windowSeconds: 2_592_000,
         unit: "percent",
         resolvedFraction: 0.0795,
         severity: "ok",
@@ -1053,7 +1054,8 @@ describe("kimi reader after the switch to the upstream copy", () => {
       },
       {
         id: "kimi-code:2",
-        label: "Monthly code",
+        label: "code",
+        windowSeconds: 2_592_000,
         unit: "percent",
         resolvedFraction: 0,
         severity: "ok",
@@ -1068,14 +1070,23 @@ describe("kimi reader after the switch to the upstream copy", () => {
   test("a weekly quota that never moves is left out when the account is metered by the month", async () => {
     const week = { limit: "100", remaining: "100", resetTime: "2026-12-31T16:49:53.194094Z" };
     const usages = { limit_month_total: { used_ratio: 0.0173, reset_time: "2027-01-16T16:53:45Z" } };
-    const labels = async (body: unknown) => {
+    const visibleName = (window: UsageWindow): string => {
+      const seconds = window.windowSeconds;
+      if (seconds === undefined) return window.label ?? "";
+      const period = seconds === 2_592_000 ? "월간"
+        : seconds % 86_400 === 0 ? `${seconds / 86_400}일`
+        : seconds % 3_600 === 0 ? `${seconds / 3_600}시간`
+        : `${seconds}초`;
+      return window.label === undefined ? period : `${period} · ${window.label}`;
+    };
+    const names = async (body: unknown) => {
       const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
       const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
-      return response.report.windows.map((window) => window.label);
+      return response.report.windows.map(visibleName);
     };
-    expect(await labels({ usage: week, usages })).toEqual(["Monthly total"]);
-    expect(await labels({ usage: { ...week, used: "3", remaining: "97" }, usages })).toEqual(["Weekly limit", "Monthly total"]);
-    expect(await labels({ usage: week })).toEqual(["Weekly limit"]);
+    expect(await names({ usage: week, usages })).toEqual(["월간 · total"]);
+    expect(await names({ usage: { ...week, used: "3", remaining: "97" }, usages })).toEqual(["7일", "월간 · total"]);
+    expect(await names({ usage: week })).toEqual(["7일"]);
   });
 
   test("upstream answer 7: an empty answer is malformedPayload, a garbled or null usage is noData, and a lone remaining is kept", async () => {

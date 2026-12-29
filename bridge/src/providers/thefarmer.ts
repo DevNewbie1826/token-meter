@@ -6,6 +6,7 @@
 import type { ProviderDefinition } from "./definition";
 import type { AuthEvents, AuthMethod, AuthModule, ConnectorModule, LoginInputs, LoginResult } from "../dispatch";
 import { callProviderHttp, type Fetcher } from "../connectors/provider-http";
+import { periodOf } from "../connectors/period";
 import { BridgeError, PROTOCOL_VERSION, isRecord, severityForFraction } from "../protocol";
 import type { UsageWindow } from "../protocol";
 
@@ -137,8 +138,9 @@ function parseTheFarmerWindows(payload: unknown): readonly UsageWindow[] {
     // The farm's 5-hour share has no reset field of its own: best_seat_resets_at
     // is the best seat's reset, not the aggregate remaining_percent's reset.
     const reset = windowKey === "weekly" && isRecord(source) ? parseZonedTimestamp(source["next_reset_at"]) : undefined;
-    const windowSeconds = windowKey === "5h" ? 18_000 : 604_800;
-    windows.push({ id: `${farmId}:${windowKey}`, label, windowSeconds, unit: "percent",
+    const period = periodOf({ label, window: { id: windowKey === "5h" ? "5h" : "7d" } });
+    windows.push({ id: `${farmId}:${windowKey}`, ...(period.label === undefined ? {} : { label: period.label }),
+      ...(period.windowSeconds === undefined ? {} : { windowSeconds: period.windowSeconds }), unit: "percent",
       resolvedFraction: fraction, severity: severityForFraction(fraction),
       ...(reset === undefined ? {} : { resetsAtMs: reset }),
     });

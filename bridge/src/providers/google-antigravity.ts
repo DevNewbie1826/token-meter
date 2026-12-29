@@ -787,10 +787,17 @@ async function geminiWindows(
     throw error;
   }
   const gemini = catalog.filter(window => window.id.startsWith(`${PROVIDER_ID}:google:`));
-  return gemini.map(window => ({
-    ...window,
-    label: gemini.length === 1 ? "Gemini models" : `Gemini models - ${window.id.slice(window.id.lastIndexOf(":") + 1)}`,
-  }));
+  return gemini.map((window) => {
+    const period = periodOf({
+      label: "Usage (Gemini models)",
+      ...(window.windowSeconds === undefined ? {} : { window: { durationMs: window.windowSeconds * 1000 } }),
+    });
+    return {
+      ...window,
+      ...(period.label === undefined ? {} : { label: period.label }),
+      ...(period.windowSeconds === undefined ? {} : { windowSeconds: period.windowSeconds }),
+    };
+  });
 }
 
 /** The least that is left comes first. */

@@ -352,7 +352,8 @@ describe("alibaba-token-plan upstream answer conformance", () => {
     const monthly = response.report.windows[0]!;
     expect(monthly).toMatchObject({
       id: "credits:monthly",
-      label: "Monthly Credits",
+      label: "Credits",
+      windowSeconds: 2_592_000,
       unit: "percent",
       severity: "ok",
       resolvedFraction: 0.0104,

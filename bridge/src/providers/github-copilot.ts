@@ -163,8 +163,7 @@ function copilotReader(seen: Seen, timeMs: number): UpstreamReader {
       // Upstream adds a total of 0 when no item belongs to it.
       const total = items.some(({ sku }) => String(sku).includes("Premium"));
       return {
-        limits: billing.limits.filter((limit) => total || limit.id !== "copilot:premium")
-          .map((limit) => ({ ...limit, label: `${limit.label} (monthly)` })),
+        limits: billing.limits.filter((limit) => total || limit.id !== "copilot:premium"),
       };
     },
   };

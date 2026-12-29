@@ -1149,10 +1149,10 @@ describe("Antigravity current summary contract", () => {
       } } },
     });
     const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
-    expect(response.report.windows.map(w => [w.label, w.resolvedFraction, w.resetsAtMs])).toEqual([
-      ["Gemini models", 0.25, NOW_MS + 3_600_000],
-      ["Claude and GPT models - weekly", 0, undefined],
-      ["Claude and GPT models - 5h", 0, undefined],
+    expect(response.report.windows.map(w => [w.label, w.windowSeconds, w.resolvedFraction, w.resetsAtMs])).toEqual([
+      ["사용량 (Gemini models)", 86_400, 0.25, NOW_MS + 3_600_000],
+      ["Claude and GPT models", 604_800, 0, undefined],
+      ["Claude and GPT models", 18_000, 0, undefined],
     ]);
   });
 
@@ -1166,7 +1166,7 @@ describe("Antigravity current summary contract", () => {
         [`POST ${SANDBOX_USAGE_URL}`]: { status },
       });
       const response = await fetchAntigravityUsage({ request: antigravityUsageRequest(), fetcher, nowMs: NOW_MS });
-      expect(response.report.windows.map(w => w.label)).toEqual(["Claude and GPT models - weekly"]);
+      expect(response.report.windows.map(w => [w.label, w.windowSeconds])).toEqual([["Claude and GPT models", 604_800]]);
     });
   }
 

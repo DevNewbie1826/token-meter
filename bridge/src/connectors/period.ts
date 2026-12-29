@@ -3,9 +3,10 @@
  * app's period value (windowSeconds) and the label that remains beside it.
  *
  * - The period comes from upstream only: durationMs when present, otherwise
- *   an exact window id such as 5h / 7d / 1w / 90m. A month or bare "monthly"
- *   has no exact length and is never guessed; a row with no stated period
- *   keeps its label verbatim.
+ *   an exact window id such as 5h / 7d / 1w / 90m, or a window that states a
+ *   month (1mo, monthly, or the period word monthly) using the app's 30-day
+ *   월간 value. A row with no stated period keeps its label (with plain
+ *   Usage translated to 사용량).
  * - When a period is stated, the label keeps only its scope or qualifier:
  *   the window's own period words and the generic limit/quota/window words
  *   are removed, and a model/tier name from scope is used as the scope name.
@@ -50,10 +51,15 @@ const UNIT_SECONDS: Readonly<Record<string, number>> = {
   h: 3_600,
   d: 86_400,
   w: 604_800,
+  mo: 2_592_000,
 };
 
-/** Exact duration windows only; "monthly", "1mo" and "weekly" have no fixed length here. */
-const EXACT_WINDOW_ID = /^([1-9]\d*)(s|m|h|d|w)$/;
+/** The app's 월간 value when a window states a month without an exact duration. */
+const MONTH_SECONDS = 2_592_000;
+
+/** Exact duration windows; bare monthly/1mo uses the app's 30-day month value. */
+const EXACT_WINDOW_ID = /^([1-9]\d*)(s|mo|m|h|d|w)$/;
+const MONTHLY_WORD = /(?:^|[^a-z])(?:month|months|monthly)(?:$|[^a-z])/i;
 
 /** Numeric period phrases such as "5 Hour", "7 Day", "1d", "90 Minute", "1mo". */
 const PERIOD_PHRASE = /\b\d+(?:[.,]\d+)?\s*(?:seconds?|secs?|s|months?|mos?|mo|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|years?|yrs?|y)\b/gi;
@@ -74,7 +80,10 @@ function windowSecondsOf(window: PeriodWindow | undefined): number | undefined {
   }
   const id = typeof window.id === "string" ? window.id.trim() : "";
   const match = EXACT_WINDOW_ID.exec(id);
-  if (match === null) return undefined;
+  if (match === null) {
+    const label = typeof window.label === "string" ? window.label : "";
+    return MONTHLY_WORD.test(id) || MONTHLY_WORD.test(label) ? MONTH_SECONDS : undefined;
+  }
   const count = Number(match[1]);
   const unit = match[2] ?? "";
   const unitSeconds = UNIT_SECONDS[unit];

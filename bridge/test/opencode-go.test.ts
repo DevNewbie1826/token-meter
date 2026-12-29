@@ -405,7 +405,8 @@ describe("OpenCode Go after the upstream reader switch", () => {
     expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
     expect(windows.map((window) => window.unit)).toEqual(["percent", "percent", "percent"]);
     expect(windows.map((window) => window.used)).toEqual([12, 8, 100]);
-    expect(windows.map((window) => window.label)).toEqual([undefined, undefined, "Monthly limit (rate-limited)"]);
+    expect(windows.map((window) => window.label)).toEqual([undefined, undefined, "rate-limited"]);
+    expect(windows.map((window) => window.windowSeconds)).toEqual([18_000, 604_800, 2_592_000]);
     expect(windows[0]?.resolvedFraction).toBeCloseTo(0.12, 10);
     expect(windows[1]?.resolvedFraction).toBeCloseTo(0.08, 10);
     expect(windows[2]?.resolvedFraction).toBe(1);

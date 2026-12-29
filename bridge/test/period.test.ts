@@ -28,11 +28,9 @@ describe("shared period and scope label rule", () => {
     expect(rows.map(visible)).toEqual(["5시간", "7일", "7일 · Opus"]);
   });
 
-  test("never guesses a period: a row without duration keeps its label", () => {
+  test("never guesses a period: a row without a window keeps its label", () => {
     const unchanged: PeriodLimit[] = [
       { label: "Primary window (codex_extra_thing)", window: { id: "primary", label: "Primary window" } },
-      { label: "Monthly limit (rate-limited)", window: { id: "monthly", label: "Monthly" } },
-      { label: "Monthly Credits", window: { id: "monthly", label: "Monthly" } },
       { label: "Concurrency", scope: { windowId: "concurrency" } },
       { label: "Limit #3", window: { id: "default", label: "Usage window" } },
       { label: "ZAI Quota Credit Quota", window: { id: "quota", label: "Quota" } },
@@ -48,7 +46,7 @@ describe("shared period and scope label rule", () => {
     expect(periodOf({ label: "Claude Extra Usage", window: { id: "extra" }, scope: { windowId: "extra" } }))
       .toEqual({ label: "Claude Extra 사용량" });
     expect(periodOf({ label: "On-Demand Usage", window: { id: "monthly" } }))
-      .toEqual({ label: "On-Demand 사용량" });
+      .toEqual({ windowSeconds: 2_592_000, label: "On-Demand 사용량" });
     expect(periodOf({ label: "Usage window", window: { id: "default", durationMs: Number.NaN } }))
       .toEqual({ label: "사용량 window" });
     expect(periodOf({ label: "Usage (Google)", window: { id: "weekly", label: "Weekly", durationMs: 604_800_000 } }))
@@ -59,7 +57,7 @@ describe("shared period and scope label rule", () => {
       .toEqual({ windowSeconds: 18_000, label: "Gemini Models" });
   });
 
-  test("reads exact window ids when durationMs is absent but never a calendar month", () => {
+  test("reads exact window ids and gives monthly windows the app's 30-day month", () => {
     expect(periodOf({ label: "Weekly limit", window: { id: "7d", label: "7 Day" } })).toEqual({ windowSeconds: 604_800 });
     expect(periodOf({ label: "1d limit", window: { id: "1d", label: "1d limit" } })).toEqual({ windowSeconds: 86_400 });
     expect(periodOf({ label: "General 90 Minute", window: { id: "90m", label: "90 Minute" } })).toEqual({ windowSeconds: 5_400 });
@@ -68,12 +66,14 @@ describe("shared period and scope label rule", () => {
     expect(periodOf({ label: "SuperGrok Weekly Credits", window: { id: "1w", label: "Weekly" } }))
       .toEqual({ windowSeconds: 604_800, label: "SuperGrok Credits" });
     expect(periodOf({ label: "ZAI Monthly Token Quota", window: { id: "1mo", label: "Monthly" } }))
-      .toEqual({ label: "ZAI Monthly Token Quota" });
+      .toEqual({ windowSeconds: 2_592_000, label: "ZAI Token" });
     expect(periodOf({ label: "ZAI Monthly Token Quota", window: { id: "monthly", label: "Monthly" } }))
-      .toEqual({ label: "ZAI Monthly Token Quota" });
+      .toEqual({ windowSeconds: 2_592_000, label: "ZAI Token" });
+    expect(periodOf({ label: "Monthly total", window: { id: "limit_month_total", label: "Monthly total" } }))
+      .toEqual({ windowSeconds: 2_592_000, label: "total" });
   });
 
-  test("sends the month length only when upstream gives one", () => {
+  test("uses the exact billing month duration when upstream gives one", () => {
     expect(periodOf({ label: "ZAI Monthly Token Quota", window: { id: "1mo", durationMs: 2_592_000_000 } }))
       .toEqual({ windowSeconds: 2_592_000, label: "ZAI Token" });
     expect(periodOf({ label: "SuperGrok Monthly Included", window: { id: "1mo", durationMs: 2_678_400_000 } }))
@@ -82,13 +82,13 @@ describe("shared period and scope label rule", () => {
       .toBe("월간 · ZAI Token");
   });
 
-  test("keeps meaningful words: credits, rate-limited, monthly without duration, model names", () => {
+  test("keeps meaningful words: credits, rate-limited, model names", () => {
     expect(periodOf({ label: "5 Hour Credits", window: { id: "5h", label: "5 Hour Credits", durationMs: 18_000_000 } }))
       .toEqual({ windowSeconds: 18_000, label: "Credits" });
     expect(periodOf({ label: "5 Hour limit (rate-limited)", window: { id: "5h", label: "5 Hour", durationMs: 18_000_000 } }))
       .toEqual({ windowSeconds: 18_000, label: "rate-limited" });
     expect(periodOf({ label: "Monthly limit (rate-limited)", window: { id: "monthly", label: "Monthly" } }))
-      .toEqual({ label: "Monthly limit (rate-limited)" });
+      .toEqual({ windowSeconds: 2_592_000, label: "rate-limited" });
     expect(periodOf({ label: "Video 24 Hour", window: { id: "24h", label: "24 Hour", durationMs: 86_400_000 }, scope: { modelId: "video" } }))
       .toEqual({ windowSeconds: 86_400, label: "Video" });
     expect(periodOf({ label: "5 hours (Spark)", window: { id: "5h", label: "5 hours", durationMs: 18_000_000 }, scope: { tier: "spark", modelId: "codex_spark" } }))
@@ -112,7 +112,7 @@ describe("shared period and scope label rule", () => {
 
   test("an unrelated scope tier does not replace the label", () => {
     expect(periodOf({ label: "Premium Requests", window: { id: "monthly", label: "Monthly" }, scope: { tier: "business", windowId: "monthly" } }))
-      .toEqual({ label: "Premium Requests" });
+      .toEqual({ windowSeconds: 2_592_000, label: "Premium Requests" });
     expect(periodOf({ label: "Premium Requests", window: { id: "monthly", label: "Monthly", durationMs: 2_592_000_000 }, scope: { tier: "business" } }))
       .toEqual({ windowSeconds: 2_592_000, label: "Premium Requests" });
   });
