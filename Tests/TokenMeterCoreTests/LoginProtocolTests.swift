@@ -239,8 +239,16 @@ final class LoginProtocolTests: XCTestCase {
         )
         XCTAssertEqual(
             AuthEvent.parse(#"{"type":"waiting","detail":"Waiting for approval"}"#),
-            .waiting(detail: "Waiting for approval")
+            .waiting(detail: "Waiting for approval", step: nil),
+            "old helpers without a step code still parse"
         )
+        XCTAssertEqual(
+            AuthEvent.parse(#"{"type":"waiting","detail":"인증 코드를 토큰으로 바꾸는 중입니다...","step":"tokenExchange"}"#),
+            .waiting(detail: "인증 코드를 토큰으로 바꾸는 중입니다...", step: "tokenExchange")
+        )
+        XCTAssertNil(AuthEvent.parse(#"{"type":"waiting","detail":"no step","step":""}"#))
+        XCTAssertNil(AuthEvent.parse(#"{"type":"waiting","detail":"no step","step":1}"#))
+        XCTAssertNil(AuthEvent.parse(#"{"type":"waiting","detail":"no step","step":"x","extra":true}"#))
         XCTAssertEqual(
             AuthEvent.parse(#"{"type":"pasteHint","detail":"Paste your key"}"#),
             .pasteHint(detail: "Paste your key")

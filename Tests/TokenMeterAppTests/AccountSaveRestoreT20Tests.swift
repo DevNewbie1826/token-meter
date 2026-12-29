@@ -285,6 +285,10 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
         )
         XCTAssertTrue(model.isRegistered("synthetic"), "the failed removal keeps the account")
         XCTAssertNotNil(model.card(for: "synthetic"))
+        XCTAssertNotNil(
+            try credentials.load(for: accountRef),
+            "a metadata failure must keep the account's login"
+        )
 
         try FileManager.default.setAttributes(
             [.posixPermissions: NSNumber(value: Int16(0o600))],
@@ -299,6 +303,45 @@ final class AccountSaveRestoreT20Tests: XCTestCase {
         XCTAssertTrue(
             try ProviderManagementStore(storageDirectory: paths.records)
                 .accounts(forProvider: "synthetic").isEmpty
+        )
+    }
+
+    func testCredentialDeleteFailureStillRemovesMetadataAndLeavesNoListedAccount() async throws {
+        let paths = try makeStoreDirectories()
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        let credentials = AppTestCredentialStore()
+        let metadata = try ProviderManagementStore(storageDirectory: paths.records)
+        let bridge = AppTestBridge()
+        stubLogin(bridge, secret: "invented-remove-login")
+        let model = TokenMeterViewModel(
+            credentialStore: credentials,
+            bridge: bridge,
+            providerManagementStore: metadata
+        )
+        await model.register(
+            providerId: "synthetic",
+            method: .apiKey,
+            inputs: LoginInputs(apiKey: "invented-typed-remove")
+        )
+        let accountRef = try XCTUnwrap(model.accountRef(for: "synthetic"))
+        credentials.failsDeleting = true
+
+        model.remove(providerId: "synthetic", accountRef: accountRef)
+
+        XCTAssertEqual(
+            model.managementError,
+            "이전 로그인을 auth.json에서 지우지 못했습니다."
+        )
+        XCTAssertFalse(model.isRegistered("synthetic"))
+        XCTAssertNil(model.card(for: "synthetic"))
+        XCTAssertTrue(
+            try ProviderManagementStore(storageDirectory: paths.records)
+                .accounts(forProvider: "synthetic").isEmpty,
+            "the record leaves before its login, so the account is not listed"
+        )
+        XCTAssertNotNil(
+            credentials.stored(for: accountRef),
+            "only an unlisted credential can remain when its delete fails"
         )
     }
 

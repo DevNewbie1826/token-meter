@@ -206,7 +206,7 @@ extension AuthFileCredentialStore {
             }
         }
         let snapshot = DamagedLoginSnapshot(
-            fingerprint: damagedLoginFingerprint(),
+            fingerprint: fingerprint,
             note: note,
             backupExists: backupExists,
             fileIsDamaged: fileIsDamaged

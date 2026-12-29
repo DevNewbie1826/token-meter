@@ -89,6 +89,7 @@ struct ProviderLoginSheet: View {
     @State private var promptValue = ""
     @State private var dismissedAfterStore = false
     @State private var attemptedRun = false
+    private let initialAccountLabel: String
 
     init(
         provider: ProviderCapability,
@@ -101,6 +102,7 @@ struct ProviderLoginSheet: View {
         self.method = method
         self._model = ObservedObject(wrappedValue: model)
         self.accountRef = accountRef
+        self.initialAccountLabel = initialAccountLabel
         self._accountLabel = State(initialValue: initialAccountLabel)
     }
 
@@ -142,10 +144,12 @@ struct ProviderLoginSheet: View {
             HStack {
                 Spacer()
                 if isRunning {
-                    Button("취소") {
-                        model.cancelLogin(providerId: provider.id)
+                    if model.canCancelLogin(providerId: provider.id) {
+                        Button("취소") {
+                            model.cancelLogin(providerId: provider.id)
+                        }
+                        .accessibilityIdentifier("provider-login-cancel-\(provider.id)")
                     }
-                    .accessibilityIdentifier("provider-login-cancel-\(provider.id)")
                 } else {
                     Button("닫기") {
                         model.cancelLogin(providerId: provider.id)
@@ -172,6 +176,13 @@ struct ProviderLoginSheet: View {
                 dismiss()
             }
         }
+        .onChange(of: accountLabel) { _, _ in
+            guard isRunning else { return }
+            model.updatePendingAccountLabel(
+                providerId: provider.id,
+                accountLabel: typedAccountLabel
+            )
+        }
         .onDisappear {
             if isRunning {
                 model.cancelLogin(providerId: provider.id)
@@ -190,12 +201,14 @@ struct ProviderLoginSheet: View {
                     value: binding(for: field.kind)
                 )
             }
-            if method == .apiKey {
-                TextField("계정 레이블 (선택 사항)", text: $accountLabel)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("provider-account-label-\(provider.id)")
-            }
+            accountLabelField
         }
+    }
+
+    private var accountLabelField: some View {
+        TextField("계정 레이블 (선택 사항)", text: $accountLabel)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("provider-account-label-\(provider.id)")
     }
 
     // MARK: - Progress phase
@@ -210,6 +223,10 @@ struct ProviderLoginSheet: View {
                 Text(progress?.statusText ?? "인증을 준비하는 중…")
                     .font(.callout)
                     .foregroundStyle(Color.primary)
+            }
+
+            if method != .apiKey {
+                accountLabelField
             }
 
             if let code = progress?.code {
@@ -298,13 +315,20 @@ struct ProviderLoginSheet: View {
             providerId: provider.id,
             method: method,
             inputs: ProviderLoginFieldPolicy.loginInputs(from: fieldValues),
-            accountLabel: accountLabel,
+            accountLabel: typedAccountLabel,
             replacingAccountRef: accountRef
         )
         isRunning = false
         if stored && !dismissedAfterStore {
             dismiss()
         }
+    }
+
+    private var typedAccountLabel: String? {
+        let typed = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initial = initialAccountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard typed != initial, !typed.isEmpty else { return nil }
+        return accountLabel
     }
 
     private func binding(for kind: ProviderLoginFieldKind) -> Binding<String> {
@@ -329,7 +353,7 @@ struct ProviderLoginSheet: View {
 
     private var subtitle: String {
         if accountRef != nil {
-            return "같은 계정의 로그인만 바꿉니다. 계정 이름과 순서는 그대로 남습니다."
+            return UserFacingText.Management.reloginSubtitle
         }
         switch method {
         case .apiKey:

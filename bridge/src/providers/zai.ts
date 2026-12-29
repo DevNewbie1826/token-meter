@@ -250,7 +250,7 @@ async function loginZaiApiKey(
     type: "pasteHint",
     detail: `대시보드(${API_KEY_DASHBOARD_URL})에서 API 키를 복사해 입력해 주세요.`,
   });
-  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…" });
+  events.onEvent({ type: "waiting", detail: "API 키를 확인하는 중…", step: "apiKeyValidation" });
 
   await callProviderHttp({
     call: {
@@ -296,11 +296,11 @@ async function loginZaiBrowser(
   }).toString()}`;
   events.onEvent({ type: "openUrl", url: authorizeUrl });
   events.onEvent({ type: "pasteHint", detail: BROWSER_PASTE_HINT });
-  events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…" });
+  events.onEvent({ type: "waiting", detail: "브라우저 로그인을 기다리는 중…", step: "browserLogin" });
 
   const code = await waitForZaiCallback(state, events, signal);
   throwIfZaiCancelled(signal);
-  events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…" });
+  events.onEvent({ type: "waiting", detail: "인증 코드를 토큰으로 바꾸는 중…", step: "tokenExchange" });
 
   const exchanged = await exchangeZaiToken(code, state, REDIRECT_URI, deps.fetcher, signal);
   const bizToken = await zaiBusinessLogin(exchanged.access, deps.fetcher, signal);
