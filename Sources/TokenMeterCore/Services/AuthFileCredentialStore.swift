@@ -12,6 +12,7 @@
 // copied to a 0600 backup next to it (`auth.json.backup`); the first backup
 // is never overwritten and later different damage goes to
 // `auth.json.backup-2`.
+import Darwin
 import Foundation
 
 public struct StoredCredential: Equatable, Sendable {
@@ -384,15 +385,15 @@ enum OwnerOnlyStoreFile {
         }
     }
 
-    /// Writes through a sibling temporary file, sets 0600 before publishing,
-    /// then atomically replaces/moves it into place and re-asserts 0600.
+    /// Writes through a sibling temporary file created with 0600 permissions
+    /// from the moment it exists, then atomically replaces/moves it into place
+    /// and re-asserts 0600.
     static func writeAtomically(_ data: Data, to destination: URL) throws {
         let fileManager = FileManager.default
         let temporary = destination.deletingLastPathComponent()
             .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
-            try data.write(to: temporary, options: .withoutOverwriting)
-            try setOwnerOnlyPermissions(at: temporary)
+            try writeNewOwnerOnlyFile(data, to: temporary)
             if fileManager.fileExists(atPath: destination.path) {
                 _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
             } else {
@@ -401,6 +402,25 @@ enum OwnerOnlyStoreFile {
             try setOwnerOnlyPermissions(at: destination)
         } catch {
             try? fileManager.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    /// Creates a new file with 0600 permissions at creation time (no window
+    /// with wider permissions) and writes `data` into it; never replaces an
+    /// existing file.
+    static func writeNewOwnerOnlyFile(_ data: Data, to url: URL) throws {
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+        guard descriptor >= 0 else {
+            let code = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: nil)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            try? handle.close()
             throw error
         }
     }
