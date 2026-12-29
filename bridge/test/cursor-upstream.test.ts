@@ -356,7 +356,7 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
     expect(response.report.windows).toEqual([
       {
         id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
+        label: "Personal 사용량",
         unit: "usd",
         used: 90,
         limit: 100,
@@ -412,7 +412,7 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
       },
       {
         id: "cursor:usd:individual-ondemand",
-        label: "On-Demand Usage",
+        label: "On-Demand 사용량",
         unit: "usd",
         used: 0,
         limit: 20,
@@ -506,7 +506,7 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
     expect(response.report.windows).toEqual([
       {
         id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
+        label: "Personal 사용량",
         unit: "usd",
         used: 25,
         severity: "unknown",
@@ -529,7 +529,7 @@ describe("cursorConnector after the switch — dashboard usage-summary answers",
     expect(response.report.windows).toEqual([
       {
         id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
+        label: "Personal 사용량",
         unit: "usd",
         severity: "ok",
         ...amount,
@@ -626,6 +626,7 @@ function unifiedPoolWindow(pct: UnifiedPercent) {
   return {
     id: "cursor:usd:individual-auto",
     label: "Cursor Models",
+    windowSeconds: 604_800,
     unit: "usd" as const,
     ...UNIFIED_POOL[pct],
     resetsAtMs: WEEK_END_MS,
@@ -669,6 +670,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       {
         id: "cursor:usd:individual-auto",
         label: "Cursor Models",
+        windowSeconds: 604_800,
         unit: "percent",
         used: 40,
         resolvedFraction: 0.4,
@@ -677,7 +679,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       },
       {
         id: "cursor:usd:individual-ondemand",
-        label: "On-Demand Usage",
+        label: "On-Demand 사용량",
         unit: "usd",
         used: 15,
         limit: 50,
@@ -722,6 +724,7 @@ describe("cursorConnector after the switch — X Subscription and weekly plans",
       {
         id: "cursor:usd:individual-auto",
         label: "Cursor Models",
+        windowSeconds: 604_800,
         unit: "percent",
         used: (26.28 / 100) * 100,
         resolvedFraction: 26.28 / 100,
@@ -937,7 +940,7 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
     expect(response.report.windows).toEqual([
       {
         id: "cursor:usd:individual-plan",
-        label: "Personal Usage",
+        label: "Personal 사용량",
         unit: "usd",
         used: 20,
         limit: 20,
@@ -1112,7 +1115,7 @@ describe("cursorConnector after the switch — ranking payloads and provider ans
       },
       {
         id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
+        label: "Personal 사용량",
         unit: "usd",
         used: 20,
         limit: 100,

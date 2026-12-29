@@ -107,7 +107,8 @@ async function errorFrom(
 
 type PercentRow = {
   readonly id: string;
-  readonly label: string;
+  readonly label?: string;
+  readonly windowSeconds?: number;
   readonly unit: "percent";
   readonly resolvedFraction: number;
   readonly severity: Severity;
@@ -127,9 +128,17 @@ function percentRow(args: {
 }): PercentRow {
   const used = Math.min(Math.max(args.used, 0), 100);
   const fraction = used / 100;
+  const scoped = /^Claude 7 Day \(([^)]+)\)$/.exec(args.label)?.[1];
+  const period = args.label === "Claude 5 Hour"
+    ? { windowSeconds: 18_000 }
+    : args.label === "Claude 7 Day"
+      ? { windowSeconds: 604_800 }
+      : scoped !== undefined
+        ? { windowSeconds: 604_800, label: scoped }
+        : { label: args.label };
   return {
     id: args.id,
-    label: args.label,
+    ...period,
     unit: "percent",
     resolvedFraction: fraction,
     severity: args.severity,
@@ -142,7 +151,7 @@ function percentRow(args: {
 
 type ExtraRow = {
   readonly id: "anthropic:extra";
-  readonly label: "Claude Extra Usage";
+  readonly label: "Claude Extra 사용량";
   readonly unit: "usd";
   readonly resolvedFraction?: number;
   readonly severity: Severity;
@@ -153,13 +162,13 @@ type ExtraRow = {
 
 function extraRow(args: { readonly used: number; readonly limit?: number; readonly severity: Severity }): ExtraRow {
   if (args.limit === undefined) {
-    return { id: "anthropic:extra", label: "Claude Extra Usage", unit: "usd", severity: args.severity, used: args.used };
+    return { id: "anthropic:extra", label: "Claude Extra 사용량", unit: "usd", severity: args.severity, used: args.used };
   }
   const fraction = args.used / args.limit;
   const remaining = Math.max(0, args.limit - args.used);
   return {
     id: "anthropic:extra",
-    label: "Claude Extra Usage",
+    label: "Claude Extra 사용량",
     unit: "usd",
     resolvedFraction: fraction,
     severity: args.severity,

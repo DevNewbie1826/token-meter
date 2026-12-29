@@ -116,7 +116,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "cursor:usd:individual-ondemand",
-    label: "On-Demand Usage",
+    label: "On-Demand 사용량",
     unit: "usd",
     resolvedFraction: 700 / 3000,
     severity: "ok",
@@ -303,7 +303,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
     expect(response.report.windows).toEqual([
       {
         id: "cursor:usd:individual-overall",
-        label: "Personal Usage",
+        label: "Personal 사용량",
         unit: "usd",
         resolvedFraction: 1500 / 10000,
         severity: "ok",
@@ -314,7 +314,7 @@ describe("cursorConnector — usage mapping over the exact upstream calls", () =
       },
       {
         id: "cursor:usd:individual-ondemand",
-        label: "On-Demand Usage",
+        label: "On-Demand 사용량",
         unit: "usd",
         resolvedFraction: 200 / 2000,
         severity: "ok",

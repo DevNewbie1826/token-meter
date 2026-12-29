@@ -101,6 +101,7 @@ describe("umansConnector", () => {
       {
         id: "umans:requests:soft",
         label: "Requests (soft cap)",
+        windowSeconds: 18_000,
         unit: "requests",
         resolvedFraction: 0.48,
         severity: "ok",
@@ -111,6 +112,7 @@ describe("umansConnector", () => {
       {
         id: "umans:requests:hard",
         label: "Requests (burst ceiling)",
+        windowSeconds: 18_000,
         unit: "requests",
         resolvedFraction: 0.12,
         severity: "ok",

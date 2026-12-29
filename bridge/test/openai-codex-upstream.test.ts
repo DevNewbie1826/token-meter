@@ -285,7 +285,7 @@ function expectMainWindows(
   ]);
   const primary = windowById(response, "openai-codex:primary");
   expect(primary).toMatchObject({
-    label: "5 hours",
+    windowSeconds: 17_940,
     unit: "percent",
     severity: "ok",
     used: 4,
@@ -296,7 +296,7 @@ function expectMainWindows(
 
   const secondary = windowById(response, "openai-codex:secondary");
   expect(secondary).toMatchObject({
-    label: "7 days",
+    windowSeconds: 604_740,
     unit: "percent",
     severity: "ok",
     used: 1,
@@ -307,7 +307,8 @@ function expectMainWindows(
 
   const sparkPrimary = windowById(response, "openai-codex:spark:primary");
   expect(sparkPrimary).toMatchObject({
-    label: "5 hours (Spark)",
+    label: "Spark",
+    windowSeconds: 18_000,
     unit: "percent",
     severity: "ok",
     used: 17,
@@ -318,7 +319,8 @@ function expectMainWindows(
 
   const sparkSecondary = windowById(response, "openai-codex:spark:secondary");
   expect(sparkSecondary).toMatchObject({
-    label: "7 days (Spark)",
+    label: "Spark",
+    windowSeconds: 604_800,
     unit: "percent",
     severity: "ok",
     used: 61,
@@ -367,10 +369,11 @@ describe("openai-codex post-switch upstream answers", () => {
       "openai-codex:spark:secondary",
     ]);
     const sparkPrimary = windowById(response, "openai-codex:spark:primary");
-    expect(sparkPrimary).toMatchObject({ label: "5 hours (Spark)", used: 17, limit: 100, severity: "ok" });
+    expect(sparkPrimary).toMatchObject({ label: "Spark", windowSeconds: 18_000, used: 17, limit: 100, severity: "ok" });
     expect(sparkPrimary.resolvedFraction).toBeCloseTo(0.17, 9);
     expect(windowById(response, "openai-codex:spark:secondary")).toMatchObject({
-      label: "7 days (Spark)",
+      label: "Spark",
+      windowSeconds: 604_800,
       used: 61,
       limit: 100,
       severity: "ok",

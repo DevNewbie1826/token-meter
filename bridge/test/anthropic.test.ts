@@ -75,7 +75,7 @@ const USAGE_BODY = {
 const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     id: "anthropic:5h",
-    label: "Claude 5 Hour",
+    windowSeconds: 18_000,
     unit: "percent",
     resolvedFraction: 42.5 / 100,
     severity: "ok",
@@ -86,7 +86,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "anthropic:7d",
-    label: "Claude 7 Day",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 77.2 / 100,
     severity: "ok",
@@ -97,7 +97,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "anthropic:7d:fable",
-    label: "Claude 7 Day (Fable)",
+    label: "Fable",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 91.4 / 100,
     severity: "warning",
@@ -108,7 +109,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "anthropic:7d:mythos",
-    label: "Claude 7 Day (Mythos)",
+    label: "Mythos",
+    windowSeconds: 604_800,
     unit: "percent",
     resolvedFraction: 33.3 / 100,
     severity: "ok",
@@ -119,7 +121,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "anthropic:extra",
-    label: "Claude Extra Usage",
+    label: "Claude Extra 사용량",
     unit: "usd",
     resolvedFraction: 15.75 / 100,
     severity: "ok",
@@ -318,7 +320,7 @@ describe("anthropicConnector — quota mapping", () => {
     expect(response.report.windows).toEqual([
       {
         id: "anthropic:5h",
-        label: "Claude 5 Hour",
+        windowSeconds: 18_000,
         unit: "percent",
         resolvedFraction: 1,
         severity: "exhausted",
@@ -329,7 +331,7 @@ describe("anthropicConnector — quota mapping", () => {
       },
       {
         id: "anthropic:7d",
-        label: "Claude 7 Day",
+        windowSeconds: 604_800,
         unit: "percent",
         resolvedFraction: 88 / 100,
         severity: "warning",
@@ -339,7 +341,8 @@ describe("anthropicConnector — quota mapping", () => {
       },
       {
         id: "anthropic:7d:opus",
-        label: "Claude 7 Day (Opus)",
+        label: "Opus",
+        windowSeconds: 604_800,
         unit: "percent",
         resolvedFraction: 9.9 / 100,
         severity: "ok",
@@ -350,7 +353,7 @@ describe("anthropicConnector — quota mapping", () => {
       {
         // No monthly limit: spent dollars with no fraction and unknown severity.
         id: "anthropic:extra",
-        label: "Claude Extra Usage",
+        label: "Claude Extra 사용량",
         unit: "usd",
         severity: "unknown",
         used: 2.5,

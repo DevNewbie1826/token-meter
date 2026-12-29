@@ -169,7 +169,8 @@ describe("alibaba-token-plan upstream answer conformance", () => {
     expect(response.report.windows).toEqual([
       {
         id: "credits:5h",
-        label: "5 Hour Credits",
+        label: "Credits",
+        windowSeconds: 18_000,
         unit: "percent",
         severity: "ok",
         resolvedFraction: 0.25,
@@ -178,7 +179,8 @@ describe("alibaba-token-plan upstream answer conformance", () => {
       },
       {
         id: "credits:7d",
-        label: "7 Day Credits",
+        label: "Credits",
+        windowSeconds: 604_800,
         unit: "percent",
         severity: "ok",
         resolvedFraction: 0.5,
@@ -267,7 +269,8 @@ describe("alibaba-token-plan upstream answer conformance", () => {
     const weekly = response.report.windows[0]!;
     expect(weekly).toMatchObject({
       id: "credits:7d",
-      label: "7 Day Credits",
+      label: "Credits",
+      windowSeconds: 604_800,
       unit: "percent",
       severity: "ok",
       resolvedFraction: 0.7913113,

@@ -66,7 +66,8 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:features:zread:1mo",
-        label: "ZAI Zread Quota",
+        label: "Zread",
+        windowSeconds: 2_592_000,
         unit: "requests",
         resolvedFraction: 0,
         severity: "ok",
@@ -75,7 +76,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:tokens:5h",
-        label: "ZAI 5 Hours Token Quota",
+        label: "ZAI Token",
+        windowSeconds: 18_000,
         unit: "tokens",
         resolvedFraction: 0.82,
         severity: "warning",
@@ -83,7 +85,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:tokens:1w",
-        label: "ZAI Weekly Token Quota",
+        label: "ZAI Token",
+        windowSeconds: 604_800,
         unit: "tokens",
         resolvedFraction: 0.38,
         severity: "ok",
@@ -186,7 +189,8 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "credits",
         resolvedFraction: 1438 / 12000,
         severity: "ok",
@@ -195,7 +199,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:credits:1w",
-        label: "ZAI Weekly Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 604_800,
         unit: "credits",
         resolvedFraction: 2254 / 60000,
         severity: "ok",
@@ -215,7 +220,8 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "percent",
         resolvedFraction: 0.97,
         severity: "critical",
@@ -229,7 +235,8 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "credits",
         severity: "unknown",
         remaining: 1234,
@@ -246,7 +253,8 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "credits",
         resolvedFraction: 0.12,
         severity: "ok",
@@ -254,7 +262,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:credits:1w",
-        label: "ZAI Weekly Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 604_800,
         unit: "credits",
         resolvedFraction: 0.12,
         severity: "ok",
@@ -262,7 +271,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "credits",
         resolvedFraction: 0.42,
         severity: "ok",
@@ -280,14 +290,16 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:tokens:5h",
-        label: "ZAI 5 Hours Token Quota",
+        label: "ZAI Token",
+        windowSeconds: 18_000,
         unit: "tokens",
         resolvedFraction: 0.1,
         severity: "ok",
       },
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "credits",
         resolvedFraction: 1,
         severity: "exhausted",
@@ -295,7 +307,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:credits:1w",
-        label: "ZAI Weekly Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 604_800,
         unit: "credits",
         resolvedFraction: 1,
         severity: "exhausted",
@@ -314,7 +327,8 @@ describe("zai upstream answers after the switch", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:tokens:5h",
-        label: "ZAI 5 Hours Token Quota",
+        label: "ZAI Token",
+        windowSeconds: 18_000,
         unit: "tokens",
         resolvedFraction: 0.82,
         severity: "warning",
@@ -322,7 +336,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:credits:5h",
-        label: "ZAI 5 Hours Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 18_000,
         unit: "credits",
         resolvedFraction: 1438 / 12000,
         severity: "ok",
@@ -331,7 +346,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:tokens:1w",
-        label: "ZAI Weekly Token Quota",
+        label: "ZAI Token",
+        windowSeconds: 604_800,
         unit: "tokens",
         resolvedFraction: 0.38,
         severity: "ok",
@@ -339,7 +355,8 @@ describe("zai upstream answers after the switch", () => {
       },
       {
         id: "zai:credits:1w",
-        label: "ZAI Weekly Credit Quota",
+        label: "ZAI Credit",
+        windowSeconds: 604_800,
         unit: "credits",
         resolvedFraction: 2254 / 60000,
         severity: "ok",
@@ -434,7 +451,8 @@ describe("zai upstream connector errors and multi-call answers", () => {
     expect(response.report.windows).toEqual([
       {
         id: "zai:tokens:5h",
-        label: "ZAI 5 Hours Token Quota",
+        label: "ZAI Token",
+        windowSeconds: 18_000,
         unit: "tokens",
         resolvedFraction: 0.82,
         severity: "warning",

@@ -55,7 +55,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   {
     // The shared connection keeps the upstream limit id (provider:index).
     id: "kimi-code:0",
-    label: "Weekly Quota",
+    windowSeconds: 604_800,
     unit: "unknown",
     resolvedFraction: 0.4,
     severity: "ok",
@@ -68,7 +68,8 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
     // 300 time_unit_minute canonicalizes to the 5h burst span; the span
     // window's ttl reset wins over the detail row's reset_at (OMP rule).
     id: "kimi-code:1",
-    label: "Kimi Code 5h quota",
+    label: "Kimi Code",
+    windowSeconds: 18_000,
     unit: "unknown",
     resolvedFraction: 0.9,
     severity: "warning",
@@ -79,7 +80,7 @@ const EXPECTED_WINDOWS: readonly UsageWindow[] = [
   },
   {
     id: "kimi-code:2",
-    label: "1d limit",
+    windowSeconds: 86_400,
     unit: "unknown",
     severity: "unknown",
     limit: 5,
@@ -249,7 +250,7 @@ describe("kimiCodeConnector", () => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), fetcher, nowMs: NOW_MS });
     expect(response.report.windows).toHaveLength(1);
     expect(response.report.windows[0]).toMatchObject({
-      label: "5h limit",
+      windowSeconds: 18_000,
       resolvedFraction: 1,
       severity: "exhausted",
       resetsAtMs: Date.parse("2026-08-19T18:48:46+08:00"),
@@ -778,9 +779,9 @@ describe("Kimi amount wire conformance", () => {
     expect(response.report.windows[0]).toMatchObject({ used: 120, limit: 100, resolvedFraction: 1.2, severity: "exhausted" });
   });
   test.each([
-    [{ used: -1, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
-    [{ used: 0, limit: 0 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: 0, limit: 0 }],
-    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", label: "Weekly limit", unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
+    [{ used: -1, limit: 100 }, { id: "kimi-code:0", windowSeconds: 604_800, unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
+    [{ used: 0, limit: 0 }, { id: "kimi-code:0", windowSeconds: 604_800, unit: "unknown", severity: "unknown", used: 0, limit: 0 }],
+    [{ remaining: 101, limit: 100 }, { id: "kimi-code:0", windowSeconds: 604_800, unit: "unknown", severity: "unknown", used: -1, limit: 100 }],
   ] as const)("emits impossible amounts %j without an impossible remaining for the app to refuse", async (usage, expected) => {
     const response = await kimiCodeConnector.fetchUsage({ request: usageRequest(), nowMs: NOW_MS, fetcher: mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body: { usage } } }) });
     expect(response.report.windows).toEqual([expected]);
@@ -818,7 +819,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
       windows: [
         {
           id: "kimi-code:0",
-          label: "Weekly limit",
+          windowSeconds: 604_800,
           unit: "unknown",
           resolvedFraction: 0.28,
           severity: "ok",
@@ -829,7 +830,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
         },
         {
           id: "kimi-code:1",
-          label: "5h limit",
+          windowSeconds: 18_000,
           unit: "unknown",
           resolvedFraction: 0,
           severity: "ok",
@@ -862,7 +863,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(response.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "5h limit",
+        windowSeconds: 18_000,
         unit: "unknown",
         resolvedFraction: 0.6,
         severity: "ok",
@@ -892,7 +893,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(response.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "7d limit",
+        windowSeconds: 604_800,
         unit: "unknown",
         resolvedFraction: 0.5,
         severity: "ok",
@@ -902,7 +903,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
       },
       {
         id: "kimi-code:1",
-        label: "90m limit",
+        windowSeconds: 5_400,
         unit: "unknown",
         resolvedFraction: 0.5,
         severity: "ok",
@@ -929,7 +930,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(response.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "Weekly limit",
+        windowSeconds: 604_800,
         unit: "unknown",
         resolvedFraction: 0.28,
         severity: "ok",
@@ -962,7 +963,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(total.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "Weekly limit",
+        windowSeconds: 604_800,
         unit: "unknown",
         resolvedFraction: 0.28,
         severity: "ok",
@@ -972,7 +973,8 @@ describe("kimi reader after the switch to the upstream copy", () => {
       },
       {
         id: "kimi-code:1",
-        label: "Total quota",
+        label: "Total",
+        windowSeconds: 2_592_000,
         unit: "unknown",
         resolvedFraction: 0.2,
         severity: "ok",
@@ -993,7 +995,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(empty.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "Weekly limit",
+        windowSeconds: 604_800,
         unit: "unknown",
         resolvedFraction: 0,
         severity: "ok",
@@ -1029,7 +1031,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(response.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "5h limit",
+        windowSeconds: 18_000,
         unit: "unknown",
         resolvedFraction: 1,
         severity: "exhausted",
@@ -1105,7 +1107,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
       expect(response.report.windows).toEqual([
         {
           id: "kimi-code:0",
-          label: "Weekly limit",
+          windowSeconds: 604_800,
           unit: "unknown",
           resolvedFraction: 0.28,
           severity: "ok",
@@ -1191,7 +1193,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(response.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "Weekly limit",
+        windowSeconds: 604_800,
         unit: "unknown",
         severity: "unknown",
         used: 5,
@@ -1199,7 +1201,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
       },
       {
         id: "kimi-code:1",
-        label: "5h limit",
+        windowSeconds: 18_000,
         unit: "unknown",
         resolvedFraction: 0.5,
         severity: "ok",
@@ -1216,7 +1218,7 @@ describe("kimi reader after the switch to the upstream copy", () => {
     expect(unreadable.report.windows).toEqual([
       {
         id: "kimi-code:0",
-        label: "Weekly limit",
+        windowSeconds: 604_800,
         unit: "unknown",
         severity: "unknown",
         used: 5,

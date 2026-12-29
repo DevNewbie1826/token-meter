@@ -133,7 +133,7 @@ describe("minimaxCodeConnector", () => {
     expect(report.windows).toEqual([
       {
         id: "general:4h",
-        label: "General 4 Hour",
+        windowSeconds: 14_400,
         unit: "percent",
         resolvedFraction: 0.1,
         severity: "ok",
@@ -143,7 +143,7 @@ describe("minimaxCodeConnector", () => {
       },
       {
         id: "general:7d",
-        label: "General 7 Day",
+        windowSeconds: 604_800,
         unit: "percent",
         resolvedFraction: 0.22,
         severity: "ok",
@@ -153,7 +153,8 @@ describe("minimaxCodeConnector", () => {
       },
       {
         id: "video:24h",
-        label: "Video 24 Hour",
+        label: "Video",
+        windowSeconds: 86_400,
         unit: "percent",
         resolvedFraction: 0,
         severity: "ok",
@@ -163,7 +164,8 @@ describe("minimaxCodeConnector", () => {
       },
       {
         id: "video:7d",
-        label: "Video 7 Day",
+        label: "Video",
+        windowSeconds: 604_800,
         unit: "percent",
         resolvedFraction: 0,
         severity: "ok",
@@ -257,7 +259,7 @@ describe("minimaxCodeConnector", () => {
     expect((await bridgeErrorFrom(() => runFetch(nonJson))).kind).toBe("malformedPayload");
   });
 
-  test("labels a non-hour interval in minutes", async () => {
+  test("sends a non-hour interval in minutes as windowSeconds with no period label", async () => {
     const fetcher = mockFetcher({
       [`GET ${REMAINS_URL}`]: {
         status: 200,
@@ -271,7 +273,8 @@ describe("minimaxCodeConnector", () => {
     });
     const response = await runFetch(fetcher);
     expect(response.report.windows.map((window) => window.id)).toEqual(["general:90m", "general:7d"]);
-    expect(response.report.windows[0]?.label).toBe("General 90 Minute");
+    expect(response.report.windows[0]?.label).toBeUndefined();
+    expect(response.report.windows[0]?.windowSeconds).toBe(5_400);
   });
 });
 

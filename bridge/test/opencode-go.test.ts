@@ -188,7 +188,8 @@ describe("OpenCode current usage contract", () => {
     expect((await runFetch(fetcher)).report.windows[0]).toMatchObject({
       used: percent, resolvedFraction: percent / 100,
       severity: percent >= 100 ? "exhausted" : percent >= 95 ? "critical" : percent >= 80 ? "warning" : "ok",
-      label: "5 Hour limit (rate-limited)",
+      label: "rate-limited",
+      windowSeconds: 18_000,
     });
   });
 
@@ -206,8 +207,8 @@ describe("OpenCode current usage contract", () => {
     if (available === undefined || limited === undefined) throw new Error("missing availability pair");
     const { label: availableLabel, ...availableMeasurements } = available;
     const { label: limitedLabel, ...limitedMeasurements } = limited;
-    expect(availableLabel).toBe("5 Hour limit");
-    expect(limitedLabel).toBe("5 Hour limit (rate-limited)");
+    expect(availableLabel).toBeUndefined();
+    expect(limitedLabel).toBe("rate-limited");
     expect(limitedMeasurements).toEqual(availableMeasurements);
   });
 
@@ -404,7 +405,7 @@ describe("OpenCode Go after the upstream reader switch", () => {
     expect(windows.map((window) => window.id)).toEqual(["rolling-5h", "weekly", "monthly"]);
     expect(windows.map((window) => window.unit)).toEqual(["percent", "percent", "percent"]);
     expect(windows.map((window) => window.used)).toEqual([12, 8, 100]);
-    expect(windows.map((window) => window.label)).toEqual(["5 Hour limit", "Weekly limit", "Monthly limit (rate-limited)"]);
+    expect(windows.map((window) => window.label)).toEqual([undefined, undefined, "Monthly limit (rate-limited)"]);
     expect(windows[0]?.resolvedFraction).toBeCloseTo(0.12, 10);
     expect(windows[1]?.resolvedFraction).toBeCloseTo(0.08, 10);
     expect(windows[2]?.resolvedFraction).toBe(1);
