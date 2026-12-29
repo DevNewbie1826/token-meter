@@ -53,6 +53,13 @@ export function durableRotation<A extends readonly unknown[], C extends BridgeCr
       const credential = await exchange(...args);
       scope.onRotated(credential);
       return credential;
+    } catch (error) {
+      // An exchange can fail after the service already issued a replacement
+      // refresh credential; hand it over just as a successful rotation would.
+      if (error instanceof BridgeError && error.refreshedCredential !== undefined) {
+        scope.onRotated(error.refreshedCredential);
+      }
+      throw error;
     } finally {
       process.off("SIGTERM", stop);
       if (stopped) process.exit(143);

@@ -28,7 +28,10 @@
  * client_id, refresh_token} plus the headers CC sends on refresh only
  * (anthropic-beta: oauth-2025-04-20, User-Agent
  * "anthropic-sdk-typescript/0.112.1 userOAuthProvider"); missing
- * refresh_token keeps the old one; org identity is never rewritten.
+ * refresh_token keeps the old one; org identity is never rewritten. A 200
+ * answer without a usable access_token is upstreamError (the service did not
+ * refuse), and a replacement refresh_token it carried stays on the stored
+ * credential.
  *
  * Deviations kept from the OMP auth sources (with reasons):
  * - Caller cancellation is rechecked after best-effort bootstrap enrichment:
@@ -189,9 +192,32 @@ async function exchangeAnthropicToken(
     endpointLabel: "Anthropic token refresh",
   });
   const data = await response.json();
+  if (!isRecord(data)) {
+    throw new BridgeError("upstreamError", "Anthropic token refresh returned a non-object body");
+  }
   const access = nonEmptyField(data, "access_token");
   if (access === undefined) {
-    throw new BridgeError("authRequired", "Anthropic token refresh returned no access token");
+    const issuedRefresh = nonEmptyField(data, "refresh_token");
+    const message = "Anthropic token refresh returned no usable access token";
+    if (issuedRefresh === undefined) {
+      throw new BridgeError("upstreamError", message);
+    }
+    // The service answered 200 and issued a replacement refresh token: keep
+    // it on the stored credential so the next refresh uses it, not the old one.
+    throw new BridgeError("upstreamError", message, {
+      refreshedCredential: {
+        kind: "oauth",
+        secret: credential.secret,
+        oauth: {
+          access: oauth.access,
+          refresh: issuedRefresh,
+          ...(oauth.expiresAtMs !== undefined ? { expiresAtMs: oauth.expiresAtMs } : {}),
+          refreshEndpoint,
+          clientId,
+          ...(oauth.identity !== undefined ? { identity: oauth.identity } : {}),
+        },
+      },
+    });
   }
   const rotatedRefresh = nonEmptyField(data, "refresh_token") ?? refreshToken;
   const expiresIn = toNumber(recordField(data, "expires_in"));
