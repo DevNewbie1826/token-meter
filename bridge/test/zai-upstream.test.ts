@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import pin from "../upstream/pin.json";
 import { zaiConnector } from "../src/providers/zai";
 import { BridgeError } from "../src/protocol";
 import type { BridgeCredential } from "../src/protocol";
@@ -9,6 +10,7 @@ const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const MODEL_USAGE_URL = "https://api.z.ai/api/monitor/usage/model-usage";
 const API_KEY = "zai-test-key";
 const OAUTH_ACCESS = "minted-id.minted-secret";
+const USER_AGENT = `omp/${pin.version}`;
 
 /** Quota answer only: asking the unused model-usage address is an error. */
 function quotaFetcher(payload: unknown) {
@@ -379,7 +381,7 @@ describe("zai upstream connector errors and multi-call answers", () => {
     const quotaHeaders = new Headers(fetcher.calls[0]?.init.headers);
     expect(quotaHeaders.get("Authorization")).toBe(API_KEY);
     expect(quotaHeaders.get("Content-Type")).toBe("application/json");
-    expect(quotaHeaders.get("User-Agent")).toBe("omp/19.8.15");
+    expect(quotaHeaders.get("User-Agent")).toBe(USER_AGENT);
     expect(fetcher.calls[0]?.init.body).toBeUndefined();
   });
 

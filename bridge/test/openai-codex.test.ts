@@ -13,6 +13,7 @@ import { pkceChallengeFromVerifier } from "../src/auth/pkce";
 import { buildUsageRequest, expectNoModelFields, mockFetcher } from "./helpers";
 import type { MockResponse, MockRouteRule } from "./helpers";
 import type { Fetcher } from "../src/dispatch";
+import pin from "../upstream/pin.json";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -39,7 +40,7 @@ const AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize";
 const REDIRECT_URI = "http://localhost:1455/auth/callback";
 const PASTE_HINT = `브라우저에서 OpenAI Codex 로그인을 마쳐 주세요. 승인 뒤에는 ${REDIRECT_URI}?code=... 주소로 이동하니, 그 주소 전체를 붙여넣어 주세요.`;
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-const USER_AGENT = "omp/19.8.15";
+const USER_AGENT = `omp/${pin.version}`;
 const ACCOUNT_ID = "acct-codex-unit";
 
 /** base64url JWT with the OMP Codex claim layout. */

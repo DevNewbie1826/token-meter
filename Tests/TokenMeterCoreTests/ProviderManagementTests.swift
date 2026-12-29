@@ -7,7 +7,20 @@ import XCTest
 @testable import TokenMeterCore
 
 final class ProviderManagementTests: XCTestCase {
-    private static let pinnedOMPSHA = "d720e81fb747132f0b6c6c0f44eafc887552ec7f"
+    private static let pinnedOMPSHA: String = {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let pinURL = root.appendingPathComponent("bridge/upstream/pin.json")
+        guard
+            let data = try? Data(contentsOf: pinURL),
+            let object = try? JSONSerialization.jsonObject(with: data),
+            let pin = object as? [String: Any],
+            let commit = pin["commit"] as? String
+        else {
+            fatalError("bridge/upstream/pin.json is missing commit")
+        }
+        return commit
+    }()
 
     private static let lockedIDs = [
         "alibaba-token-plan",

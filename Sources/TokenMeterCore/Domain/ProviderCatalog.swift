@@ -388,7 +388,12 @@ public struct ProviderCatalog: Equatable, Sendable, Codable {
 
 public extension ProviderCatalog {
     /// Pinned OMP checkout the OMP-derived capabilities were synchronized from.
-    static let ompPinnedSHA = "d720e81fb747132f0b6c6c0f44eafc887552ec7f"
+    static var ompPinnedSHA: String {
+        guard let sha = locked.syncedFromSha else {
+            fatalError("provider-capabilities.json is missing syncedFromSha")
+        }
+        return sha
+    }
 
     /// The locked provider IDs from the generated catalog, unique and sorted.
     static let lockedProviderIds: [String] = locked.providers.map(\.id).sorted()
