@@ -1071,14 +1071,7 @@ final class TokenMeterViewModel: ObservableObject {
 
                 // A missing or unreadable login never removes the account: it
                 // stays and asks for a new login until one arrives.
-                var loginError: BridgeServiceError?
-                do {
-                    if try credentialStore.load(for: record.accountRef) == nil {
-                        loginError = .missingCredential
-                    }
-                } catch {
-                    loginError = .dependency("로그인 파일을 못 읽었어요")
-                }
+                let loginError = credentialStore.restoreLoginError(for: record.accountRef)
                 cards.append(emptyCard(for: account, provider: provider, error: loginError))
                 Task { [weak self] in
                     await self?.restoreHold(account, providerId: provider.id)
