@@ -14,18 +14,18 @@ struct ProviderLoginFieldView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary)
             editor
                 .accessibilityIdentifier("provider-field-\(providerID)-\(field.kind.rawValue)")
             if field.kind == .cookieHeader {
                 Text("DevTools → Network에서 api.json 요청의 Cookie 헤더 전체를 붙여넣으세요. 비워 두면 건너뜁니다.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
             if field.kind == .apiKey && field.isOptional {
                 Text("키는 선택 사항입니다. 비워 두면 로컬 무인증 연결을 사용합니다.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
         }
     }
@@ -80,12 +80,29 @@ struct ProviderLoginSheet: View {
     let provider: ProviderCapability
     let method: AuthMethod
     @ObservedObject var model: TokenMeterViewModel
+    let accountRef: String?
     @Environment(\.dismiss) private var dismiss
 
     @State private var fieldValues: [ProviderLoginFieldKind: String] = [:]
-    @State private var accountLabel = ""
+    @State private var accountLabel: String
     @State private var isRunning = false
     @State private var promptValue = ""
+    @State private var dismissedAfterStore = false
+    @State private var attemptedRun = false
+
+    init(
+        provider: ProviderCapability,
+        method: AuthMethod,
+        model: TokenMeterViewModel,
+        accountRef: String? = nil,
+        initialAccountLabel: String = ""
+    ) {
+        self.provider = provider
+        self.method = method
+        self._model = ObservedObject(wrappedValue: model)
+        self.accountRef = accountRef
+        self._accountLabel = State(initialValue: initialAccountLabel)
+    }
 
     private var fields: [ProviderLoginField] {
         ProviderLoginFieldPolicy.fields(for: provider, method: method)
@@ -101,7 +118,7 @@ struct ProviderLoginSheet: View {
                 .font(.title3.bold())
             Text(subtitle)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary)
 
             if isRunning {
                 progressSection
@@ -110,9 +127,16 @@ struct ProviderLoginSheet: View {
             }
 
             if let error = model.authenticationErrors[provider.id] {
-                Label(model.errorText(error), systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
+                Label {
+                    Text(model.loginErrorText(error, method: method))
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.orange)
+                }
+                .font(.callout)
+            } else if !isRunning, attemptedRun, let managementError = model.managementError {
+                Text(managementError)
             }
 
             HStack {
@@ -138,13 +162,19 @@ struct ProviderLoginSheet: View {
         .task {
             // Providers with no upfront fields (OAuth browser/device)
             // begin their bridge session as soon as the sheet appears.
-            if fields.isEmpty && !isRunning && !model.isRegistered(provider.id) {
+            if fields.isEmpty && !isRunning {
                 await run()
             }
         }
-        .onChange(of: model.isRegistered(provider.id)) { _, registered in
-            if registered {
+        .onChange(of: model.storedLoginNotice) { _, notice in
+            if notice?.providerId == provider.id {
+                dismissedAfterStore = true
                 dismiss()
+            }
+        }
+        .onDisappear {
+            if isRunning {
+                model.cancelLogin(providerId: provider.id)
             }
         }
     }
@@ -179,14 +209,14 @@ struct ProviderLoginSheet: View {
                 }
                 Text(progress?.statusText ?? "인증을 준비하는 중…")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
             }
 
             if let code = progress?.code {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("인증 코드")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary)
                     Text(code)
                         .font(.title2.monospaced().bold())
                         .textSelection(.enabled)
@@ -263,14 +293,16 @@ struct ProviderLoginSheet: View {
     private func run() async {
         guard !isRunning else { return }
         isRunning = true
-        await model.register(
+        attemptedRun = true
+        let stored = await model.register(
             providerId: provider.id,
             method: method,
             inputs: ProviderLoginFieldPolicy.loginInputs(from: fieldValues),
-            accountLabel: accountLabel
+            accountLabel: accountLabel,
+            replacingAccountRef: accountRef
         )
         isRunning = false
-        if model.isRegistered(provider.id) {
+        if stored && !dismissedAfterStore {
             dismiss()
         }
     }
@@ -283,25 +315,29 @@ struct ProviderLoginSheet: View {
     }
 
     private var title: String {
-        "\(provider.displayName) \(actionTitle)"
+        accountRef == nil ? "\(provider.displayName) \(actionTitle)" : "\(provider.displayName) 다시 로그인"
     }
 
     private var actionTitle: String {
+        if accountRef != nil { return "다시 로그인" }
         switch method {
-        case .apiKey: "API 키 등록"
-        case .browser: "브라우저 로그인"
-        case .device: "기기 인증"
+        case .apiKey: return "API 키 등록"
+        case .browser: return "브라우저 로그인"
+        case .device: return "기기 인증"
         }
     }
 
     private var subtitle: String {
+        if accountRef != nil {
+            return "같은 계정의 로그인만 바꿉니다. 계정 이름과 순서는 그대로 남습니다."
+        }
         switch method {
         case .apiKey:
-            "입력한 키는 브리지 인증 모듈로 전송되어 검증되며, 반환된 자격 증명만 auth.json 파일에 저장됩니다."
+            return "입력한 키는 브리지 인증 모듈로 전송되어 검증되며, 반환된 자격 증명만 auth.json 파일에 저장됩니다."
         case .browser:
-            "브라우저에서 OAuth 로그인을 완료하면 반환된 자격 증명만 auth.json 파일에 저장됩니다."
+            return "브라우저에서 OAuth 로그인을 완료하면 반환된 자격 증명만 auth.json 파일에 저장됩니다."
         case .device:
-            "화면에 표시된 코드를 다른 기기에서 입력하면 자격 증명이 반환됩니다."
+            return "화면에 표시된 코드를 다른 기기에서 입력하면 자격 증명이 반환됩니다."
         }
     }
 }

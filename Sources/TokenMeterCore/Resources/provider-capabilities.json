@@ -117,6 +117,29 @@
 			]
 		},
 		{
+			"id": "google-antigravity",
+			"displayName": "Google Antigravity",
+			"supportTier": "excluded",
+			"connectorTransport": "builtin-google-antigravity",
+			"authMethods": [
+				"browser"
+			],
+			"credentialKinds": [
+				"oauth"
+			],
+			"productKind": "quota",
+			"sourceKind": "privateApi",
+			"authorizationBasis": "subscriptionOAuth",
+			"declaredUnit": "unknown",
+			"declaredWindows": [
+				"5h",
+				"daily",
+				"weekly"
+			],
+			"pollingPolicy": "notPolled",
+			"loginFields": []
+		},
+		{
 			"id": "kimi-code",
 			"displayName": "Kimi Code",
 			"supportTier": "excluded",

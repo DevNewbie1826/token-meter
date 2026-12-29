@@ -41,7 +41,7 @@
  *   bridge never reads /dev/tty). Without a paste source the login waits on
  *   the listener alone.
  * - A busy port 1455 maps OMP's ConfigurationError to BridgeError
- *   dependencyUnavailable (with the OMP-style "free the port" message plus
+ *   callbackPortInUse (with the OMP-style "free the port" message plus
  *   the device-method alternative).
  * - OMP's Bun.sleep device waits are replaced by the abortable node
  *   scheduler wait, so cancellation settles immediately instead of after
@@ -98,6 +98,8 @@ const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const CALLBACK_PORT = 1455;
 const CALLBACK_PATH = "/auth/callback";
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}${CALLBACK_PATH}`;
+/** Typed busy-port signal for the fixed redirect port. */
+const CALLBACK_PORT_IN_USE_KIND = "callbackPortInUse";
 const SCOPE = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 const JWT_PROFILE_CLAIM = "https://api.openai.com/profile";
@@ -564,7 +566,7 @@ async function startCodexLoopbackCallback(state: string, signal: AbortSignal): P
   } catch (error) {
     if (isLoopbackPortInUse(error)) {
       throw new BridgeError(
-        "dependencyUnavailable",
+        CALLBACK_PORT_IN_USE_KIND,
         `loopback port ${CALLBACK_PORT} is in use, but the OpenAI Codex redirect ${REDIRECT_URI} requires this exact port. Free port ${CALLBACK_PORT} (stop the process bound to it) and retry, or use login method "device"`,
       );
     }

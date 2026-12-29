@@ -13,6 +13,7 @@ final class RefreshAutomation {
     private let onTick: @MainActor () -> Void
     private let onWake: @MainActor () -> Void
     private let onNetworkAvailable: @MainActor () -> Void
+    private let onNetworkStatusChanged: @MainActor (Bool) -> Void
     private var started = false
     private var isSleeping = false
     private var lastPathSatisfied: Bool?
@@ -33,13 +34,15 @@ final class RefreshAutomation {
         monitorsNetwork: Bool = true,
         onTick: @escaping @MainActor () -> Void,
         onWake: @escaping @MainActor () -> Void,
-        onNetworkAvailable: @escaping @MainActor () -> Void
+        onNetworkAvailable: @escaping @MainActor () -> Void,
+        onNetworkStatusChanged: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
         self.clock = clock
         self.monitorsNetwork = monitorsNetwork
         self.onTick = onTick
         self.onWake = onWake
         self.onNetworkAvailable = onNetworkAvailable
+        self.onNetworkStatusChanged = onNetworkStatusChanged
     }
 
     deinit {
@@ -142,10 +145,12 @@ final class RefreshAutomation {
         onWake()
     }
 
-    /// Tracks path transitions. A path that becomes usable after the app
-    /// saw it unusable (or after wake) is an event; the first callback on
-    /// a fresh start and repeated satisfied paths are not.
+    /// Tracks path transitions. Every report tells the caller the current
+    /// path state. A path that becomes usable after the app saw it unusable
+    /// (or after wake) is an event; the first callback on a fresh start and
+    /// repeated satisfied paths are not.
     func handlePath(satisfied: Bool) {
+        onNetworkStatusChanged(satisfied)
         let wasSatisfied = lastPathSatisfied
         lastPathSatisfied = satisfied
         guard satisfied, wasSatisfied == false, !isSleeping else { return }

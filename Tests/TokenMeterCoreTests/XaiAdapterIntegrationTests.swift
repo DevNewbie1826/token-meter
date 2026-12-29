@@ -83,10 +83,6 @@ final class XaiAdapterIntegrationTests: XCTestCase {
             ("optional-monthly-overage", [("credits:1w", 42), ("included:1mo", 120)]),
             ("weekly-on-demand-overage", [("credits:1w", 42), ("on-demand", 120)]),
             ("monthly-on-demand-overage", [("included:1mo", 42), ("on-demand", 120)]),
-            ("weekly-monthly-overflow", [("credits:1w", 42)]),
-            ("weekly-on-demand-overflow", [("credits:1w", 42)]),
-            ("monthly-overflow-valid-on-demand", [("on-demand", 42)]),
-            ("monthly-valid-on-demand-overflow", [("included:1mo", 42)]),
         ]
         for (scenario, expected) in scenarios {
             let (response, _) = try await fetch(scenario)
@@ -111,6 +107,31 @@ final class XaiAdapterIntegrationTests: XCTestCase {
         }
     }
 
+    func testActualAdapterOverflowSharesAreAcceptedAsUsedUp() async throws {
+        let cases: [(String, [String], [String])] = [
+            ("weekly-monthly-overflow", ["xai-oauth:credits:1w", "xai-oauth:included:1mo"], ["xai-oauth:included:1mo"]),
+            ("weekly-on-demand-overflow", ["xai-oauth:credits:1w", "xai-oauth:on-demand"], ["xai-oauth:on-demand"]),
+            ("monthly-overflow-valid-on-demand", ["xai-oauth:included:1mo", "xai-oauth:on-demand"], ["xai-oauth:included:1mo"]),
+            ("monthly-valid-on-demand-overflow", ["xai-oauth:included:1mo", "xai-oauth:on-demand"], ["xai-oauth:on-demand"]),
+            ("both-ratios-overflow", ["xai-oauth:included:1mo", "xai-oauth:on-demand"], ["xai-oauth:included:1mo", "xai-oauth:on-demand"]),
+        ]
+        for (scenario, ids, overflowIds) in cases {
+            let (response, _) = try await fetch(scenario)
+            guard case .report(let report) = response else {
+                XCTFail("lost overflow report: \(scenario)")
+                continue
+            }
+            XCTAssertEqual(report.limits.map(\.limitId), ids, scenario)
+            for limit in report.limits where overflowIds.contains(limit.limitId) {
+                XCTAssertTrue(limit.utilization.used == nil, scenario)
+                XCTAssertEqual(try XCTUnwrap(limit.utilization.limit), 5e-324, scenario)
+                XCTAssertEqual(try XCTUnwrap(limit.utilization.fraction), 1, accuracy: 1e-12, scenario)
+                XCTAssertEqual(QuotaSeverity.resolve(fraction: limit.utilization.fraction), .exhausted, scenario)
+            }
+            print("xai \(scenario) accepted rows=\(report.limits.count)")
+        }
+    }
+
     func testActualAdapterPartialBillingFailuresKeepIndependentUsefulRows() async throws {
         for (scenario, ids) in [
             ("credits-500", ["xai-oauth:included:1mo"]),
@@ -129,8 +150,6 @@ final class XaiAdapterIntegrationTests: XCTestCase {
     func testActualAdapterUnusableAndFatalBoundariesStayErrors() async throws {
         for (scenario, expected) in [
             ("no-data", "noData"), ("expired-inferred", "noData"), ("inferred-monthly-500", "upstreamError"),
-            // Both rows arrive, and the decoder refuses both.
-            ("both-ratios-overflow", "malformedPayload"),
             ("credits-401", "authRequired"), ("credits-403", "permissionDenied"), ("credits-429", "rateLimited"),
             ("monthly-401", "authRequired"), ("monthly-403", "permissionDenied"), ("monthly-429", "rateLimited"),
         ] {
