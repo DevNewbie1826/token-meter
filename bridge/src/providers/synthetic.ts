@@ -90,6 +90,9 @@ function refusalKind(answer: unknown): BridgeErrorKind | undefined {
   const code = isRecord(error) && typeof error["code"] === "string" ? error["code"] : "";
   if (type === "rate_limit_error" || code === "rate_limit_exceeded") return "rateLimited";
   if (type === "permission_error" || code === "insufficient_quota") return "permissionDenied";
+  if (type === "authentication_error" || code === "invalid_api_key") return "authRequired";
+  // A named error the login does not know is the service's own trouble, not the key's.
+  if (type !== "" || code !== "") return "upstreamError";
   return "authRequired";
 }
 

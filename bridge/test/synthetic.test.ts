@@ -234,6 +234,16 @@ describe("syntheticAuth", () => {
     expect(fetcher.calls).toHaveLength(1);
   });
 
+  test("a named server-side error inside HTTP 200 is the service's trouble, not the key's", async () => {
+    const fetcher = mockFetcher({
+      [`GET ${MODELS_URL}`]: { status: 200, body: { error: { type: "server_error", message: "upstream busy" } } },
+    });
+    const error = await expectBridgeError(() =>
+      loginSynthetic("apiKey", { apiKey: KEY }, { onEvent: () => {} }, new AbortController().signal, { fetcher }));
+    expect(error.kind).toBe("upstreamError");
+    expect(error.message).not.toContain(KEY);
+  });
+
   test("rejects a refusal inside HTTP 200 and never returns a credential", async () => {
     const fetcher = mockFetcher({
       [`GET ${MODELS_URL}`]: { status: 200, body: { error: { message: "Invalid API key" } } },
