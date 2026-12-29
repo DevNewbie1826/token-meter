@@ -1235,9 +1235,10 @@ describe("xAI optional identity deadline", () => {
   for (const endpoint of ["http://auth.x.ai/token", "https://auth.x.ai.evil.invalid/token", "https://grok.com/token"]) {
     test(`does not send refresh credentials to unpinned discovery endpoint ${endpoint}`, async () => {
       const fetcher = mockFetcher({ [`GET ${DISCOVERY_URL}`]: { status: 200, body: { token_endpoint: endpoint } } });
-      await expectKind(() => xaiOauthConnector.fetchUsage({
+      const error = await expectKind(() => xaiOauthConnector.fetchUsage({
         request: usageRequest({ credential: oauthCredential({ expiresAtMs: null }) }), fetcher, nowMs: NOW_MS,
       }), "malformedPayload");
+      expect(error.message).not.toContain(endpoint);
       expect(fetcher.calls.map(call => call.url)).toEqual([DISCOVERY_URL]);
     });
   }
