@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import "../src/providers/index";
 import { lookupAuth, lookupConnector } from "../src/dispatch";
 import type { AuthMethod } from "../src/dispatch";
 import { LOCKED_PROVIDER_IDS, listProviderCapabilities } from "../src/registry";
+import { GENERATED_CAPABILITIES_PATH } from "../scripts/generate-provider-facts";
 import { buildUsageRequest, mockFetcher } from "./helpers";
 
 const AUTH_METHOD_VALUES: readonly AuthMethod[] = ["apiKey", "browser", "device"];
@@ -14,7 +16,10 @@ const BILLING_URL = "https://api.github.com/users/octocat/settings/billing/premi
 
 describe("provider registration", () => {
   test("resolves a connector and an auth module for every locked provider", () => {
-    expect(LOCKED_PROVIDER_IDS.length).toBe(14);
+    const manifest = JSON.parse(readFileSync(GENERATED_CAPABILITIES_PATH, "utf8")) as {
+      providers: readonly { id: string }[];
+    };
+    expect(LOCKED_PROVIDER_IDS).toEqual(manifest.providers.map(provider => provider.id).sort());
     expect(new Set(LOCKED_PROVIDER_IDS).size).toBe(LOCKED_PROVIDER_IDS.length);
     for (const id of LOCKED_PROVIDER_IDS) {
       const connector = lookupConnector(id);
