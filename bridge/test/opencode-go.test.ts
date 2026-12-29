@@ -74,7 +74,7 @@ async function bridgeErrorFrom(action: () => Promise<unknown>): Promise<BridgeEr
 }
 
 describe("opencodeGoConnector", () => {
-  test("rejects the wrong providerId and a missing credential before making the installation id", async () => {
+  test("rejects the wrong providerId and a missing credential before creating or changing the installation id", async () => {
     const fetcher = mockFetcher([]);
     expect(
       (await bridgeErrorFrom(() => runFetch(fetcher, usageRequest({ providerId: "other" })))).kind,
@@ -516,7 +516,7 @@ describe("OpenCode Go after the upstream reader switch", () => {
   ] as const)("refuses an answer without three good limits: %s (never as 0)", async (name, body) => {
     const fetcher = mockFetcher({ [`GET ${USAGE_URL}`]: { status: 200, body } });
     const error = await bridgeErrorFrom(() => runFetch(fetcher));
-    expect(error.kind).toBe(/usage object/.test(name) ? "noData" : "partialPayload");
+    expect(error.kind).toBe(name === "empty usage object" ? "noData" : name === "missing usage object" ? "malformedPayload" : "partialPayload");
   });
 
   test("enforces the request deadline and returns typed timeout", async () => {

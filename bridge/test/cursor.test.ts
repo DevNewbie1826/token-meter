@@ -405,7 +405,7 @@ describe("cursorConnector — typed error paths", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps an empty payload to noData", async () => {
+  test("maps an empty payload to malformedPayload", async () => {
     const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: {} } });
     const error = await bridgeErrorFrom(() =>
       cursorConnector.fetchUsage({
@@ -414,7 +414,7 @@ describe("cursorConnector — typed error paths", () => {
         nowMs: NOW_MS,
       }),
     );
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe("malformedPayload");
   });
 });
 
@@ -925,13 +925,16 @@ describe("cursorConnector - capless quota and closed-wire controls", () => {
       expect(response.report.windows.map(window => [window.resolvedFraction, window.severity])).toEqual([[used / 100, severity], [used / 100, severity]]);
     });
   }
-  for (const payload of [null, [], "", {}, { requests: {} }, { requests: { used: null } },
-    { requests: { used: "" } }, { requests: { used: "NaN" } }, { requests: { used: "Infinity" } },
-    { requests: { used: -1 } }, { requests: { used: 42, limit: 0 } }, { requests: { used: 42, limit: -1 } }]) {
-    test(`maps unusable legacy input ${JSON.stringify(payload)} to noData`, async () => {
+  for (const [payload, kind] of [
+    [null, "malformedPayload"], [[], "malformedPayload"], ["", "malformedPayload"], [{}, "malformedPayload"], [{ requests: {} }, "noData"],
+    [{ requests: { used: null } }, "noData"], [{ requests: { used: "" } }, "noData"], [{ requests: { used: "NaN" } }, "noData"],
+    [{ requests: { used: "Infinity" } }, "noData"], [{ requests: { used: -1 } }, "noData"],
+    [{ requests: { used: 42, limit: 0 } }, "noData"], [{ requests: { used: 42, limit: -1 } }, "noData"],
+  ] as const) {
+    test(`maps unusable legacy input ${JSON.stringify(payload)} to ${kind}`, async () => {
       const fetcher = mockFetcher({ [`GET ${AUTH_USAGE_URL}`]: { status: 200, body: payload } });
       const error = await bridgeErrorFrom(() => cursorConnector.fetchUsage({ request: usageRequest({ credential: { kind: "bearer", secret: ACCESS_TOKEN } }), fetcher, nowMs: NOW_MS }));
-      expect(error.kind).toBe("noData");
+      expect(error.kind).toBe(kind);
     });
   }
   for (const [payload, window] of [

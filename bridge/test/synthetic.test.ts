@@ -172,11 +172,11 @@ describe("syntheticConnector", () => {
     expect(error.kind).toBe("malformedPayload");
   });
 
-  test("maps a payload with no usable rows to noData", async () => {
+  test("maps a payload of foreign fields to malformedPayload", async () => {
     const error = await expectBridgeError(() =>
       fetchUsage(quotasFetcher({ subscription: FULL_FIXTURE.subscription })),
     );
-    expect(error.kind).toBe("noData");
+    expect(error.kind).toBe("malformedPayload");
   });
 });
 
@@ -203,7 +203,7 @@ describe("syntheticAuth", () => {
     expect(events).toEqual([
       { type: "openUrl", url: DASHBOARD_URL },
       { type: "pasteHint", detail: "Synthetic 대시보드에서 API 키를 복사해 입력해 주세요." },
-      { type: "waiting", detail: "Validating API key..." },
+      { type: "waiting", detail: "API 키를 확인하는 중…" },
     ]);
     expect(fetcher.calls).toHaveLength(1);
     const call = fetcher.calls[0];
@@ -313,7 +313,7 @@ describe("Synthetic wire conformance", () => {
     [{ remaining: -1, max: 100 }, { unit: "requests", limit: 100, severity: "unknown" }],
     [{ remaining: 101, max: 100 }, { unit: "unknown", used: -1, limit: 100, severity: "unknown" }],
     [{ remaining: 0, max: 0 }, { remaining: 0, limit: 0, severity: "unknown" }],
-  ] as const)("leaves contradictory rolling amounts %j for the app to judge", async (row, expected) => {
+  ] as const)("leaves rolling amounts %j for the app to judge, with an impossible remaining left out", async (row, expected) => {
     const response = await fetchUsage(quotasFetcher({ rollingFiveHourLimit: row }));
     expect(response.report.windows).toHaveLength(1);
     expect(response.report.windows[0]).toMatchObject(expected);

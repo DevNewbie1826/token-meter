@@ -373,8 +373,9 @@ function xaiLimitCall(url: string): LimitCall | undefined {
   }
   // A refusal at one billing address holds for both, as does its waiting time.
   const ends = [401, 403, 429];
-  if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends };
-  return { limit: "monthly", ends };
+  const answerFields = ["config"];
+  if (parsed.searchParams.get("format") === "credits") return { limit: "credits", ends, answerFields };
+  return { limit: "monthly", ends, answerFields };
 }
 
 /** Provider-local clock seam; the registered connector uses native deadlines. */
@@ -702,7 +703,7 @@ export async function loginXaiOauth(
     const device = await requestXaiDeviceAuthorization(fetcher, signal);
     events.onEvent({ type: "openUrl", url: device.verificationUriComplete });
     events.onEvent({ type: "code", code: device.userCode, verificationUrl: device.verificationUri });
-    events.onEvent({ type: "waiting", detail: "Waiting for xAI device authorization..." });
+    events.onEvent({ type: "waiting", detail: "xAI 기기 인증을 기다리는 중…" });
 
     const tokens = await pollOAuthDeviceCodeFlow({
       poll: () =>
