@@ -462,13 +462,24 @@ final class TokenMeterViewModel: ObservableObject {
         if activeLogins[providerId]?.targetAccountRef == accountRef {
             cancelLogin(providerId: providerId)
         }
-        guard accountEntry(providerId: providerId, accountRef: accountRef) != nil else {
+        guard let account = accountEntry(providerId: providerId, accountRef: accountRef) else {
             cards.removeAll { $0.provider.id == providerId && $0.accountRef == accountRef }
             return true
         }
         let key = AccountKey(providerId: providerId, accountRef: accountRef)
+        let activeRefs = Set(accountsByProvider.values.flatMap { accounts in
+            accounts.map(\.accountRef)
+        })
+        var loginRefs: [String] = []
+        for ref in (account.unusedRefs ?? []) + [accountRef] {
+            guard ref == accountRef || !activeRefs.contains(ref) else { continue }
+            if !loginRefs.contains(ref) { loginRefs.append(ref) }
+        }
         do {
-            try credentialStore.delete(for: accountRef)
+            // The logins named by this record leave before the record does.
+            for ref in loginRefs {
+                try credentialStore.delete(for: ref)
+            }
             try providerManagementStore?.removeAccount(
                 providerId: providerId,
                 accountRef: accountRef
@@ -1117,8 +1128,14 @@ final class TokenMeterViewModel: ObservableObject {
               !records.isEmpty
         else { return }
         do {
-            for record in records {
-                try credentialStore.delete(for: record.accountRef)
+            let activeRefs = Set(records.map(\.accountRef))
+            var loginRefs = records.map(\.accountRef)
+            for ref in records.flatMap({ $0.unusedRefs ?? [] })
+                where !activeRefs.contains(ref) && !loginRefs.contains(ref) {
+                loginRefs.append(ref)
+            }
+            for ref in loginRefs {
+                try credentialStore.delete(for: ref)
             }
             for record in records {
                 try store.removeAccount(providerId: providerId, accountRef: record.accountRef)
